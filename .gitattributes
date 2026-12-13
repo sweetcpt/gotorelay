@@ -16,3 +16,4 @@ integrations/chatgpt/EVIDENCE.md whitespace=cr-at-eol
 deploy/install.sh text eol=lf
 services/monitor/mcp_e2e_python_owner.py whitespace=cr-at-eol
 tools/benchmark_segmented_upload.sh text eol=lf
+deploy/docker/smoke.sh text eol=lf

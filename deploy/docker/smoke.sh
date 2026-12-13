@@ -68,13 +68,17 @@ api_hash: fixture
 proxy: socks5://127.0.0.1:19080
 api_listen: 127.0.0.1:8765
 ops_ui_listen: 127.0.0.1:8766
-queue_backend: local
+queue_backend: sqlite
 gallery_dl_path: /bin/false
 yt_dlp_path: /bin/false
 ffmpeg_path: /bin/false
 ffprobe_path: /bin/false
 missav_helper_path: /bin/false
 YAML
+
+# Import the legacy fixture before the first owner opens the volume.
+with_data "$original" --entrypoint /app/gotorelay-data "$image" migrate-sqlite --data-dir /data
+with_data "$original" --entrypoint /bin/test "$image" -s /data/state/gotorelay.db
 
 # A local sink keeps the application's transport open without forwarding any data.
 # Both containers share a namespace with only loopback and have no published ports.
