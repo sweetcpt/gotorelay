@@ -1,0 +1,13 @@
+{
+  "api_version": "mcp-v1",
+  "data": {
+    "items": [
+      {"target_alias": "tgt_a1b2c3", "platform": "telegram", "required": true, "status": "done", "attempts": 1, "status_evidence": "receipt", "has_receipt_id": true, "updated_at": "2026-11-24T00:00:00Z"},
+      {"target_alias": "tgt_d4e5f6", "platform": "bilibili", "required": true, "status": "uncertain", "attempts": 1, "status_evidence": "frozen_uncertain", "has_receipt_id": false}
+    ],
+    "next_cursor": "",
+    "limit": 20
+  },
+  "observed_at": "2026-11-24T00:00:00Z",
+  "freshness": "current"
+}

@@ -1,0 +1,410 @@
+package telegram
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"strconv"
+	"strings"
+	"time"
+
+	"gotobot/internal/security"
+	"gotobot/internal/config"
+	"gotobot/internal/scheduler/queue"
+	"gotobot/internal/config/site"
+	"gotobot/internal/store/state"
+	"gotobot/internal/scheduler/taskqueue"
+	"gotobot/internal/scheduler/tasks"
+)
+
+type WhitelistWriter interface {
+	Upsert(entry state.WhitelistEntry) error
+	Remove(userID int64) error
+	List() []state.WhitelistEntry
+}
+
+type RecentLister interface {
+	List() []tasks.Task
+	Upsert(task tasks.Task) error
+}
+
+type UsernameResolver interface {
+	ResolveUsername(ctx context.Context, username string) (tasks.Target, error)
+}
+
+type Handler struct {
+	cfg        config.Config
+	queue      *queue.Queue
+	auth       *security.Service
+	whitelist  WhitelistWriter
+	recent     RecentLister
+	ledger     *tasks.Ledger
+	runtimeCfg *state.RuntimeConfigStore
+	resolver   UsernameResolver
+	planner    tasks.Planner
+	submitter  taskqueue.Submitter
+}
+
+// SetPlanner installs an optional route planner before Telegram tasks enter
+// the ledger. Existing callers retain legacy one-target behavior when unset.
+func (h *Handler) SetPlanner(planner tasks.Planner) {
+	h.planner = planner
+}
+
+func (h *Handler) SetSubmitter(submitter taskqueue.Submitter) {
+	h.submitter = submitter
+}
+
+func NewHandler(cfg config.Config, q *queue.Queue, authz *security.Service, whitelist WhitelistWriter, recent RecentLister, ledger *tasks.Ledger, runtimeCfg *state.RuntimeConfigStore, resolver UsernameResolver) *Handler {
+	return &Handler{
+		cfg:        cfg,
+		queue:      q,
+		auth:       authz,
+		whitelist:  whitelist,
+		recent:     recent,
+		ledger:     ledger,
+		runtimeCfg: runtimeCfg,
+		resolver:   resolver,
+	}
+}
+
+func (h *Handler) HandleMessage(ctx context.Context, msg IncomingMessage) (string, error) {
+	text := strings.TrimSpace(msg.Text)
+	if text == "" {
+		return "", nil
+	}
+	if strings.HasPrefix(text, "/") {
+		return h.handleCommand(ctx, msg, text)
+	}
+	if !h.auth.IsAllowed(msg.From.ID) {
+		return fmt.Sprintf("你没有权限使用这个机器人\n你的 user_id: %d", msg.From.ID), nil
+	}
+	return h.enqueueGet(ctx, msg.Chat, msg.From.ID, text)
+}
+
+func (h *Handler) handleCommand(ctx context.Context, msg IncomingMessage, text string) (string, error) {
+	_ = ctx
+	parts := strings.Fields(text)
+	cmd := strings.ToLower(strings.Split(parts[0], "@")[0])
+	args := parts[1:]
+
+	switch cmd {
+	case "/start", "/help":
+		return "/get <url>\n/tag <site> <tag> [count]\n/allow @username | reply\n/deny @username | reply\n/list\n/config\n/recent", nil
+	case "/get":
+		if !h.auth.IsAllowed(msg.From.ID) {
+			return fmt.Sprintf("你没有权限使用这个命令\n你的 user_id: %d", msg.From.ID), nil
+		}
+		if len(args) == 0 {
+			return "用法: /get <url>", nil
+		}
+		return h.enqueueGet(ctx, msg.Chat, msg.From.ID, strings.Join(args, " "))
+	case "/tag":
+		if !h.auth.IsAllowed(msg.From.ID) {
+			return fmt.Sprintf("你没有权限使用这个命令\n你的 user_id: %d", msg.From.ID), nil
+		}
+		return h.enqueueTag(ctx, msg.Chat, msg.From.ID, args)
+	case "/allow":
+		if !h.auth.IsAdmin(msg.From.ID) {
+			return fmt.Sprintf("只有管理员可以加白名单\n你的 user_id: %d", msg.From.ID), nil
+		}
+		return h.allowUser(ctx, args, msg.Reply)
+	case "/deny":
+		if !h.auth.IsAdmin(msg.From.ID) {
+			return fmt.Sprintf("只有管理员可以移除白名单\n你的 user_id: %d", msg.From.ID), nil
+		}
+		return h.denyUser(ctx, args, msg.Reply)
+	case "/list":
+		if !h.auth.IsAdmin(msg.From.ID) {
+			return fmt.Sprintf("只有管理员可以查看白名单\n你的 user_id: %d", msg.From.ID), nil
+		}
+		return h.listUsers(), nil
+	case "/config":
+		if !h.auth.IsAdmin(msg.From.ID) {
+			return fmt.Sprintf("只有管理员可以查看配置\n你的 user_id: %d", msg.From.ID), nil
+		}
+		return h.showConfig(), nil
+	case "/recent":
+		if !h.auth.IsAdmin(msg.From.ID) {
+			return fmt.Sprintf("只有管理员可以查看最近任务\n你的 user_id: %d", msg.From.ID), nil
+		}
+		return h.showRecent(), nil
+	default:
+		return "未知命令", nil
+	}
+}
+
+func (h *Handler) enqueueGet(ctx context.Context, chat tasks.Target, userID int64, rawURL string) (string, error) {
+	normalizedURL, err := site.NormalizeMediaURL(rawURL)
+	if err != nil {
+		return "仅支持 http/https 链接，请检查 URL", nil
+	}
+	task := tasks.Task{
+		ID:        fmt.Sprintf("%d", time.Now().UnixNano()),
+		Kind:      tasks.KindGet,
+		ChatID:    chat.ID,
+		Target:    chat,
+		UserID:    userID,
+		URL:       normalizedURL,
+		Status:    tasks.StatusPending,
+		CreatedAt: time.Now().UTC(),
+		UpdatedAt: time.Now().UTC(),
+	}
+	planned, err := h.planTask(task)
+	if err != nil {
+		return "", err
+	}
+	task = planned
+	if h.submitter != nil {
+		_, existing, err := h.submitter.Submit(ctx, tasks.RecordForTask(task, "telegram", true))
+		if err != nil {
+			return "", err
+		}
+		if existing {
+			return "任务已存在，未重复入队", nil
+		}
+		if err := h.recent.Upsert(task); err != nil {
+			log.Printf("enqueueGet: recent store upsert failed (non-fatal): %v", err)
+		}
+		return "任务已入队", nil
+	}
+	if h.ledger != nil {
+		_, existing, err := h.ledger.CreateOrGet(tasks.RecordForTask(task, "telegram", true))
+		if err != nil {
+			return "", err
+		}
+		if existing {
+			return "任务已存在，未重复入队", nil
+		}
+	}
+	if err := h.recent.Upsert(task); err != nil {
+		log.Printf("enqueueGet: recent store upsert failed (non-fatal): %v", err)
+	}
+	if h.queue == nil {
+		return "", errors.New("task queue is not configured")
+	}
+	if err := h.queue.Push(task); err != nil {
+		h.markLedgerFailed(task.ID, "Queue error: "+err.Error())
+		return "", err
+	}
+	return "任务已入队", nil
+}
+
+func (h *Handler) enqueueTag(ctx context.Context, chat tasks.Target, userID int64, args []string) (string, error) {
+	if len(args) < 2 {
+		return "用法: /tag <site> <tag> [count]", nil
+	}
+	count := h.runtimeCfg.Get().DefaultTagCount
+	if len(args) >= 3 {
+		if parsed, err := strconv.Atoi(args[len(args)-1]); err == nil && parsed > 0 {
+			count = parsed
+			args = args[:len(args)-1]
+		}
+	}
+	if count > h.runtimeCfg.Get().MaxTagCount {
+		count = h.runtimeCfg.Get().MaxTagCount
+	}
+	task := tasks.Task{
+		ID:        fmt.Sprintf("%d", time.Now().UnixNano()),
+		Kind:      tasks.KindTag,
+		ChatID:    chat.ID,
+		Target:    chat,
+		UserID:    userID,
+		Site:      args[0],
+		Tag:       strings.Join(args[1:], " "),
+		Count:     count,
+		Status:    tasks.StatusPending,
+		CreatedAt: time.Now().UTC(),
+		UpdatedAt: time.Now().UTC(),
+	}
+	planned, err := h.planTask(task)
+	if err != nil {
+		return "", err
+	}
+	task = planned
+	if h.submitter != nil {
+		_, existing, err := h.submitter.Submit(ctx, tasks.RecordForTask(task, "telegram", true))
+		if err != nil {
+			return "", err
+		}
+		if existing {
+			return fmt.Sprintf("tag 任务已存在，未重复入队，数量上限 %d", count), nil
+		}
+		if err := h.recent.Upsert(task); err != nil {
+			log.Printf("enqueueTag: recent store upsert failed (non-fatal): %v", err)
+		}
+		return fmt.Sprintf("tag 任务已入队，数量上限 %d", count), nil
+	}
+	if h.ledger != nil {
+		_, existing, err := h.ledger.CreateOrGet(tasks.RecordForTask(task, "telegram", true))
+		if err != nil {
+			return "", err
+		}
+		if existing {
+			return fmt.Sprintf("tag 任务已存在，未重复入队，数量上限 %d", count), nil
+		}
+	}
+	if err := h.recent.Upsert(task); err != nil {
+		log.Printf("enqueueTag: recent store upsert failed (non-fatal): %v", err)
+	}
+	if h.queue == nil {
+		return "", errors.New("task queue is not configured")
+	}
+	if err := h.queue.Push(task); err != nil {
+		h.markLedgerFailed(task.ID, "Queue error: "+err.Error())
+		return "", err
+	}
+	return fmt.Sprintf("tag 任务已入队，数量上限 %d", count), nil
+}
+
+func (h *Handler) planTask(task tasks.Task) (tasks.Task, error) {
+	if h.planner == nil {
+		return task.FreezeDeliveries(), nil
+	}
+	return h.planner.Plan(task)
+}
+
+func (h *Handler) markLedgerFailed(id, message string) {
+	if h.ledger == nil {
+		return
+	}
+	if _, err := h.ledger.Update(id, func(record *tasks.Record) {
+		record.Status = tasks.StatusFailed
+		record.Error = message
+	}); err != nil {
+		log.Printf("update task ledger %s failed: %v", id, err)
+	}
+}
+
+func (h *Handler) allowUser(ctx context.Context, args []string, reply *tasks.Target) (string, error) {
+	target, err := h.parseTarget(ctx, args, reply)
+	if err != nil {
+		return "", err
+	}
+	if target.ID == 0 {
+		return "", errors.New("当前还无法仅凭 @username 直接加白。请回复对方消息执行 /allow，或提供 user_id")
+	}
+	if err := h.whitelist.Upsert(state.WhitelistEntry{
+		UserID:   target.ID,
+		Username: target.Username,
+	}); err != nil {
+		return "", err
+	}
+	return "已加入白名单: " + describeUser(target), nil
+}
+
+func (h *Handler) denyUser(ctx context.Context, args []string, reply *tasks.Target) (string, error) {
+	target, err := h.parseTarget(ctx, args, reply)
+	if err != nil {
+		return "", err
+	}
+	if target.ID == 0 {
+		return "", errors.New("当前还无法仅凭 @username 直接移除。请回复对方消息执行 /deny，或提供 user_id")
+	}
+	if err := h.whitelist.Remove(target.ID); err != nil {
+		if errors.Is(err, state.ErrLastAdmin) {
+			return "不能移除最后一个管理员", nil
+		}
+		return "", err
+	}
+	return "已移除白名单: " + describeUser(target), nil
+}
+
+func (h *Handler) listUsers() string {
+	var lines []string
+	for _, entry := range h.whitelist.List() {
+		role := "user"
+		if entry.IsAdmin {
+			role = "admin"
+		}
+		name := fmt.Sprintf("%d", entry.UserID)
+		if entry.Username != "" {
+			name = fmt.Sprintf("@%s (%d)", entry.Username, entry.UserID)
+		}
+		lines = append(lines, fmt.Sprintf("%s [%s]", name, role))
+	}
+	if len(lines) == 0 {
+		return "白名单为空"
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (h *Handler) showConfig() string {
+	cfg := h.runtimeCfg.Get()
+	archiveState := "off"
+	if h.cfg.ArchiveEnabled() {
+		archiveState = "on"
+	}
+	return fmt.Sprintf("engine=auto\nquality=best\nconcurrency=1\narchive=%s\nmax_tag_count=%d\ndefault_tag_count=%d\nprotect_content=%t", archiveState, cfg.MaxTagCount, cfg.DefaultTagCount, cfg.ProtectContent)
+}
+
+func (h *Handler) showRecent() string {
+	items := h.recent.List()
+	if len(items) == 0 {
+		return "最近没有任务"
+	}
+	if len(items) > 10 {
+		items = items[:10]
+	}
+
+	lines := make([]string, 0, len(items))
+	for _, item := range items {
+		target := item.URL
+		if item.Kind == tasks.KindTag {
+			target = fmt.Sprintf("%s %s x%d", item.Site, item.Tag, item.Count)
+		}
+		lines = append(lines, fmt.Sprintf("%s | %s | %s", item.Status, item.Kind, target))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (h *Handler) parseTarget(ctx context.Context, args []string, reply *tasks.Target) (tasks.Target, error) {
+	if len(args) == 0 {
+		if reply != nil && reply.ID != 0 {
+			return *reply, nil
+		}
+		return tasks.Target{}, errors.New("用法: 回复对方消息后 /allow 或 /deny，或使用 /allow @username /allow <user_id>")
+	}
+
+	raw := strings.TrimSpace(args[0])
+	if strings.HasPrefix(raw, "@") {
+		username := strings.TrimPrefix(raw, "@")
+		if username == "" {
+			return tasks.Target{}, errors.New("用户名不能为空")
+		}
+		if reply != nil && strings.EqualFold(reply.Username, username) && reply.ID != 0 {
+			return *reply, nil
+		}
+		for _, entry := range h.whitelist.List() {
+			if strings.EqualFold(entry.Username, username) {
+				return tasks.Target{Kind: tasks.PeerUser, ID: entry.UserID, Username: entry.Username}, nil
+			}
+		}
+		if h.resolver != nil {
+			return h.resolver.ResolveUsername(ctx, username)
+		}
+		return tasks.Target{Kind: tasks.PeerUser, Username: username}, nil
+	}
+
+	userID, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		return tasks.Target{}, errors.New("仅支持 @username、数字 user_id，或回复消息方式")
+	}
+	return tasks.Target{Kind: tasks.PeerUser, ID: userID}, nil
+}
+
+func describeUser(user tasks.Target) string {
+	switch {
+	case user.Username != "" && user.ID != 0:
+		return fmt.Sprintf("@%s (%d)", user.Username, user.ID)
+	case user.Username != "":
+		return "@" + user.Username
+	default:
+		return fmt.Sprintf("%d", user.ID)
+	}
+}
+
+func (h *Handler) SetResolver(resolver UsernameResolver) {
+	h.resolver = resolver
+}

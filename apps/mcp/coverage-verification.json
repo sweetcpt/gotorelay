@@ -1,0 +1,1302 @@
+{
+  "original_claimed_count": 41,
+  "actual_markdown_rows": 46,
+  "actual_original_json_rows": 36,
+  "registered_tools": 42,
+  "status_counts": {
+    "VERIFIED": 41,
+    "VERIFIED_POLL_EQUIVALENT": 1,
+    "NO_UNIFIED_RECEIPT_SOURCE": 1,
+    "VERIFIED_AVAILABLE_SOURCE": 2,
+    "NO_INDEPENDENT_STATUS_SOURCE": 1
+  },
+  "rows": [
+    {
+      "id": "A01",
+      "page": "overview `/`",
+      "capability": "任务状态计数、今日完成/失败、可重试、媒体保留、待清理、告警、能力位",
+      "legacy_api": "GET `/api/overview`",
+      "source": "`dashboard.go:2372-2436` ledger.Records + store.Summary + manager",
+      "original_tool": "`get_system_status`/`get_task_overview`",
+      "original_status": "implemented / planned",
+      "sensitive": "无（纯计数）",
+      "owner": "MCP-002",
+      "status": "VERIFIED",
+      "queries": [
+        {
+          "tool": "get_system_status",
+          "route": "GET /api/mcp/v1/health",
+          "scope": "read:status",
+          "provider": "LedgerProvider.HealthSnapshot",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        },
+        {
+          "tool": "get_task_overview",
+          "route": "GET /api/mcp/v1/overview",
+          "scope": "read:status",
+          "provider": "LedgerProvider.Overview",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        },
+        {
+          "tool": "get_system_overview",
+          "route": "GET /api/mcp/v1/system",
+          "scope": "read:status",
+          "provider": "MCPReadService.System",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        }
+      ],
+      "boundary": "API probe is not whole host health."
+    },
+    {
+      "id": "A02",
+      "page": "overview / system",
+      "capability": "磁盘余量、阈值、暂停任务、待处理媒体（probe 路径不回显）",
+      "legacy_api": "GET `/api/system/disk`",
+      "source": "`dashboard.go:2517-2599` diskFreeBytes+ledger",
+      "original_tool": "`get_resource_summary`",
+      "original_status": "implemented / planned",
+      "sensitive": "磁盘绝对值需脱敏",
+      "owner": "MCP-002",
+      "status": "VERIFIED",
+      "queries": [
+        {
+          "tool": "get_resource_summary",
+          "route": "GET /api/mcp/v1/resources",
+          "scope": "read:status",
+          "provider": "MCPReadService.Resources",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        }
+      ],
+      "boundary": "Actual local disk probe; no path."
+    },
+    {
+      "id": "A03",
+      "page": "overview / system",
+      "capability": "录制摘要状态/更新时间（ready/stale）",
+      "legacy_api": "GET `/api/showroom/overview`",
+      "source": "`showroom.go:13` Read",
+      "original_tool": "`get_showroom_overview`",
+      "original_status": "implemented / planned",
+      "sensitive": "room_key",
+      "owner": "MCP-003",
+      "status": "VERIFIED",
+      "queries": [
+        {
+          "tool": "get_showroom_overview",
+          "route": "GET /api/mcp/v1/recording/showroom/overview",
+          "scope": "read:recording",
+          "provider": "MCPReadService.ShowroomOverview",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        }
+      ],
+      "boundary": "Recorder snapshot freshness, not live proof."
+    },
+    {
+      "id": "A04",
+      "page": "system",
+      "capability": "面板 API、活动/失败任务摘要",
+      "legacy_api": "GET `/api/overview`+`/api/tasks`",
+      "source": "同上",
+      "original_tool": "`get_system_status`",
+      "original_status": "implemented / planned",
+      "sensitive": "见任务 DTO",
+      "owner": "MCP-002",
+      "status": "VERIFIED",
+      "queries": [
+        {
+          "tool": "get_system_status",
+          "route": "GET /api/mcp/v1/health",
+          "scope": "read:status",
+          "provider": "LedgerProvider.HealthSnapshot",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        },
+        {
+          "tool": "get_system_overview",
+          "route": "GET /api/mcp/v1/system",
+          "scope": "read:status",
+          "provider": "MCPReadService.System",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        },
+        {
+          "tool": "get_task_overview",
+          "route": "GET /api/mcp/v1/overview",
+          "scope": "read:status",
+          "provider": "LedgerProvider.Overview",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        },
+        {
+          "tool": "list_tasks",
+          "route": "GET /api/mcp/v1/tasks",
+          "scope": "read:tasks",
+          "provider": "LedgerProvider.ListTasks",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        }
+      ],
+      "boundary": "Probe plus actual task counters."
+    },
+    {
+      "id": "A05",
+      "page": "history",
+      "capability": "脱敏运行事件（来源/阶段/状态/消息），严重度/模块筛选",
+      "legacy_api": "GET `/api/events?limit=`",
+      "source": "`dashboard.go:282-319` store.Events + redactLocalPaths",
+      "original_tool": "`get_recent_events`",
+      "original_status": "implemented / planned",
+      "sensitive": "事件正文需当不可信数据",
+      "owner": "MCP-002",
+      "status": "VERIFIED",
+      "queries": [
+        {
+          "tool": "get_recent_events",
+          "route": "GET /api/mcp/v1/events",
+          "scope": "read:status",
+          "provider": "MCPReadService.Events",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        }
+      ],
+      "boundary": "Severity/module/time filters; safe classifications and message presence only."
+    },
+    {
+      "id": "A06",
+      "page": "history",
+      "capability": "管理审计（action/subject/detail/at）",
+      "legacy_api": "GET `/api/audit`",
+      "source": "`dashboard.go:1812-1820` manager.Audit",
+      "original_tool": "`get_audit_summary`",
+      "original_status": "implemented / planned",
+      "sensitive": "审计细节有界",
+      "owner": "MCP-003",
+      "status": "VERIFIED",
+      "queries": [
+        {
+          "tool": "get_audit_summary",
+          "route": "GET /api/mcp/v1/audit",
+          "scope": "read:audit",
+          "provider": "MCPReadService.Audit",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        }
+      ],
+      "boundary": "Fixed action and timestamp; alias and detail presence only."
+    },
+    {
+      "id": "B01",
+      "page": "tasks `/tasks`",
+      "capability": "任务列表与筛选 status/source/target/q/failure_kind/time_range/retryable/failed_only/active_only/failed_first",
+      "legacy_api": "GET `/api/tasks?`",
+      "source": "`dashboard.go:2438-2445,2878-2941` filteredTasks",
+      "original_tool": "`list_tasks`",
+      "original_status": "implemented / planned",
+      "sensitive": "telegram_id/url/account_id",
+      "owner": "MCP-002",
+      "status": "VERIFIED",
+      "queries": [
+        {
+          "tool": "list_tasks",
+          "route": "GET /api/mcp/v1/tasks",
+          "scope": "read:tasks",
+          "provider": "LedgerProvider.ListTasks",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        }
+      ],
+      "boundary": "Validated source/target/site/q/status/kind/time and retry/failure flags; signed cursor."
+    },
+    {
+      "id": "B02",
+      "page": "tasks 详情",
+      "capability": "详情、来源、状态、创建/更新时间、尝试次数、失败原因、媒体存在/保留/清理计划、交付时间线、处置门禁",
+      "legacy_api": "GET `/api/tasks/{id}`",
+      "source": "`dashboard.go:2477-2482` taskView",
+      "original_tool": "`get_task`",
+      "original_status": "implemented / planned",
+      "sensitive": "同上",
+      "owner": "MCP-002",
+      "status": "VERIFIED",
+      "queries": [
+        {
+          "tool": "get_task",
+          "route": "GET /api/mcp/v1/tasks/{id}",
+          "scope": "read:tasks",
+          "provider": "LedgerProvider.GetTask",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        },
+        {
+          "tool": "get_delivery_receipts",
+          "route": "GET /api/mcp/v1/tasks/{id}/receipts",
+          "scope": "read:tasks",
+          "provider": "LedgerProvider.ListReceipts",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        },
+        {
+          "tool": "get_media_info",
+          "route": "GET /api/mcp/v1/tasks/{id}/media",
+          "scope": "read:tasks",
+          "provider": "LedgerProvider.ListMedia",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        }
+      ],
+      "boundary": "Actual ledger and path-free disk evidence; raw errors and external IDs withheld."
+    },
+    {
+      "id": "B03",
+      "page": "tasks",
+      "capability": "可重试状态（只读标志）",
+      "legacy_api": "同上 `retryable` 字段",
+      "source": "`contract.go:468-515` Retryable",
+      "original_tool": "`get_task`（含 retryable）",
+      "original_status": "implemented / planned",
+      "sensitive": "—",
+      "owner": "MCP-002",
+      "status": "VERIFIED",
+      "queries": [
+        {
+          "tool": "get_task",
+          "route": "GET /api/mcp/v1/tasks/{id}",
+          "scope": "read:tasks",
+          "provider": "LedgerProvider.GetTask",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        }
+      ],
+      "boundary": "Record.Retryable."
+    },
+    {
+      "id": "B04",
+      "page": "tasks",
+      "capability": "队列状态、优先级",
+      "legacy_api": "`taskResponse.queue`/`TaskView`",
+      "source": "`queue.go:8-36`；`transfer_priority.go`",
+      "original_tool": "`get_task`（含 queue_state）",
+      "original_status": "implemented / planned",
+      "sensitive": "queue external_id",
+      "owner": "MCP-002",
+      "status": "VERIFIED",
+      "queries": [
+        {
+          "tool": "get_task",
+          "route": "GET /api/mcp/v1/tasks/{id}",
+          "scope": "read:tasks",
+          "provider": "LedgerProvider.GetTask",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        }
+      ],
+      "boundary": "Queue state/priority/times; no external queue ID."
+    },
+    {
+      "id": "B05",
+      "page": "recordings",
+      "capability": "录制任务分类查询 `kind=recording`",
+      "legacy_api": "GET `/api/tasks?kind=recording`",
+      "source": "filteredTasks",
+      "original_tool": "`list_tasks(kind=recording)`",
+      "original_status": "implemented / planned",
+      "sensitive": "见上",
+      "owner": "MCP-002",
+      "status": "VERIFIED",
+      "queries": [
+        {
+          "tool": "list_tasks",
+          "route": "GET /api/mcp/v1/tasks",
+          "scope": "read:tasks",
+          "provider": "LedgerProvider.ListTasks",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        },
+        {
+          "tool": "get_task",
+          "route": "GET /api/mcp/v1/tasks/{id}",
+          "scope": "read:tasks",
+          "provider": "LedgerProvider.GetTask",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        }
+      ],
+      "boundary": "kind=recording; P3 state and room/group."
+    },
+    {
+      "id": "B06",
+      "page": "melink/joylink/tiktok",
+      "capability": "采集配置/状态/归档/回放/补发进度",
+      "legacy_api": "GET `/api/collectors/overview`",
+      "source": "`collector_dashboard.go:110,135`",
+      "original_tool": "`get_collector_status`",
+      "original_status": "implemented / planned",
+      "sensitive": "source_key/external_key",
+      "owner": "MCP-003",
+      "status": "VERIFIED",
+      "queries": [
+        {
+          "tool": "get_monitor_config",
+          "route": "GET /api/mcp/v1/monitor/config",
+          "scope": "read:monitor",
+          "provider": "MCPReadService.MonitorConfig",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        },
+        {
+          "tool": "get_collector_status",
+          "route": "GET /api/mcp/v1/monitor/status",
+          "scope": "read:monitor",
+          "provider": "MCPReadService.Monitor.ListCollectorStates",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        },
+        {
+          "tool": "get_collector_runtime",
+          "route": "GET /api/mcp/v1/monitor/runtime",
+          "scope": "read:monitor",
+          "provider": "MCPReadService.CollectorRuntime",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        },
+        {
+          "tool": "list_collector_archive",
+          "route": "GET /api/mcp/v1/monitor/archive",
+          "scope": "read:monitor",
+          "provider": "MCPReadService.Monitor.ListRecentUpdates",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        },
+        {
+          "tool": "list_replay_jobs",
+          "route": "GET /api/mcp/v1/monitor/replays",
+          "scope": "read:monitor",
+          "provider": "MCPReadService.Replays",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        },
+        {
+          "tool": "list_replay_cache",
+          "route": "GET /api/mcp/v1/monitor/replay-cache",
+          "scope": "read:monitor",
+          "provider": "MCPReadService.ReplayCache",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        }
+      ],
+      "boundary": "Actual config/runtime/state/archive/replay; Go runtime only; Python not inferred."
+    },
+    {
+      "id": "B07",
+      "page": "melink/joylink",
+      "capability": "历史归档（按需，非自动加载）",
+      "legacy_api": "GET `/api/collectors/archive?platform=`",
+      "source": "`collector_dashboard.go:71`",
+      "original_tool": "`list_collector_archive`",
+      "original_status": "implemented / planned",
+      "sensitive": "external_key",
+      "owner": "MCP-003",
+      "status": "VERIFIED",
+      "queries": [
+        {
+          "tool": "list_collector_archive",
+          "route": "GET /api/mcp/v1/monitor/archive",
+          "scope": "read:monitor",
+          "provider": "MCPReadService.Monitor.ListRecentUpdates",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        }
+      ],
+      "boundary": "Platform/status filters; task linkage."
+    },
+    {
+      "id": "B08",
+      "page": "melink/joylink",
+      "capability": "回放任务列表",
+      "legacy_api": "GET `/api/collectors/replay`",
+      "source": "`collector_dashboard.go:307`",
+      "original_tool": "`list_replay_jobs`",
+      "original_status": "implemented / planned",
+      "sensitive": "source_key/room_id",
+      "owner": "MCP-003",
+      "status": "VERIFIED",
+      "queries": [
+        {
+          "tool": "list_replay_jobs",
+          "route": "GET /api/mcp/v1/monitor/replays",
+          "scope": "read:monitor",
+          "provider": "MCPReadService.Replays",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        },
+        {
+          "tool": "list_replay_cache",
+          "route": "GET /api/mcp/v1/monitor/replay-cache",
+          "scope": "read:monitor",
+          "provider": "MCPReadService.ReplayCache",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        }
+      ],
+      "boundary": "Existing replay data; never starts replay."
+    },
+    {
+      "id": "B09",
+      "page": "所有 collector 页",
+      "capability": "SSE 实时刷新（GET 长连接，每 5s 推快照）",
+      "legacy_api": "GET `/api/collectors/stream`",
+      "source": "`collector_dashboard.go:208`",
+      "original_tool": "（UI-only，MCP 用轮询替代）",
+      "original_status": "implemented / not_exposed",
+      "sensitive": "同 overview",
+      "owner": "MCP-003",
+      "status": "VERIFIED_POLL_EQUIVALENT",
+      "queries": [
+        {
+          "tool": "get_collector_status",
+          "route": "GET /api/mcp/v1/monitor/status",
+          "scope": "read:monitor",
+          "provider": "MCPReadService.Monitor.ListCollectorStates",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        },
+        {
+          "tool": "get_collector_runtime",
+          "route": "GET /api/mcp/v1/monitor/runtime",
+          "scope": "read:monitor",
+          "provider": "MCPReadService.CollectorRuntime",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        },
+        {
+          "tool": "list_collector_archive",
+          "route": "GET /api/mcp/v1/monitor/archive",
+          "scope": "read:monitor",
+          "provider": "MCPReadService.Monitor.ListRecentUpdates",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        }
+      ],
+      "boundary": "Bounded polling replaces SSE."
+    },
+    {
+      "id": "C01",
+      "page": "tasks 详情",
+      "capability": "媒体状态、大小、时长、分辨率、编码、保留期、清理状态/原因",
+      "legacy_api": "GET `/api/tasks/{id}`（artifacts）",
+      "source": "`artifact.go:34-71`；`dashboard.go:3024-3036`",
+      "original_tool": "`get_media_info`",
+      "original_status": "implemented（数据）/ planned",
+      "sensitive": "sha256/path 禁止",
+      "owner": "MCP-002",
+      "status": "VERIFIED",
+      "queries": [
+        {
+          "tool": "get_media_info",
+          "route": "GET /api/mcp/v1/tasks/{id}/media",
+          "scope": "read:tasks",
+          "provider": "LedgerProvider.ListMedia",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        },
+        {
+          "tool": "get_task",
+          "route": "GET /api/mcp/v1/tasks/{id}",
+          "scope": "read:tasks",
+          "provider": "LedgerProvider.GetTask",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        }
+      ],
+      "boundary": "Metadata and disk presence; no path/hash; cleanup evidence."
+    },
+    {
+      "id": "C02",
+      "page": "tasks 详情",
+      "capability": "Telegram 逐目标交付状态/尝试/回执/不确定/放弃",
+      "legacy_api": "GET `/api/tasks/{id}`（deliveries）",
+      "source": "`dashboard.go:3064-3090` DeliveryView",
+      "original_tool": "`get_delivery_receipts`",
+      "original_status": "implemented / planned",
+      "sensitive": "telegram_id/external_url",
+      "owner": "MCP-002",
+      "status": "VERIFIED",
+      "queries": [
+        {
+          "tool": "get_delivery_receipts",
+          "route": "GET /api/mcp/v1/tasks/{id}/receipts",
+          "scope": "read:tasks",
+          "provider": "LedgerProvider.ListReceipts",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        }
+      ],
+      "boundary": "Aliases, status, attempts, evidence, dependencies, abandonment."
+    },
+    {
+      "id": "C03",
+      "page": "recordings",
+      "capability": "B站/TG观看/OpenList 三渠道回执、阶段、阻塞渠道、分片进度",
+      "legacy_api": "GET `/api/showroom/deliveries`",
+      "source": "`showroom.go:68` Read",
+      "original_tool": "`get_showroom_delivery_status`",
+      "original_status": "implemented / planned",
+      "sensitive": "file_name",
+      "owner": "MCP-003",
+      "status": "VERIFIED",
+      "queries": [
+        {
+          "tool": "get_showroom_delivery_status",
+          "route": "GET /api/mcp/v1/recording/showroom/deliveries",
+          "scope": "read:recording",
+          "provider": "MCPReadService.Recording.ListShowroomDeliveries",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        }
+      ],
+      "boundary": "Bilibili/Telegram/OpenList stages and parts; separate data source."
+    },
+    {
+      "id": "C04",
+      "page": "recordings",
+      "capability": "Streamlink 目标状态、PID、最近输出、清理/保留原因",
+      "legacy_api": "GET `/api/sources/streamlink`",
+      "source": "`streamlink_sources.go:68`",
+      "original_tool": "`get_streamlink_status`",
+      "original_status": "implemented / planned",
+      "sensitive": "url/auth_profile",
+      "owner": "MCP-003",
+      "status": "VERIFIED",
+      "queries": [
+        {
+          "tool": "get_streamlink_status",
+          "route": "GET /api/mcp/v1/recording/streamlink/targets",
+          "scope": "read:recording",
+          "provider": "MCPReadService.Recording.ListStreamlinkTargets",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        },
+        {
+          "tool": "get_streamlink_overview",
+          "route": "GET /api/mcp/v1/recording/streamlink/overview",
+          "scope": "read:recording",
+          "provider": "MCPReadService.StreamlinkOverview",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        }
+      ],
+      "boundary": "Independent recorder config/observation; has_pid, classified cleanup."
+    },
+    {
+      "id": "C05",
+      "page": "overview",
+      "capability": "当前上传失败（平台/房间/错误码）",
+      "legacy_api": "GET `/api/accounts/failures`",
+      "source": "`accounts.go:167` Failures",
+      "original_tool": "`get_delivery_failures`",
+      "original_status": "implemented / planned",
+      "sensitive": "account_id/room_key",
+      "owner": "MCP-002",
+      "status": "VERIFIED",
+      "queries": [
+        {
+          "tool": "get_delivery_failures",
+          "route": "GET /api/mcp/v1/config/failures",
+          "scope": "read:config",
+          "provider": "MCPReadService.Failures",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        }
+      ],
+      "boundary": "Actual failure records, classified errors."
+    },
+    {
+      "id": "C06",
+      "page": "delivery",
+      "capability": "目标验证状态、启用、最近失败",
+      "legacy_api": "GET `/api/accounts/targets`",
+      "source": "`accounts.go:96` TelegramTargets",
+      "original_tool": "`list_delivery_targets`（安全投影）",
+      "original_status": "implemented / planned",
+      "sensitive": "chat_id",
+      "owner": "MCP-002",
+      "status": "VERIFIED",
+      "queries": [
+        {
+          "tool": "list_delivery_targets",
+          "route": "GET /api/mcp/v1/config/targets",
+          "scope": "read:config",
+          "provider": "MCPReadService.Targets",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        }
+      ],
+      "boundary": "Verification and alias, no chat ID."
+    },
+    {
+      "id": "C07",
+      "page": "delivery",
+      "capability": "路由规则与目标映射",
+      "legacy_api": "GET `/api/routes`",
+      "source": "`manager.go:72` Routes",
+      "original_tool": "`list_delivery_routes`",
+      "original_status": "implemented / planned",
+      "sensitive": "target_id→chat",
+      "owner": "MCP-003",
+      "status": "VERIFIED",
+      "queries": [
+        {
+          "tool": "list_delivery_routes",
+          "route": "GET /api/mcp/v1/config/routes",
+          "scope": "read:config",
+          "provider": "MCPReadService.Routes",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        },
+        {
+          "tool": "list_delivery_rules",
+          "route": "GET /api/mcp/v1/config/delivery-rules",
+          "scope": "read:config",
+          "provider": "MCPReadService.DeliveryRules",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        },
+        {
+          "tool": "preview_route",
+          "route": "GET /api/mcp/v1/config/route-preview",
+          "scope": "read:config",
+          "provider": "MCPReadService.Preview",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        }
+      ],
+      "boundary": "Manager/account-store routes and safe preview."
+    },
+    {
+      "id": "C08",
+      "page": "—",
+      "capability": "QQ 群任务/回执",
+      "legacy_api": "（无统一 tasks 账本 API；`qqlink` 独立群 ledger.json）",
+      "source": "`qqlink/fleet.go:105-140`",
+      "original_tool": "`list_qq_deliveries`（**独立链路，不假装统一**）",
+      "original_status": "unknown / planned",
+      "sensitive": "群号/baseline_ids",
+      "owner": "MCP-003",
+      "status": "NO_UNIFIED_RECEIPT_SOURCE",
+      "queries": [
+        {
+          "tool": "get_qqlink_status",
+          "route": "GET /api/mcp/v1/config/qq-link",
+          "scope": "read:config",
+          "provider": "MCPReadService.QQ",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        }
+      ],
+      "boundary": "qqlink/fleet.go:105-140 independent per-group ledger; no unified WebUI receipt endpoint. Related QQ state exposed, not receipt coverage."
+    },
+    {
+      "id": "C09",
+      "page": "—",
+      "capability": "OpenList 任务",
+      "legacy_api": "平台常量存在但未见 Go 上传器注册；仅 showroom deliveries 报告 openlist 渠道状态",
+      "source": "`p3.go:30`；`showroom.go:68`",
+      "original_tool": "`get_openlist_delivery_status`（以证据为准）",
+      "original_status": "unknown / planned",
+      "sensitive": "file_name",
+      "owner": "MCP-003",
+      "status": "VERIFIED_AVAILABLE_SOURCE",
+      "queries": [
+        {
+          "tool": "get_showroom_delivery_status",
+          "route": "GET /api/mcp/v1/recording/showroom/deliveries",
+          "scope": "read:recording",
+          "provider": "MCPReadService.Recording.ListShowroomDeliveries",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        }
+      ],
+      "boundary": "Only observed showroom OpenList channel; no independent Go OpenList uploader in baseline."
+    },
+    {
+      "id": "D01",
+      "page": "people `/people`",
+      "capability": "人物列表、别名、启用、绑定身份、平台分布、旧绑定提示",
+      "legacy_api": "GET `/api/people`",
+      "source": "`sources_targets.go:44` People",
+      "original_tool": "`list_people`",
+      "original_status": "implemented / planned",
+      "sensitive": "account_id/handle",
+      "owner": "MCP-003",
+      "status": "VERIFIED",
+      "queries": [
+        {
+          "tool": "list_people",
+          "route": "GET /api/mcp/v1/monitor/people",
+          "scope": "read:monitor",
+          "provider": "MCPReadService.Monitor.ListPeople",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        },
+        {
+          "tool": "list_monitored_accounts",
+          "route": "GET /api/mcp/v1/monitor/catalog",
+          "scope": "read:monitor",
+          "provider": "MCPReadService.SourceCatalog",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        }
+      ],
+      "boundary": "Person/binding aliases, safe public names/handles, conflicts/legacy."
+    },
+    {
+      "id": "D02",
+      "page": "person `/people/{id}`",
+      "capability": "人物详情、跨平台身份、稳定 ID",
+      "legacy_api": "GET `/api/people/{id}`",
+      "source": "`dashboard.go:1309`",
+      "original_tool": "`get_person`",
+      "original_status": "implemented / planned",
+      "sensitive": "account_id",
+      "owner": "MCP-003",
+      "status": "VERIFIED",
+      "queries": [
+        {
+          "tool": "get_person",
+          "route": "GET /api/mcp/v1/monitor/person",
+          "scope": "read:monitor",
+          "provider": "MCPReadService.Person",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        }
+      ],
+      "boundary": "Person detail and aliases."
+    },
+    {
+      "id": "D03",
+      "page": "sources x/ig/yt",
+      "capability": "监控身份、启用、fetch_limit、cooldown、绑定冲突",
+      "legacy_api": "GET `/api/source-options?platform=` + `/api/sources/{platform}`",
+      "source": "`source_catalog.go:245`；`dashboard.go:438,465`",
+      "original_tool": "`list_monitored_accounts`",
+      "original_status": "implemented / planned",
+      "sensitive": "**legacy_cookie**、cookie_ref、account_id",
+      "owner": "MCP-003",
+      "status": "VERIFIED",
+      "queries": [
+        {
+          "tool": "list_monitored_accounts",
+          "route": "GET /api/mcp/v1/monitor/catalog",
+          "scope": "read:monitor",
+          "provider": "MCPReadService.SourceCatalog",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        },
+        {
+          "tool": "get_monitor_config",
+          "route": "GET /api/mcp/v1/monitor/config",
+          "scope": "read:monitor",
+          "provider": "MCPReadService.MonitorConfig",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        }
+      ],
+      "boundary": "Public identity, fetch limit/cooldown, bindings."
+    },
+    {
+      "id": "D04",
+      "page": "sources",
+      "capability": "来源注册表、启停、revision、runtime 状态",
+      "legacy_api": "GET `/api/sources/registry`",
+      "source": "`source_registry.go:27` List",
+      "original_tool": "`list_sources`",
+      "original_status": "implemented / planned",
+      "sensitive": "target_url/status_url/account_id",
+      "owner": "MCP-003",
+      "status": "VERIFIED",
+      "queries": [
+        {
+          "tool": "list_sources",
+          "route": "GET /api/mcp/v1/monitor/sources",
+          "scope": "read:monitor",
+          "provider": "MCPReadService.Monitor.ListSourceAccounts",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        },
+        {
+          "tool": "list_monitored_accounts",
+          "route": "GET /api/mcp/v1/monitor/catalog",
+          "scope": "read:monitor",
+          "provider": "MCPReadService.SourceCatalog",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        }
+      ],
+      "boundary": "Registry revisions and Go runtime config."
+    },
+    {
+      "id": "D05",
+      "page": "sources x/ig/yt",
+      "capability": "Go 采集证据：配置来源/成功检查/最近失败/归档 pipeline",
+      "legacy_api": "GET `/api/collectors/overview`",
+      "source": "`collector_dashboard.go:110`",
+      "original_tool": "`get_collector_health`",
+      "original_status": "implemented / planned",
+      "sensitive": "source_key",
+      "owner": "MCP-003",
+      "status": "VERIFIED",
+      "queries": [
+        {
+          "tool": "get_collector_status",
+          "route": "GET /api/mcp/v1/monitor/status",
+          "scope": "read:monitor",
+          "provider": "MCPReadService.Monitor.ListCollectorStates",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        },
+        {
+          "tool": "get_collector_runtime",
+          "route": "GET /api/mcp/v1/monitor/runtime",
+          "scope": "read:monitor",
+          "provider": "MCPReadService.CollectorRuntime",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        },
+        {
+          "tool": "list_collector_archive",
+          "route": "GET /api/mcp/v1/monitor/archive",
+          "scope": "read:monitor",
+          "provider": "MCPReadService.Monitor.ListRecentUpdates",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        }
+      ],
+      "boundary": "Persisted state, Go configured/paused, archive evidence."
+    },
+    {
+      "id": "D06",
+      "page": "sources showroom",
+      "capability": "房间摘要、今日下载/失败/覆盖（`ShowroomToday.Coverage`）；**`ShowroomRoom.State` 是录制状态，不是实时开播布尔值——overview 无 `live_now` 字段，开播状态为 missing/unknown**",
+      "legacy_api": "GET `/api/showroom/overview`",
+      "source": "`showroom.go:13-48`（字段定义 `:22-30`、`:42-48`）",
+      "original_tool": "`get_showroom_overview`（不含开播断言）",
+      "original_status": "implemented（摘要）/ missing（开播）/ planned",
+      "sensitive": "room_key",
+      "owner": "MCP-003",
+      "status": "VERIFIED_AVAILABLE_SOURCE",
+      "queries": [
+        {
+          "tool": "get_showroom_overview",
+          "route": "GET /api/mcp/v1/recording/showroom/overview",
+          "scope": "read:recording",
+          "provider": "MCPReadService.ShowroomOverview",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        },
+        {
+          "tool": "list_showroom_rooms",
+          "route": "GET /api/mcp/v1/recording/showroom/observed-rooms",
+          "scope": "read:recording",
+          "provider": "MCPReadService.Recording.ListShowroomRooms",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        },
+        {
+          "tool": "list_showroom_history",
+          "route": "GET /api/mcp/v1/recording/showroom/history",
+          "scope": "read:recording",
+          "provider": "MCPReadService.ShowroomHistory",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        }
+      ],
+      "boundary": "Existing snapshot and coverage; showroom.go:13-48 no live_now evidence."
+    },
+    {
+      "id": "D07",
+      "page": "sources（Stories/Feed/Reels）",
+      "capability": "Instagram 采集范围由配置与 owner 决定；源码/面板未分列 Stories/Feed/Reels 状态，Go bootstrap 仍 Stories-only",
+      "legacy_api": "（无独立 API）",
+      "source": "`AGENTS.md` Instagram 专题",
+      "original_tool": "`get_instagram_collection_scope`（**未见独立能力=unknown**）",
+      "original_status": "unknown / planned",
+      "sensitive": "—",
+      "owner": "MCP-003",
+      "status": "NO_INDEPENDENT_STATUS_SOURCE",
+      "queries": [
+        {
+          "tool": "get_monitor_config",
+          "route": "GET /api/mcp/v1/monitor/config",
+          "scope": "read:monitor",
+          "provider": "MCPReadService.MonitorConfig",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        },
+        {
+          "tool": "get_collector_status",
+          "route": "GET /api/mcp/v1/monitor/status",
+          "scope": "read:monitor",
+          "provider": "MCPReadService.Monitor.ListCollectorStates",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        },
+        {
+          "tool": "get_collector_runtime",
+          "route": "GET /api/mcp/v1/monitor/runtime",
+          "scope": "read:monitor",
+          "provider": "MCPReadService.CollectorRuntime",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        }
+      ],
+      "boundary": "No independent Stories/Feed/Reels or Python owner status in WebUI; existing Go/config evidence only."
+    },
+    {
+      "id": "E01",
+      "page": "recordings / sources showroom",
+      "capability": "房间列表、状态、今日结果、下载/运行日志",
+      "legacy_api": "GET `/api/showroom/overview`",
+      "source": "`showroom.go:13`",
+      "original_tool": "`list_showroom_rooms`",
+      "original_status": "implemented / planned",
+      "sensitive": "room_key",
+      "owner": "MCP-003",
+      "status": "VERIFIED",
+      "queries": [
+        {
+          "tool": "list_showroom_rooms",
+          "route": "GET /api/mcp/v1/recording/showroom/observed-rooms",
+          "scope": "read:recording",
+          "provider": "MCPReadService.Recording.ListShowroomRooms",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        },
+        {
+          "tool": "list_showroom_history",
+          "route": "GET /api/mcp/v1/recording/showroom/history",
+          "scope": "read:recording",
+          "provider": "MCPReadService.ShowroomHistory",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        },
+        {
+          "tool": "get_showroom_overview",
+          "route": "GET /api/mcp/v1/recording/showroom/overview",
+          "scope": "read:recording",
+          "provider": "MCPReadService.ShowroomOverview",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        }
+      ],
+      "boundary": "Observation and bounded download/events, no private filenames/raw log."
+    },
+    {
+      "id": "E02",
+      "page": "sources showroom",
+      "capability": "录制器实际配置房间（区分已登记/已生效）",
+      "legacy_api": "GET `/api/showroom/rooms`",
+      "source": "`dashboard.go:342` ReadRecorderRooms",
+      "original_tool": "`list_recorder_rooms`",
+      "original_status": "implemented / planned",
+      "sensitive": "room_key",
+      "owner": "MCP-003",
+      "status": "VERIFIED",
+      "queries": [
+        {
+          "tool": "list_recorder_rooms",
+          "route": "GET /api/mcp/v1/recording/showroom/configured-rooms",
+          "scope": "read:recording",
+          "provider": "MCPReadService.Recording.ListConfiguredShowroomRooms",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        },
+        {
+          "tool": "list_showroom_rooms",
+          "route": "GET /api/mcp/v1/recording/showroom/observed-rooms",
+          "scope": "read:recording",
+          "provider": "MCPReadService.Recording.ListShowroomRooms",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        }
+      ],
+      "boundary": "Separate configured and observed room lists."
+    },
+    {
+      "id": "E03",
+      "page": "recordings",
+      "capability": "录制任务账本（p3.state、交付证据、保留期）",
+      "legacy_api": "GET `/api/tasks?kind=recording`",
+      "source": "filteredTasks",
+      "original_tool": "`list_recordings`",
+      "original_status": "implemented / planned",
+      "sensitive": "file_name",
+      "owner": "MCP-002/003",
+      "status": "VERIFIED",
+      "queries": [
+        {
+          "tool": "list_tasks",
+          "route": "GET /api/mcp/v1/tasks",
+          "scope": "read:tasks",
+          "provider": "LedgerProvider.ListTasks",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        },
+        {
+          "tool": "get_task",
+          "route": "GET /api/mcp/v1/tasks/{id}",
+          "scope": "read:tasks",
+          "provider": "LedgerProvider.GetTask",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        },
+        {
+          "tool": "get_delivery_receipts",
+          "route": "GET /api/mcp/v1/tasks/{id}/receipts",
+          "scope": "read:tasks",
+          "provider": "LedgerProvider.ListReceipts",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        },
+        {
+          "tool": "get_media_info",
+          "route": "GET /api/mcp/v1/tasks/{id}/media",
+          "scope": "read:tasks",
+          "provider": "LedgerProvider.ListMedia",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        }
+      ],
+      "boundary": "kind=recording and actual P3 ledger."
+    },
+    {
+      "id": "E04",
+      "page": "sources streamlink",
+      "capability": "Streamlink 目标、状态、清理/保留日志",
+      "legacy_api": "GET `/api/sources/streamlink`",
+      "source": "`streamlink_sources.go:68`",
+      "original_tool": "`get_streamlink_status`",
+      "original_status": "implemented / planned",
+      "sensitive": "url/auth_profile",
+      "owner": "MCP-003",
+      "status": "VERIFIED",
+      "queries": [
+        {
+          "tool": "get_streamlink_status",
+          "route": "GET /api/mcp/v1/recording/streamlink/targets",
+          "scope": "read:recording",
+          "provider": "MCPReadService.Recording.ListStreamlinkTargets",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        },
+        {
+          "tool": "get_streamlink_overview",
+          "route": "GET /api/mcp/v1/recording/streamlink/overview",
+          "scope": "read:recording",
+          "provider": "MCPReadService.StreamlinkOverview",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        }
+      ],
+      "boundary": "Independent targets and cleanup evidence."
+    },
+    {
+      "id": "E05",
+      "page": "integrations",
+      "capability": "Showroom-Bilibili 配置（enabled/room_count）",
+      "legacy_api": "GET `/api/integrations/showroom-bilibili`",
+      "source": "`showroom_config.go:50`",
+      "original_tool": "`get_integration_status`",
+      "original_status": "implemented / planned",
+      "sensitive": "无",
+      "owner": "MCP-003",
+      "status": "VERIFIED",
+      "queries": [
+        {
+          "tool": "get_showroom_integration",
+          "route": "GET /api/mcp/v1/recording/showroom/integration",
+          "scope": "read:recording",
+          "provider": "MCPReadService.Recording.ShowroomIntegrationSummary",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        }
+      ],
+      "boundary": "Actual config."
+    },
+    {
+      "id": "F01",
+      "page": "delivery",
+      "capability": "投稿账号安全摘要（present/format_ok/status，无 cookie 值）",
+      "legacy_api": "GET `/api/accounts` + `/api/y2a/accounts`",
+      "source": "`accounts.go:71`；`y2a_cookie_ui.go:634`",
+      "original_tool": "`list_upload_accounts`",
+      "original_status": "implemented / planned",
+      "sensitive": "account_id（credential_ref 不序列化）",
+      "owner": "MCP-003",
+      "status": "VERIFIED",
+      "queries": [
+        {
+          "tool": "list_upload_accounts",
+          "route": "GET /api/mcp/v1/config/accounts",
+          "scope": "read:config",
+          "provider": "MCPReadService.Accounts",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        }
+      ],
+      "boundary": "Actual account store and local Y2A presence/format, no login assertion."
+    },
+    {
+      "id": "F02",
+      "page": "delivery",
+      "capability": "上传目标（Chat ID 脱敏、验证、引用）",
+      "legacy_api": "GET `/api/accounts/targets`",
+      "source": "`accounts.go:96`",
+      "original_tool": "`list_delivery_targets`",
+      "original_status": "implemented / planned",
+      "sensitive": "chat_id",
+      "owner": "MCP-002",
+      "status": "VERIFIED",
+      "queries": [
+        {
+          "tool": "list_delivery_targets",
+          "route": "GET /api/mcp/v1/config/targets",
+          "scope": "read:config",
+          "provider": "MCPReadService.Targets",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        }
+      ],
+      "boundary": "No chat ID."
+    },
+    {
+      "id": "F03",
+      "page": "delivery",
+      "capability": "路由规则（来源/房间/人物/TG/B站/A站/模板/标签）",
+      "legacy_api": "GET `/api/delivery/rules`",
+      "source": "`accounts.go:130` RoomRules",
+      "original_tool": "`list_delivery_rules`",
+      "original_status": "implemented / planned",
+      "sensitive": "account_id/target_ids",
+      "owner": "MCP-003",
+      "status": "VERIFIED",
+      "queries": [
+        {
+          "tool": "list_delivery_rules",
+          "route": "GET /api/mcp/v1/config/delivery-rules",
+          "scope": "read:config",
+          "provider": "MCPReadService.DeliveryRules",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        }
+      ],
+      "boundary": "Bindings, toggles, safe tags; template/description presence only, arbitrary private text withheld."
+    },
+    {
+      "id": "F04",
+      "page": "notifications",
+      "capability": "通知规则（事件类型/目标/启停）",
+      "legacy_api": "GET `/api/notifications/rules`",
+      "source": "`accounts.go:118`",
+      "original_tool": "`list_notification_rules`",
+      "original_status": "implemented / planned",
+      "sensitive": "target_ids",
+      "owner": "MCP-003",
+      "status": "VERIFIED",
+      "queries": [
+        {
+          "tool": "list_notification_rules",
+          "route": "GET /api/mcp/v1/config/notifications",
+          "scope": "read:config",
+          "provider": "MCPReadService.Notifications",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        }
+      ],
+      "boundary": "Event types, aliases, enabled."
+    },
+    {
+      "id": "F05",
+      "page": "accounts",
+      "capability": "Cookie 池健康（站点/文件存在/格式/用途/回退/大小，**无 cookie 值**）",
+      "legacy_api": "GET `/api/cookies` + `/api/cookies/scopes`",
+      "source": "`cookie_manager.go:50,249`",
+      "original_tool": "`get_cookie_health`",
+      "original_status": "implemented / planned",
+      "sensitive": "file_name/check_target/target_id",
+      "owner": "MCP-003",
+      "status": "VERIFIED",
+      "queries": [
+        {
+          "tool": "get_cookie_health",
+          "route": "GET /api/mcp/v1/monitor/cookies",
+          "scope": "read:monitor:sensitive",
+          "provider": "MCPReadService.Cookies",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        },
+        {
+          "tool": "list_cookie_scopes",
+          "route": "GET /api/mcp/v1/monitor/cookie-scopes",
+          "scope": "read:monitor:sensitive",
+          "provider": "MCPReadService.CookieScopes",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        }
+      ],
+      "boundary": "Metadata and usage/cooldown, no credential content or live checks."
+    },
+    {
+      "id": "F06",
+      "page": "accounts",
+      "capability": "Instagram cookie 槽位状态",
+      "legacy_api": "GET `/api/instagram/cookies`",
+      "source": "`instagram_cookies.go:18`",
+      "original_tool": "`get_cookie_health`",
+      "original_status": "implemented / planned",
+      "sensitive": "file_name",
+      "owner": "MCP-003",
+      "status": "VERIFIED",
+      "queries": [
+        {
+          "tool": "get_cookie_health",
+          "route": "GET /api/mcp/v1/monitor/cookies",
+          "scope": "read:monitor:sensitive",
+          "provider": "MCPReadService.Cookies",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        }
+      ],
+      "boundary": "Real Instagram slot metadata; health unknown without evidence."
+    },
+    {
+      "id": "F07",
+      "page": "integrations",
+      "capability": "平台开关/持久化与执行来源/详情",
+      "legacy_api": "GET `/api/integrations`",
+      "source": "`dashboard.go:1579` integrationViews",
+      "original_tool": "`list_integrations`",
+      "original_status": "implemented / planned",
+      "sensitive": "persisted_by（配置文件名）",
+      "owner": "MCP-003",
+      "status": "VERIFIED",
+      "queries": [
+        {
+          "tool": "list_integrations",
+          "route": "GET /api/mcp/v1/config/integrations",
+          "scope": "read:config",
+          "provider": "MCPReadService.Integrations",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        },
+        {
+          "tool": "get_system_overview",
+          "route": "GET /api/mcp/v1/system",
+          "scope": "read:status",
+          "provider": "MCPReadService.System",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        }
+      ],
+      "boundary": "Actual persisted/enforced switches and source labels."
+    },
+    {
+      "id": "F08",
+      "page": "integrations",
+      "capability": "QQ Link 运行时/群绑定/来源房间（**独立链路**）",
+      "legacy_api": "GET `/api/integrations/qq-link`",
+      "source": "`qq_link_settings.go:351`",
+      "original_tool": "`get_qqlink_status`",
+      "original_status": "implemented / planned",
+      "sensitive": "群号/baseline_ids/app_id",
+      "owner": "MCP-003",
+      "status": "VERIFIED",
+      "queries": [
+        {
+          "tool": "get_qqlink_status",
+          "route": "GET /api/mcp/v1/config/qq-link",
+          "scope": "read:config",
+          "provider": "MCPReadService.QQ",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        }
+      ],
+      "boundary": "Separate runtime/group/source aliases."
+    },
+    {
+      "id": "F09",
+      "page": "integrations",
+      "capability": "P3 录制上传配置与账号（cookie 不序列化）",
+      "legacy_api": "GET `/api/p3` + `/api/p3/accounts`",
+      "source": "`p3_dashboard.go:20,42`",
+      "original_tool": "`get_recording_upload_config`",
+      "original_status": "implemented / planned",
+      "sensitive": "source_url/qr_session_id",
+      "owner": "MCP-003",
+      "status": "VERIFIED",
+      "queries": [
+        {
+          "tool": "get_recording_upload_config",
+          "route": "GET /api/mcp/v1/config/p3/routes",
+          "scope": "read:config",
+          "provider": "MCPReadService.P3Routes",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        },
+        {
+          "tool": "list_recording_upload_accounts",
+          "route": "GET /api/mcp/v1/config/p3/accounts",
+          "scope": "read:config",
+          "provider": "MCPReadService.P3Accounts",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        }
+      ],
+      "boundary": "Serial/parallel, scopes, account refs, flags/tags; QR/session/private URL and arbitrary text excluded."
+    },
+    {
+      "id": "F10",
+      "page": "delivery",
+      "capability": "规则预览（POST 但只读计算）",
+      "legacy_api": "POST `/api/routes/preview`",
+      "source": "`dashboard.go:2795` manager.Preview",
+      "original_tool": "`preview_route`（只读）",
+      "original_status": "implemented（计算）/ planned",
+      "sensitive": "deliveries peer ID",
+      "owner": "MCP-003",
+      "status": "VERIFIED",
+      "queries": [
+        {
+          "tool": "preview_route",
+          "route": "GET /api/mcp/v1/config/route-preview",
+          "scope": "read:config",
+          "provider": "MCPReadService.Preview",
+          "test": "TestRealBusinessE2E (stdio + http)"
+        }
+      ],
+      "boundary": "Registered source alias GET invokes Manager.Preview only, not delivery."
+    }
+  ],
+  "test_command": "python integrations/chatgpt/tests/acceptance.py",
+  "scope": "local only; no production, Host, write tools"
+}

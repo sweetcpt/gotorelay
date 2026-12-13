@@ -1,0 +1,592 @@
+"""Maintenance upgrade checks against a disposable fake host."""
+import hashlib
+import json
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from deploy import upgrade_maintenance as upgrade
+
+
+class FakeServices:
+    def __init__(self, ledger):
+        self.ledger = ledger
+        self.states = {"tgbot.service": True, "idol-monitor.service": False,
+                       "showroom-upload.timer": False, "showroom-upload.service": False,
+                       "showroom-recorder.service": False, "gotorelay-mcp.service": False,
+                       "streamlink-recorder.service": False}
+        self.enabled_units = set()
+        self.modify_on_stop = False
+        self.bad_health = False
+
+    def enabled(self, name):
+        return name in self.enabled_units
+
+    def active(self, name):
+        return self.states[name]
+
+    def stop(self, name):
+        self.states[name] = False
+        if name == "tgbot.service" and self.modify_on_stop:
+            self.ledger.write_text('{"new":{"status":"pending"}}')
+
+    def start(self, name):
+        self.states[name] = True
+
+    def healthy(self):
+        return not self.bad_health
+
+    def running_hash(self):
+        return hashlib.sha256((self.ledger.parent.parent / "tgbot").read_bytes()).hexdigest()
+
+
+class MaintenanceTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        (self.root / ".gotorelay-disposable").touch()
+        self.release = self.root / "release"
+        for source, target in upgrade.FILES.items():
+            p = self.release / source
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(("new:" + source).encode())
+            old = self.root / target
+            old.parent.mkdir(parents=True, exist_ok=True)
+            if source in ("go/gotobot", "monitor/instagram_pool.py"):
+                old.write_bytes(("old:" + source).encode())
+        self.ledger = self.root / "opt/tg-bot-go/state/task-ledger.json"
+        self.ledger.parent.mkdir(parents=True, exist_ok=True)
+        self.ledger.write_text(json.dumps({"one": {"status": "done", "queue": {"state": "completed"},
+                                                  "deliveries": [{"status": "uncertain"}]}}))
+        for rel in ("opt/tg-bot-go/config.yaml", "opt/idol-monitor/config.yaml"):
+            config = self.root / rel
+            config.parent.mkdir(parents=True, exist_ok=True)
+            config.write_text("enabled: false\n")
+        self.services = FakeServices(self.ledger)
+        self.old_binary = (self.root / upgrade.FILES["go/gotobot"]).read_bytes()
+        self.expected = hashlib.sha256(self.old_binary).hexdigest()
+
+    def run_upgrade(self):
+        with mock.patch.object(upgrade, "verify", return_value={"commit": "a" * 40}):
+            return upgrade.deploy(self.release, self.root, self.services, self.expected)
+
+    def test_active_producer_blocks_before_stopping_go(self):
+        self.services.states["showroom-upload.service"] = True
+        with self.assertRaises(upgrade.UpgradeError):
+            self.run_upgrade()
+        self.assertTrue(self.services.active("tgbot.service"))
+        self.assertEqual((self.root / upgrade.FILES["go/gotobot"]).read_bytes(), self.old_binary)
+
+    def test_active_showroom_recorder_blocks_before_stopping_go(self):
+        self.services.states["showroom-recorder.service"] = True
+        with self.assertRaises(upgrade.UpgradeError):
+            self.run_upgrade()
+        self.assertTrue(self.services.active("tgbot.service"))
+
+    def test_ledger_change_during_stop_blocks_switch(self):
+        self.services.modify_on_stop = True
+        with self.assertRaises(upgrade.UpgradeError):
+            self.run_upgrade()
+        self.assertEqual((self.root / upgrade.FILES["go/gotobot"]).read_bytes(), self.old_binary)
+        self.assertFalse(self.services.active("tgbot.service"))
+
+    def test_success_keeps_backup_and_uncertain_receipt(self):
+        backup = self.run_upgrade()
+        self.assertEqual((backup / "files/opt/tg-bot-go/tgbot").read_bytes(), self.old_binary)
+        self.assertIn("uncertain", self.ledger.read_text())
+        self.assertTrue(self.services.active("tgbot.service"))
+        self.assertFalse(self.services.active("idol-monitor.service"))
+        self.assertFalse(self.services.active("showroom-upload.timer"))
+
+    def test_missing_configuration_blocks_before_stop(self):
+        (self.root / "opt/idol-monitor/config.yaml").unlink()
+        with self.assertRaises(upgrade.UpgradeError):
+            self.run_upgrade()
+        self.assertTrue(self.services.active("tgbot.service"))
+
+    def test_manual_rollback_restores_code_after_explicit_maintenance(self):
+        backup = self.run_upgrade()
+        self.services.states["idol-monitor.service"] = False
+        self.services.states["showroom-upload.timer"] = False
+        upgrade.rollback(self.root, self.services, backup)
+        self.assertEqual((self.root / upgrade.FILES["go/gotobot"]).read_bytes(), self.old_binary)
+        self.assertIn("uncertain", self.ledger.read_text())
+
+    def test_manual_rollback_refuses_changed_live_file(self):
+        backup = self.run_upgrade()
+        self.services.states["idol-monitor.service"] = False
+        self.services.states["showroom-upload.timer"] = False
+        (self.root / upgrade.FILES["monitor/instagram_pool.py"]).write_bytes(b"changed externally")
+        with self.assertRaises(upgrade.UpgradeError):
+            upgrade.rollback(self.root, self.services, backup)
+        self.assertTrue(self.services.active("tgbot.service"))
+
+    def test_failed_health_restores_old_binary_and_leaves_receipt(self):
+        self.services.bad_health = True
+        with self.assertRaises(upgrade.UpgradeError):
+            self.run_upgrade()
+        self.assertEqual((self.root / upgrade.FILES["go/gotobot"]).read_bytes(), self.old_binary)
+        self.assertIn("uncertain", self.ledger.read_text())
+
+    def test_real_staged_release_verify_and_maintenance_rollback(self):
+        from deploy import release_common
+
+        commit = "a" * 40
+        elf_header = b"\x7fELF\x02\x01\x01" + b"\x00" * 11 + b"\x3e\x00" + b"\x00" * 44
+        (self.release / "go/gotobot").write_bytes(elf_header + b"new-gotobot")
+        (self.release / "go/gotorelay-mcp").write_bytes(elf_header + b"new-mcp")
+        for required in (
+            "LICENSE",
+            "licenses/SHOWROOM-LICENSE",
+            "licenses/SHOWROOM-NOTICE.md",
+            "deploy/upgrade_maintenance.py",
+            "deploy/release_idle.py",
+            "deploy/verify_release.py",
+            "deploy/release_common.py",
+            "monitor/requirements.txt",
+            "monitor/requirements-scoped-media.txt",
+            "docs/deployment.md",
+            "docs/release-security.md",
+        ):
+            p = self.release / required
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("fixture\n", encoding="utf-8")
+        (self.release / "COMMIT").write_text(commit + "\n", encoding="ascii")
+        manifest = {
+            "schema_version": 1,
+            "build_commit": commit,
+            "release_id": "gotorelay-aaaaaaaaaaaa",
+            "platform": {"os": "linux", "arch": "amd64", "cgo": False},
+        }
+        release_common.write_json(self.release / "MANIFEST.json", manifest)
+        provenance = {
+            "schema_version": 1,
+            "build_commit": commit,
+            "manifest_sha256": release_common.sha256_file(self.release / "MANIFEST.json"),
+            "binary_sha256": {
+                "go/gotobot": release_common.sha256_file(self.release / "go/gotobot"),
+                "go/gotorelay-mcp": release_common.sha256_file(self.release / "go/gotorelay-mcp"),
+            },
+        }
+        release_common.write_json(self.release / "PROVENANCE.json", provenance)
+        release_common.write_checksums(self.release)
+
+        backup = upgrade.deploy(self.release, self.root, self.services, self.expected)
+        self.assertEqual(
+            (self.root / upgrade.FILES["go/gotobot"]).read_bytes(),
+            (self.release / "go/gotobot").read_bytes(),
+        )
+        self.services.states["idol-monitor.service"] = False
+        self.services.states["showroom-upload.timer"] = False
+        upgrade.rollback(self.root, self.services, backup)
+        self.assertEqual((self.root / upgrade.FILES["go/gotobot"]).read_bytes(), self.old_binary)
+        self.assertIn("uncertain", self.ledger.read_text())
+
+    def test_rollback_creates_pre_rollback_backup_and_preserves_array_ledger_and_new_receipts(self):
+        array_records = [
+            {"id": "uncertain-1", "task": {"id": "uncertain-1"}, "status": "failed",
+             "queue": {"state": "completed"}, "deliveries": [{"status": "uncertain"}]},
+        ]
+        self.ledger.write_text(json.dumps(array_records), encoding="utf-8")
+        accounts_path = self.root / "opt/tg-bot-go/state/ops-accounts.json"
+        accounts_path.write_text(json.dumps({"room_rules": {"room1": {"bilibili_enabled": False}}}), encoding="utf-8")
+        health_path = self.root / "opt/tg-bot-go/state/cookie-health.json"
+        health_path.write_text(json.dumps({"version": 1, "results": {"yt": {"status": "ok"}}}), encoding="utf-8")
+        sensitive = self.root / "opt/tg-bot-go/state/session.json"
+        sensitive.write_text('{"token":"not-a-credential"}', encoding="utf-8")
+
+        backup = self.run_upgrade()
+        first_manifest = json.loads((backup / "state-manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(set(first_manifest), {"task-ledger.json"})
+        self.assertFalse((backup / "state/session.json").exists())
+        self.assertFalse((backup / "files/opt/tg-bot-go/config.yaml").exists())
+        # Simulate post-upgrade receipts and state written before rollback window.
+        updated_records = array_records + [
+            {"id": "done-after-upgrade", "task": {"id": "done-after-upgrade"}, "status": "done",
+             "queue": {"state": "completed"}, "deliveries": [{"status": "done", "external_id": "BV1new"}]},
+        ]
+        self.ledger.write_text(json.dumps(updated_records), encoding="utf-8")
+        health_path.write_text(json.dumps({"version": 1, "results": {"yt": {"status": "ok"}, "x": {"status": "valid"}}}), encoding="utf-8")
+        self.services.states["idol-monitor.service"] = False
+        self.services.states["showroom-upload.timer"] = False
+
+        pre_backup = upgrade.rollback(self.root, self.services, backup)
+        self.assertTrue(pre_backup.name.startswith("gotorelay-pre-rollback-"))
+        self.assertEqual((self.root / upgrade.FILES["go/gotobot"]).read_bytes(), self.old_binary)
+        # Latest live ledger receipts and cookie-health must NOT be overwritten.
+        live_ledger = json.loads(self.ledger.read_text(encoding="utf-8"))
+        self.assertEqual([r["id"] for r in live_ledger], ["uncertain-1", "done-after-upgrade"])
+        self.assertEqual(live_ledger[1]["deliveries"][0]["external_id"], "BV1new")
+        self.assertIn("valid", health_path.read_text(encoding="utf-8"))
+        # Pre-rollback backup keeps only the ledger evidence. Credentials and
+        # other runtime state remain live and are never copied into the backup.
+        state_manifest = json.loads((pre_backup / "state-manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(state_manifest["task-ledger.json"]["sha256"], upgrade.digest(self.ledger))
+        self.assertEqual(set(state_manifest), {"task-ledger.json"})
+        self.assertFalse((pre_backup / "state/ops-accounts.json").exists())
+        self.assertFalse((pre_backup / "state/cookie-health.json").exists())
+        self.assertFalse((pre_backup / "state/session.json").exists())
+        self.assertFalse((pre_backup / "files/opt/tg-bot-go/config.yaml").exists())
+        self.assertIn("opt/tg-bot-go/config.yaml", json.loads((pre_backup / "config-digests.json").read_text(encoding="utf-8")))
+        self.assertIn("not-a-credential", sensitive.read_text(encoding="utf-8"))
+        self.assertEqual(
+            (pre_backup / "files/opt/tg-bot-go/tgbot").read_bytes(),
+            (self.release / "go/gotobot").read_bytes(),
+        )
+
+    def test_rollback_blocks_when_array_ledger_or_accounts_has_v023_fields(self):
+        self.ledger.write_text(json.dumps([
+            {"id": "t1", "status": "done", "queue": {"state": "completed"}},
+        ]), encoding="utf-8")
+        backup = self.run_upgrade()
+        new_binary = (self.release / "go/gotobot").read_bytes()
+        self.services.states["idol-monitor.service"] = False
+        self.services.states["showroom-upload.timer"] = False
+
+        # Case 1: ledger has new dispatch backoff metadata.
+        self.ledger.write_text(json.dumps([
+            {"id": "t1", "status": "done", "queue": {"state": "completed", "dispatch_attempts": 2}},
+        ]), encoding="utf-8")
+        with self.assertRaises(upgrade.LedgerUnsafe):
+            upgrade.rollback(self.root, self.services, backup)
+        self.assertTrue(self.services.active("tgbot.service"))
+        self.assertEqual((self.root / upgrade.FILES["go/gotobot"]).read_bytes(), new_binary)
+
+        # Case 2: ledger clean, ops-accounts.json has disabled rule carrying new bilibili_line.
+        self.ledger.write_text(json.dumps([
+            {"id": "t1", "status": "done", "queue": {"state": "completed"}},
+        ]), encoding="utf-8")
+        accounts_path = self.root / "opt/tg-bot-go/state/ops-accounts.json"
+        accounts_path.write_text(json.dumps({
+            "room_rules": {"r1": {"bilibili_enabled": False, "bilibili_line": "bda2"}},
+        }), encoding="utf-8")
+        with self.assertRaises(upgrade.LedgerUnsafe):
+            upgrade.rollback(self.root, self.services, backup)
+        self.assertTrue(self.services.active("tgbot.service"))
+        self.assertEqual((self.root / upgrade.FILES["go/gotobot"]).read_bytes(), new_binary)
+
+    def test_rollback_failure_modes_and_unified_data_dir(self):
+        data_dir = self.root / "var/lib/gotorelay"
+        (data_dir / "config").mkdir(parents=True, exist_ok=True)
+        (data_dir / "state").mkdir(parents=True, exist_ok=True)
+        (data_dir / "backups").mkdir(parents=True, exist_ok=True)
+        (data_dir / "config/config.yaml").write_text("state_dir: state\n", encoding="utf-8")
+        ledger_path = data_dir / "state/task-ledger.json"
+        ledger_path.write_text(json.dumps([{"id": "u1", "status": "done", "queue": {"state": "completed"}}]), encoding="utf-8")
+        accounts_path = data_dir / "state/ops-accounts.json"
+
+        with mock.patch.object(upgrade, "verify", return_value={"commit": "a" * 40}):
+            backup = upgrade.deploy(self.release, self.root, self.services, self.expected, data_dir=data_dir)
+        self.assertEqual(backup.parent, data_dir / "backups")
+
+        # Corrupt ops-accounts.json blocks before stopping Go.
+        self.services.states["idol-monitor.service"] = False
+        self.services.states["showroom-upload.timer"] = False
+        accounts_path.write_text("{corrupt", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            upgrade.rollback(self.root, self.services, backup, data_dir=data_dir)
+        self.assertTrue(self.services.active("tgbot.service"))
+
+        # Valid accounts mutated during tgbot stop blocks and preserves binaries & pre-rollback backup.
+        accounts_path.write_text(json.dumps({"room_rules": {}}), encoding="utf-8")
+        orig_stop = self.services.stop
+
+        def mutate_accounts_on_stop(name):
+            orig_stop(name)
+            if name == "tgbot.service":
+                accounts_path.write_text(json.dumps({"room_rules": {"r1": {"bilibili_line": "bda2"}}}), encoding="utf-8")
+
+        with mock.patch.object(self.services, "stop", side_effect=mutate_accounts_on_stop):
+            with self.assertRaises(upgrade.UpgradeError):
+                upgrade.rollback(self.root, self.services, backup, data_dir=data_dir)
+        self.assertEqual((self.root / upgrade.FILES["go/gotobot"]).read_bytes(), (self.release / "go/gotobot").read_bytes())
+
+    def test_auto_rollback_blocks_when_accounts_modified_on_failed_startup(self):
+        accounts_path = self.root / "opt/tg-bot-go/state/ops-accounts.json"
+        accounts_path.write_text(json.dumps({"room_rules": {}}), encoding="utf-8")
+        self.services.bad_health = True
+        orig_start = self.services.start
+
+        def mutate_accounts_on_start(name):
+            orig_start(name)
+            if name == "tgbot.service":
+                accounts_path.write_text(json.dumps({"room_rules": {"r1": {"bilibili_submit": "web"}}}), encoding="utf-8")
+
+        with mock.patch.object(self.services, "start", side_effect=mutate_accounts_on_start):
+            with self.assertRaises(upgrade.UpgradeError):
+                self.run_upgrade()
+        # Because state changed during startup, auto-rollback stops instead of downgrading.
+        self.assertEqual((self.root / upgrade.FILES["go/gotobot"]).read_bytes(), (self.release / "go/gotobot").read_bytes())
+        self.assertIn("web", accounts_path.read_text(encoding="utf-8"))
+
+    def test_rollback_failed_health_reports_retained_pre_rollback_backup_and_rejects_state_symlink(self):
+        self.ledger.write_text(json.dumps([{"id": "u1", "status": "done", "queue": {"state": "completed"}}]), encoding="utf-8")
+        backup = self.run_upgrade()
+        self.services.states["idol-monitor.service"] = False
+        self.services.states["showroom-upload.timer"] = False
+
+        # Reject symlink inside state tree before stopping Go.
+        with mock.patch.object(upgrade.Path, "is_symlink", autospec=True,
+                               side_effect=lambda p: p.name == "task-ledger.json"):
+            with self.assertRaises(upgrade.UpgradeError):
+                upgrade.rollback(self.root, self.services, backup)
+        self.assertTrue(self.services.active("tgbot.service"))
+
+        # Failed health after restore preserves latest data & prints pre-rollback backup path.
+        self.services.bad_health = True
+        with self.assertRaises(upgrade.UpgradeError) as ctx:
+            upgrade.rollback(self.root, self.services, backup)
+        self.assertIn("gotorelay-pre-rollback-", str(ctx.exception))
+        self.assertEqual(json.loads(self.ledger.read_text(encoding="utf-8"))[0]["id"], "u1")
+
+    def test_mcp_service_blocks_until_stopped_and_enabled_companions_resume(self):
+        self.services.enabled_units = {"showroom-recorder.service", "gotorelay-mcp.service"}
+        self.services.states["gotorelay-mcp.service"] = True
+        with self.assertRaises(upgrade.UpgradeError):
+            self.run_upgrade()
+        self.services.states["gotorelay-mcp.service"] = False
+        backup = self.run_upgrade()
+        self.assertFalse(self.services.active("showroom-recorder.service"))
+        self.assertTrue(self.services.active("gotorelay-mcp.service"))
+        self.assertFalse(self.services.active("streamlink-recorder.service"))
+
+        self.services.states.update({
+            "idol-monitor.service": False,
+            "showroom-upload.timer": False,
+            "showroom-recorder.service": False,
+            "gotorelay-mcp.service": False,
+        })
+        upgrade.rollback(self.root, self.services, backup)
+        self.assertFalse(self.services.active("showroom-recorder.service"))
+        self.assertTrue(self.services.active("gotorelay-mcp.service"))
+
+    def test_trusted_component_baseline_rejects_mismatched_companion(self):
+        with mock.patch.object(upgrade, "verify", return_value={"commit": "a" * 40}), \
+                mock.patch.object(upgrade, "BASELINE_SHA256", self.expected), \
+                mock.patch.dict(upgrade.TRUSTED_COMPONENT_SHA256, {
+                    "opt/tg-bot-go/tgbot": self.expected,
+                    "opt/idol-monitor/instagram_pool.py": "0" * 64,
+                }, clear=True):
+            with self.assertRaisesRegex(upgrade.UpgradeError, "instagram_pool.py differs from its reviewed trusted baseline"):
+                upgrade.preflight(self.release, self.root, self.services, self.expected)
+
+
+class RealSystemdTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        (self.root / ".gotorelay-disposable").touch()
+        self.release = self.root / "release"
+        for source, target in upgrade.FILES.items():
+            p = self.release / source
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(("new:" + source).encode())
+            old = self.root / target
+            old.parent.mkdir(parents=True, exist_ok=True)
+            if source in ("go/gotobot", "monitor/instagram_pool.py"):
+                old.write_bytes(("old:" + source).encode())
+        self.ledger = self.root / "opt/tg-bot-go/state/task-ledger.json"
+        self.ledger.parent.mkdir(parents=True, exist_ok=True)
+        self.ledger.write_text(json.dumps([
+            {"id": "t1", "status": "done", "queue": {"state": "completed"}},
+        ]), encoding="utf-8")
+        for rel in ("opt/tg-bot-go/config.yaml", "opt/idol-monitor/config.yaml"):
+            config = self.root / rel
+            config.parent.mkdir(parents=True, exist_ok=True)
+            config.write_text("enabled: false\n", encoding="utf-8")
+        self.proc_root = self.root / "proc"
+        self.cgroup_root = self.root / "sys/fs/cgroup"
+        self.tgbot_exe = self.proc_root / "4242/exe"
+        self.tgbot_exe.parent.mkdir(parents=True, exist_ok=True)
+        self.old_binary = (self.root / upgrade.FILES["go/gotobot"]).read_bytes()
+        self.tgbot_exe.write_bytes(self.old_binary)
+        self.expected = hashlib.sha256(self.old_binary).hexdigest()
+        self.systemd = upgrade.Systemd(proc_root=self.proc_root, cgroup_root=self.cgroup_root)
+
+    @staticmethod
+    def _show_output(load_state="loaded", active_state="inactive", main_pid="0", control_group=""):
+        return (
+            f"LoadState={load_state}\n"
+            f"ActiveState={active_state}\n"
+            f"MainPID={main_pid}\n"
+            f"ControlGroup={control_group}\n"
+        )
+
+    def _make_show_mock(self, unit_props=None, side_effects=None, enabled_units=None):
+        unit_props = unit_props or {}
+        side_effects = side_effects or {}
+        enabled_units = set(enabled_units or ())
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            if cmd[:2] == ["systemctl", "show"]:
+                unit = cmd[2]
+                if unit in side_effects:
+                    effect = side_effects[unit]
+                    if isinstance(effect, Exception):
+                        raise effect
+                    return effect
+                if cmd[3:] == ["-p", "MainPID", "--value"]:
+                    return subprocess.CompletedProcess(cmd, 0, stdout="4242\n", stderr="")
+                props = unit_props.get(unit, self._show_output())
+                return subprocess.CompletedProcess(cmd, 0, stdout=props, stderr="")
+            if cmd[:2] == ["systemctl", "is-enabled"]:
+                unit = cmd[2]
+                if unit in enabled_units:
+                    return subprocess.CompletedProcess(cmd, 0, stdout="enabled\n", stderr="")
+                return subprocess.CompletedProcess(cmd, 1, stdout="disabled\n", stderr="")
+            if cmd[:2] == ["systemctl", "stop"]:
+                unit = cmd[2]
+                unit_props[unit] = self._show_output("loaded", "inactive", "0", "")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+            if cmd[:2] == ["systemctl", "start"]:
+                unit = cmd[2]
+                unit_props[unit] = self._show_output("loaded", "active", "4242", f"/system.slice/{unit}")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+            raise AssertionError(f"unexpected command: {cmd}")
+
+        return fake_run, calls
+
+    def test_systemd_active_queries_load_state_and_handles_missing_inactive_active_and_children(self):
+        procs_file = self.cgroup_root / "system.slice/gotorelay-mcp.service/cgroup.procs"
+        procs_file.parent.mkdir(parents=True, exist_ok=True)
+        procs_file.write_text("", encoding="utf-8")
+
+        unit_props = {
+            "gotorelay-mcp.service": self._show_output("not-found", "inactive", "0", ""),
+            "idol-monitor.service": self._show_output("loaded", "inactive", "0", ""),
+            "showroom-upload.timer": "LoadState=loaded\nActiveState=failed\n",
+            "tgbot.service": self._show_output("loaded", "active", "4242", "/system.slice/tgbot.service"),
+            "showroom-recorder.service": self._show_output("not-found", "inactive", "0", ""),
+        }
+        fake_run, calls = self._make_show_mock(unit_props)
+        with mock.patch.object(upgrade.subprocess, "run", side_effect=fake_run):
+            self.assertFalse(self.systemd.active("gotorelay-mcp.service"))
+            self.assertFalse(self.systemd.active("idol-monitor.service"))
+            self.assertFalse(self.systemd.active("showroom-upload.timer"))
+            unit_props["showroom-upload.timer"] = "LoadState=loaded\nActiveState=active\n"
+            self.assertTrue(self.systemd.active("showroom-upload.timer"))
+            self.assertTrue(self.systemd.active("tgbot.service"))
+            with self.assertRaises(upgrade.UpgradeError):
+                self.systemd.active("showroom-recorder.service")
+
+            # Missing optional MCP unit must still enforce MainPID and cgroup checks.
+            unit_props["gotorelay-mcp.service"] = self._show_output("not-found", "inactive", "9001", "")
+            self.assertTrue(self.systemd.active("gotorelay-mcp.service"))
+
+            unit_props["gotorelay-mcp.service"] = self._show_output(
+                "not-found", "inactive", "0", "/system.slice/gotorelay-mcp.service"
+            )
+            self.assertFalse(self.systemd.active("gotorelay-mcp.service"))
+            procs_file.write_text("9002\n", encoding="utf-8")
+            self.assertTrue(self.systemd.active("gotorelay-mcp.service"))
+
+        self.assertIn("-p", calls[0])
+        self.assertIn("LoadState", calls[0])
+
+    def test_systemd_active_fails_closed_on_timeout_permissions_and_malformed_output(self):
+        bad_outputs = [
+            "",
+            "ActiveState=inactive\n",
+            "LoadState=loaded\nActiveState=inactive\nMainPID=0\n",
+            "LoadState=loaded\nGARBAGE\nActiveState=inactive\nMainPID=0\nControlGroup=\n",
+            "LoadState=masked\nActiveState=inactive\nMainPID=0\nControlGroup=\n",
+            "LoadState=error\nActiveState=inactive\nMainPID=0\nControlGroup=\n",
+            "LoadState=loaded\nActiveState=unknown\nMainPID=0\nControlGroup=\n",
+            "LoadState=loaded\nActiveState=inactive\nMainPID=abc\nControlGroup=\n",
+            "LoadState=loaded\nActiveState=inactive\nMainPID=-1\nControlGroup=\n",
+            "LoadState=loaded\nActiveState=inactive\nMainPID=0\nControlGroup=/../escape\n",
+        ]
+        for stdout in bad_outputs:
+            fake_run, _ = self._make_show_mock({"gotorelay-mcp.service": stdout})
+            with self.subTest(stdout=stdout), \
+                    mock.patch.object(upgrade.subprocess, "run", side_effect=fake_run), \
+                    self.assertRaises(upgrade.UpgradeError):
+                self.systemd.active("gotorelay-mcp.service")
+
+        for exc in (
+            subprocess.TimeoutExpired(["systemctl", "show", "gotorelay-mcp.service"], 15),
+            subprocess.CalledProcessError(1, ["systemctl", "show", "gotorelay-mcp.service"], stderr="Access denied"),
+            PermissionError("access denied"),
+        ):
+            fake_run, _ = self._make_show_mock(side_effects={"gotorelay-mcp.service": exc})
+            with self.subTest(exc=exc), \
+                    mock.patch.object(upgrade.subprocess, "run", side_effect=fake_run), \
+                    self.assertRaises(type(exc)):
+                self.systemd.active("gotorelay-mcp.service")
+
+    def test_preflight_and_rollback_with_real_systemd_and_missing_optional_mcp(self):
+        unit_props = {
+            "tgbot.service": self._show_output("loaded", "active", "4242", "/system.slice/tgbot.service"),
+            "idol-monitor.service": self._show_output("loaded", "inactive", "0", ""),
+            "showroom-upload.timer": "LoadState=loaded\nActiveState=inactive\n",
+            "showroom-upload.service": self._show_output("loaded", "inactive", "0", ""),
+            "showroom-recorder.service": self._show_output("loaded", "inactive", "0", ""),
+            "streamlink-recorder.service": self._show_output("loaded", "inactive", "0", ""),
+            "gotorelay-mcp.service": "LoadState=not-found\nActiveState=inactive\n",
+        }
+        fake_run, _ = self._make_show_mock(unit_props)
+        with mock.patch.object(upgrade, "verify", return_value={"commit": "a" * 40}), \
+                mock.patch.object(upgrade.subprocess, "run", side_effect=fake_run), \
+                mock.patch.object(self.systemd, "healthy", return_value=True):
+            upgrade.preflight(self.release, self.root, self.systemd, self.expected)
+            backup = upgrade.deploy(self.release, self.root, self.systemd, self.expected)
+            self.assertEqual(
+                (self.root / upgrade.FILES["go/gotobot"]).read_bytes(),
+                (self.release / "go/gotobot").read_bytes(),
+            )
+            # Simulate maintenance window before manual rollback (tgbot updated its running exe).
+            self.tgbot_exe.write_bytes((self.release / "go/gotobot").read_bytes())
+            for unit in upgrade.PRODUCERS:
+                if unit != "gotorelay-mcp.service":
+                    unit_props[unit] = self._show_output("loaded", "inactive", "0", "")
+            upgrade.rollback(self.root, self.systemd, backup)
+            self.assertEqual((self.root / upgrade.FILES["go/gotobot"]).read_bytes(), self.old_binary)
+
+        # Reset resumed producers for maintenance window checks on gotorelay-mcp.service.
+        for unit in upgrade.PRODUCERS:
+            if unit != "gotorelay-mcp.service":
+                unit_props[unit] = self._show_output("loaded", "inactive", "0", "")
+
+        # Leftover MCP cgroup child, permission failure, timeout, and malformed output block preflight and rollback before stopping tgbot.
+        procs_file = self.cgroup_root / "system.slice/gotorelay-mcp.service/cgroup.procs"
+        procs_file.parent.mkdir(parents=True, exist_ok=True)
+        procs_file.write_text("5555\n", encoding="utf-8")
+        unit_props["gotorelay-mcp.service"] = self._show_output(
+            "not-found", "inactive", "0", "/system.slice/gotorelay-mcp.service"
+        )
+        unit_props["tgbot.service"] = self._show_output("loaded", "active", "4242", "/system.slice/tgbot.service")
+        self.tgbot_exe.write_bytes(self.old_binary)
+        fake_run, _ = self._make_show_mock(unit_props)
+        with mock.patch.object(upgrade, "verify", return_value={"commit": "a" * 40}), \
+                mock.patch.object(upgrade.subprocess, "run", side_effect=fake_run):
+            with self.assertRaises(upgrade.UpgradeError):
+                upgrade.preflight(self.release, self.root, self.systemd, self.expected)
+            with self.assertRaises(upgrade.UpgradeError):
+                upgrade.rollback(self.root, self.systemd, backup)
+            self.assertEqual(unit_props["tgbot.service"].splitlines()[1], "ActiveState=active")
+
+        procs_file.unlink()
+        for effect, expected_exc in (
+            (subprocess.CalledProcessError(1, ["systemctl"], stderr="Access denied"), subprocess.CalledProcessError),
+            (subprocess.TimeoutExpired(["systemctl"], 15), subprocess.TimeoutExpired),
+            (subprocess.CompletedProcess(["systemctl"], 0, stdout="ActiveState=inactive\n", stderr=""), upgrade.UpgradeError),
+        ):
+            fake_run, _ = self._make_show_mock(unit_props, side_effects={"gotorelay-mcp.service": effect})
+            with self.subTest(effect=effect), \
+                    mock.patch.object(upgrade, "verify", return_value={"commit": "a" * 40}), \
+                    mock.patch.object(upgrade.subprocess, "run", side_effect=fake_run):
+                with self.assertRaises(expected_exc):
+                    upgrade.preflight(self.release, self.root, self.systemd, self.expected)
+                with self.assertRaises(expected_exc):
+                    upgrade.rollback(self.root, self.systemd, backup)
+                self.assertEqual(unit_props["tgbot.service"].splitlines()[1], "ActiveState=active")
+
+
+if __name__ == "__main__":
+    unittest.main()

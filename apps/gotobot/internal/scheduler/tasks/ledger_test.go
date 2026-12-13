@@ -1,0 +1,444 @@
+package tasks
+
+import (
+	"bytes"
+	"fmt"
+	"strings"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestLedgerReturnsExistingRecordForNormalizedTelegramURL(t *testing.T) {
+	ledger, err := NewLedger(filepath.Join(t.TempDir(), "task-ledger.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	first := Task{ID: "first", Kind: KindGet, URL: " https://Example.COM/media#fragment ", Target: Target{Kind: PeerChannel, ID: 44}}
+	record, existing, err := ledger.CreateOrGet(RecordForTask(first, "telegram", true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if existing || record.ID != "first" {
+		t.Fatalf("first submission = %#v, existing=%t", record, existing)
+	}
+
+	duplicate := first
+	duplicate.ID = "second"
+	duplicate.URL = "https://example.com/media"
+	record, existing, err = ledger.CreateOrGet(RecordForTask(duplicate, "telegram", true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !existing || record.ID != "first" {
+		t.Fatalf("duplicate submission = %#v, existing=%t; want first record", record, existing)
+	}
+}
+
+func TestLateDispatchFailureAfterCancellationDoesNotPersistBackoff(t *testing.T) {
+	ledger, err := NewLedger(filepath.Join(t.TempDir(), "ledger.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := Task{ID: "cancel-during-enqueue", Kind: KindGet, URL: "https://example.test/a", Target: Target{Kind: PeerChannel, ID: 1}}
+	record, _, err := ledger.CreateOrGet(RecordForTask(task, "telegram", true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ledger.Update(task.ID, func(r *Record) {
+		r.Status = StatusCanceled
+		r.Task.Status = StatusCanceled
+		r.Queue.State = QueueCompleted
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// A late successful enqueue acknowledgment may arrive after cancellation;
+	// it must not make the terminal queue entry dispatchable again.
+	lateSuccess, err := ledger.MarkQueueEnqueued(task.ID, "mock", "external", record.Queue.Generation, record.Queue.LeaseUntil, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lateSuccess.Status != StatusCanceled || lateSuccess.Queue.State != QueueCompleted || lateSuccess.Queue.ExternalID != "" || !lateSuccess.Queue.EnqueuedAt.IsZero() {
+		t.Fatalf("late success revived canceled task: status=%q queue=%#v", lateSuccess.Status, lateSuccess.Queue)
+	}
+	updated, err := ledger.MarkQueueDispatchFailed(task.ID, record.Queue.Generation, record.Queue.LeaseUntil, errors.New("backend unavailable"), time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Queue.DispatchAttempts != 0 || !updated.Queue.NextDispatchAt.IsZero() || updated.Queue.State != QueueCompleted || updated.Status != StatusCanceled {
+		t.Fatalf("late failure changed canceled task: status=%q queue=%#v", updated.Status, updated.Queue)
+	}
+	reopened, err := NewLedger(ledger.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	persisted, ok := reopened.Get(task.ID)
+	if !ok || persisted.Queue.DispatchAttempts != 0 || !persisted.Queue.NextDispatchAt.IsZero() || persisted.Status != StatusCanceled {
+		t.Fatalf("canceled ledger after restart = %#v, found=%t", persisted, ok)
+	}
+}
+
+func TestLedgerAllowsNewSubmissionAfterFailedDownloadWithoutArtifact(t *testing.T) {
+	ledger, err := NewLedger(filepath.Join(t.TempDir(), "task-ledger.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	first := Task{ID: "failed-download", Kind: KindGet, URL: "https://instagram.com/p/example", Target: Target{Kind: PeerChannel, ID: 44}}
+	if _, existing, err := ledger.CreateOrGet(RecordForTask(first, "telegram", true)); err != nil || existing {
+		t.Fatalf("first submission existing=%t err=%v", existing, err)
+	}
+	if _, err := ledger.Update(first.ID, func(record *Record) {
+		record.Status = StatusFailed
+		record.Error = "no available cookie"
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	second := first
+	second.ID = "retry-after-cookie-upload"
+	record, existing, err := ledger.CreateOrGet(RecordForTask(second, "telegram", true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if existing || record.ID != second.ID {
+		t.Fatalf("failed download was incorrectly deduplicated: record=%#v existing=%t", record, existing)
+	}
+}
+
+func TestLedgerKeepsArtifactRetainedFailureIdempotentAcrossNewID(t *testing.T) {
+	ledger, err := NewLedger(filepath.Join(t.TempDir(), "task-ledger.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	first := Task{ID: "failed-with-artifact", Kind: KindGet, URL: "https://example.com/retained", Target: Target{Kind: PeerChannel, ID: 44}}
+	if _, existing, err := ledger.CreateOrGet(RecordForTask(first, "telegram", true)); err != nil || existing {
+		t.Fatalf("first submission existing=%t err=%v", existing, err)
+	}
+	artifact := filepath.Join(t.TempDir(), "retained.mp4")
+	if _, err := ledger.Update(first.ID, func(record *Record) {
+		record.Status = StatusFailed
+		record.Error = "delivery failed"
+		record.ArtifactPaths = []string{artifact}
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	second := first
+	second.ID = "new-submission-with-retained-artifact"
+	record, existing, err := ledger.CreateOrGet(RecordForTask(second, "telegram", true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !existing || record.ID != first.ID {
+		t.Fatalf("retained artifact failure was not deduplicated: record=%#v existing=%t", record, existing)
+	}
+}
+
+func TestLedgerPersistsP0FieldsAndForwardIDIsIdempotent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "task-ledger.json")
+	ledger, err := NewLedger(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	task := Task{ID: "showroom-123", Kind: KindForward, Target: Target{Kind: PeerChannel, ID: 99}, MediaPaths: []string{"C:/recordings/one.mp4"}}
+	record, existing, err := ledger.CreateOrGet(RecordForTask(task, "forward", false))
+	if err != nil || existing {
+		t.Fatalf("create forward record: record=%#v existing=%t err=%v", record, existing, err)
+	}
+	expires := time.Now().UTC().Add(2 * time.Hour).Round(time.Second)
+	_, err = ledger.Update(task.ID, func(r *Record) {
+		r.Status = StatusFailed
+		r.Error = "telegram unavailable"
+		r.RetryCount = 2
+		r.ArtifactPaths = []string{"C:/recordings/one.mp4"}
+		r.CleanupAfter = expires
+		r.ResourceSnapshot = ResourceSnapshot{CapturedAt: time.Now().UTC(), FreeDiskBytes: 123, AvailableMemoryBytes: 456, SwapFreeBytes: 789}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reloaded, err := NewLedger(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, found := reloaded.Get(task.ID)
+	if !found {
+		t.Fatal("record missing after reload")
+	}
+	if got.Status != StatusFailed || got.Error != "telegram unavailable" || got.RetryCount != 2 || got.ManagedByTGBot || !got.CleanupAfter.Equal(expires) {
+		t.Fatalf("persisted record = %#v", got)
+	}
+	if len(got.ArtifactPaths) != 1 || got.ResourceSnapshot.FreeDiskBytes != 123 {
+		t.Fatalf("persisted artifacts/snapshot = %#v", got)
+	}
+
+	second, existing, err := reloaded.CreateOrGet(RecordForTask(task, "forward", false))
+	if err != nil || !existing || second.ID != task.ID {
+		t.Fatalf("same forward ID: record=%#v existing=%t err=%v", second, existing, err)
+	}
+}
+
+func TestLedgerLoadsOldRecordWithLegacyDelivery(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "task-ledger.json")
+	legacy := `[
+  {
+    "id": "legacy-get",
+    "entry": "telegram",
+    "target": {"kind": "channel", "id": 81},
+    "status": "failed",
+    "managed_by_tgbot": true,
+    "task": {
+      "id": "legacy-get",
+      "kind": "get",
+      "target": {"kind": "channel", "id": 81},
+      "status": "failed"
+    }
+  }
+]`
+	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ledger, err := NewLedger(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, found := ledger.Get("legacy-get")
+	if !found {
+		t.Fatal("legacy record not loaded")
+	}
+	if len(record.Deliveries) != 1 {
+		t.Fatalf("deliveries = %#v, want one legacy target", record.Deliveries)
+	}
+	delivery := record.Deliveries[0]
+	if !delivery.Required || delivery.Target.Kind != PeerChannel || delivery.Target.ID != 81 {
+		t.Fatalf("legacy delivery = %#v", delivery)
+	}
+}
+
+func TestDeliveryOutcomeKeepsOptionalFailureAsWarning(t *testing.T) {
+	deliveries := []Delivery{
+		{TargetID: "required", Required: true, Status: DeliveryDone, Attempts: 1, UpdatedAt: time.Now().UTC()},
+		{TargetID: "optional", Required: false, Status: DeliveryFailed, Error: "telegram unavailable"},
+	}
+	status, warning := DeliveryOutcome(deliveries)
+	if status != StatusDone {
+		t.Fatalf("status = %q, want %q", status, StatusDone)
+	}
+	if warning == "" {
+		t.Fatal("optional failure should leave a warning")
+	}
+}
+
+func TestPrepareRetryResetsOnlyFailedDeliveries(t *testing.T) {
+	ledger, err := NewLedger(filepath.Join(t.TempDir(), "task-ledger.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	artifact := `C:\private\video.mp4`
+	task := Task{
+		ID:         "retry-deliveries",
+		Kind:       KindGet,
+		Target:     Target{Kind: PeerChannel, ID: 1},
+		MediaPaths: []string{artifact},
+		Deliveries: []Delivery{
+			{TargetID: "done", Required: true, Target: Target{Kind: PeerChannel, ID: 1}, Status: DeliveryDone, Attempts: 1, UpdatedAt: time.Now().UTC()},
+			{TargetID: "failed", Required: false, Target: Target{Kind: PeerChannel, ID: 2}, Status: DeliveryFailed, Error: "offline"},
+		},
+	}
+	if _, _, err := ledger.CreateOrGet(RecordForTask(task, "telegram", true)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ledger.Update(task.ID, func(record *Record) {
+		record.Status = StatusDone
+		record.Warning = "optional target failed"
+		record.ArtifactPaths = []string{artifact}
+		record.CleanupAfter = time.Now().UTC().Add(time.Hour)
+		record.Deliveries[1].Status = DeliveryFailed
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	retry, err := ledger.PrepareRetry(task.ID, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if retry.Status != StatusPending || retry.Warning != "" || retry.RetryCount != 1 {
+		t.Fatalf("retry record = %#v", retry)
+	}
+	if len(retry.Task.MediaPaths) != 1 || retry.Task.MediaPaths[0] != artifact {
+		t.Fatalf("retry media paths = %#v", retry.Task.MediaPaths)
+	}
+	if retry.Deliveries[0].Status != DeliveryDone || retry.Deliveries[1].Status != DeliveryPending {
+		t.Fatalf("retry deliveries = %#v", retry.Deliveries)
+	}
+}
+
+
+func TestLedgerCompactMarshalAndLegacyIndentedLoadCompatibility(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "task-ledger.json")
+	legacyIndented := `[
+  {
+    "id": "legacy-indented-1",
+    "entry": "telegram",
+    "target": {"kind": "channel", "id": 77},
+    "status": "done",
+    "managed_by_tgbot": true,
+    "task": {
+      "id": "legacy-indented-1",
+      "kind": "get",
+      "url": "https://example.test/legacy",
+      "target": {"kind": "channel", "id": 77},
+      "status": "done"
+    }
+  }
+]`
+	if err := os.WriteFile(path, []byte(legacyIndented), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ledger, err := NewLedger(path)
+	if err != nil {
+		t.Fatalf("load legacy indented ledger: %v", err)
+	}
+	if _, found := ledger.Get("legacy-indented-1"); !found {
+		t.Fatal("legacy indented record missing after load")
+	}
+
+	// Trigger a save and confirm the file is persisted in compact JSON without
+	// multi-line indentation while remaining 100% reloadable.
+	if _, err := ledger.Update("legacy-indented-1", func(record *Record) {
+		record.Warning = "compact-check"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(raw, []byte("\n  ")) {
+		t.Fatalf("expected compact JSON on disk, got indented payload: %s", string(raw))
+	}
+
+	reloaded, err := NewLedger(path)
+	if err != nil {
+		t.Fatalf("reload compact ledger: %v", err)
+	}
+	got, found := reloaded.Get("legacy-indented-1")
+	if !found || got.Warning != "compact-check" || got.Status != StatusDone {
+		t.Fatalf("reloaded compact record = %#v, found=%t", got, found)
+	}
+}
+
+func TestLedgerLiveIndexRollbackAndCrossRecordReferenceGate(t *testing.T) {
+	root := t.TempDir()
+	ledger, err := NewLedger(filepath.Join(root, "task-ledger.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	artifact := filepath.Join(root, "shared.mp4")
+	if err := os.WriteFile(artifact, []byte("media"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed historical cleaned records referencing the same path; they must be
+	// pruned from liveIDs and must never block cleanup.
+	for i := 0; i < 8; i++ {
+		id := fmt.Sprintf("cleaned-history-%d", i)
+		rec := RecordForTask(Task{
+			ID:     id,
+			Kind:   KindGet,
+			URL:    "https://example.test/" + id,
+			Target: Target{Kind: PeerChannel, ID: 1},
+		}, "telegram", true)
+		rec.Status = StatusCleaned
+		rec.ArtifactPaths = []string{artifact}
+		if _, _, err := ledger.CreateOrGet(rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	owner := RecordForTask(Task{
+		ID:     "cleanup-owner",
+		Kind:   KindGet,
+		URL:    "https://example.test/owner",
+		Target: Target{Kind: PeerChannel, ID: 1},
+	}, "telegram", true)
+	if _, _, err := ledger.CreateOrGet(owner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ledger.Update("cleanup-owner", func(r *Record) {
+		r.Status = StatusDone
+		r.ManagedByTGBot = true
+		r.ArtifactPaths = []string{artifact}
+		r.CleanupAfter = time.Now().UTC().Add(-time.Minute)
+		r.Deliveries = []Delivery{successDelivery("legacy:telegram", true)}
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	sharer := RecordForTask(Task{
+		ID:     "live-sharer",
+		Kind:   KindGet,
+		URL:    "https://example.test/sharer",
+		Target: Target{Kind: PeerChannel, ID: 2},
+	}, "telegram", true)
+	sharer.Status = StatusUploading
+	sharer.ArtifactPaths = []string{artifact}
+	if _, _, err := ledger.CreateOrGet(sharer); err != nil {
+		t.Fatal(err)
+	}
+
+	// Live sharer blocks BeginCleanup and reports the live task ID.
+	ledger.mu.RLock()
+	if _, cleanedIndexed := ledger.liveIDs["cleaned-history-0"]; cleanedIndexed {
+		ledger.mu.RUnlock()
+		t.Fatal("cleaned historical record should not remain in liveIDs index")
+	}
+	conflict := ledger.liveReferenceLocked(mustRecordNoLock(ledger, "cleanup-owner"))
+	ledger.mu.RUnlock()
+	if !strings.Contains(conflict, "live-sharer") {
+		t.Fatalf("liveReferenceLocked = %q, want reference to live-sharer", conflict)
+	}
+
+	now := time.Now().UTC()
+	if began, err := ledger.BeginCleanup("cleanup-owner", now); err != nil || began {
+		t.Fatalf("BeginCleanup with live sharer: began=%t err=%v", began, err)
+	}
+
+	// Failed persistence while transitioning live-sharer to StatusCleaned must
+	// roll back both records and liveIDs so cleanup stays blocked.
+	ledger.saveHook = func() error { return errors.New("injected save error") }
+	if _, err := ledger.Update("live-sharer", func(r *Record) {
+		r.Status = StatusCleaned
+	}); err == nil {
+		t.Fatal("expected injected save error")
+	}
+	ledger.saveHook = nil
+
+	if began, err := ledger.BeginCleanup("cleanup-owner", now); err != nil || began {
+		t.Fatalf("BeginCleanup after rolled-back clean transition: began=%t err=%v", began, err)
+	}
+
+	// Once live-sharer actually persists as StatusCleaned, only cleaned
+	// historical records remain and BeginCleanup proceeds.
+	if _, err := ledger.Update("live-sharer", func(r *Record) {
+		r.Status = StatusCleaned
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if began, err := ledger.BeginCleanup("cleanup-owner", now); err != nil || !began {
+		t.Fatalf("BeginCleanup after live sharer cleaned: began=%t err=%v", began, err)
+	}
+}
+
+func mustRecordNoLock(ledger *Ledger, id string) Record {
+	return ledger.records[id]
+}

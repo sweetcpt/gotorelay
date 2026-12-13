@@ -1,0 +1,29 @@
+name: Bug report
+description: Report a reproducible problem without exposing credentials or private data.
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Affected version or commit
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Go API, queue, or worker
+        - WebUI
+        - Monitor
+        - SHOWROOM
+        - Streamlink
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction and expected result
+      description: Include redacted evidence and explain what happened. Report vulnerabilities using SECURITY.md.
+    validations:
+      required: true

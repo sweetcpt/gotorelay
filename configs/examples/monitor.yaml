@@ -1,0 +1,23 @@
+# Install as config.yaml beside monitor.py, or copy it to
+# <GOTORELAY_DATA_DIR>/monitor/config.yaml for the unified layout.
+# Relative runtime paths resolve under the data monitor directory when
+# GOTORELAY_DATA_DIR is set.
+gallery_dl_path: gallery-dl
+seen_urls_file: seen.json
+# Keep this YAML key for compatibility with existing Monitor configurations.
+tgbot:
+  url: http://127.0.0.1:8765
+  token: "" # The Go HTTP API token, distinct from the Telegram Bot token.
+  chat_id: 0
+people: []
+instagram:
+  enabled: false
+
+# Optional signed same-process owner control (disabled by default).
+mcp_control:
+  enabled: false
+  directory: ""
+  owner: idol-monitor
+  hmac_key_env: GOTORELAY_PYTHON_MONITOR_KEY
+  request_ttl_seconds: 120
+  heartbeat_ttl_seconds: 90

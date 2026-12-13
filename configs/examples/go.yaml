@@ -1,0 +1,48 @@
+# Copy to a private config.yaml and fill required credentials before launch.
+token: ""
+api_id: 0
+api_hash: ""
+api_token: ""
+# Unified runtime data root. GOTORELAY_DATA_DIR overrides this value.
+# Empty path fields below are derived under the resolved data root.
+data_dir: ""
+work_dir: ""
+downloads_dir: ""
+state_dir: ""
+temp_dir: ""
+api_listen: 127.0.0.1:8765
+ops_ui_listen: 127.0.0.1:8766
+queue_backend: local
+gallery_dl_path: gallery-dl
+yt_dlp_path: yt-dlp
+ffmpeg_path: ffmpeg
+ffprobe_path: ffprobe
+
+# Dedicated local read-only MCP API. Disabled by default.
+mcp_enabled: false
+mcp_listen: 127.0.0.1:8767
+mcp_token: ""
+mcp_read_key: ""
+mcp_owner: local-owner
+mcp_node: local-node
+mcp_scopes: []
+# Optional local action control plane: never enabled by default.
+# Optional same-process Python Monitor control. Use a separate private key
+# via GOTORELAY_PYTHON_MONITOR_KEY, identical to the Monitor owner's key.
+python_monitor_control_enabled: false
+python_monitor_control_dir: ""
+python_monitor_control_owner: "idol-monitor"
+python_monitor_control_hmac_key: ""
+python_monitor_control_request_ttl: 2m
+python_monitor_control_heartbeat_ttl: 90s
+python_monitor_control_result_wait: 10s
+mcp_scoped_media_enabled: false
+mcp_scoped_media_python: ""
+mcp_scoped_media_launcher: ""
+mcp_scoped_media_bwrap: ""
+mcp_write_enabled: false
+mcp_write_token: ""
+mcp_approval_token: ""
+mcp_write_identity: ""
+mcp_write_scopes: []
+mcp_action_grants: []

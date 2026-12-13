@@ -1,0 +1,88 @@
+// Package notifyfmt holds the shared compact notification format used by task
+// stages, collector notices and the live reminder. It is a leaf package so both
+// the notification queue and the collectors can use it without an import cycle.
+package notifyfmt
+
+import (
+	"fmt"
+	"strings"
+	"time"
+)
+
+var jstZone = time.FixedZone("JST", 9*60*60)
+
+// Event keeps producer data separate from its Telegram presentation.
+type Event struct {
+	Character  string    `json:"character"`
+	Platform   string    `json:"platform"`
+	Stage      string    `json:"stage"`
+	OccurredAt time.Time `json:"occurred_at"`
+	TaskID     string    `json:"task_id,omitempty"`
+	Status     string    `json:"status,omitempty"`
+	Error      string    `json:"error,omitempty"`
+}
+
+func (e Event) Format() string {
+	action := strings.TrimSpace(e.Stage)
+	if strings.EqualFold(e.Status, "uncertain") {
+		action = "转发待确认"
+		if strings.TrimSpace(e.Error) != "" {
+			action += "：" + concise(e.Error)
+		}
+	} else if strings.EqualFold(e.Status, "failed") && strings.TrimSpace(e.Error) != "" {
+		action += "：" + concise(e.Error)
+	}
+	ref := ""
+	if taskID := strings.TrimSpace(e.TaskID); taskID != "" {
+		ref = "任务编号：" + taskID
+	}
+	return Stage(e.Character, e.Platform, action, ref, e.OccurredAt)
+}
+
+// Stage renders the compact three-line notice:
+//
+//	#人物 #来源
+//	HH:mm:ss JST 动作
+//	任务/来源标识
+func Stage(person, site, action, reference string, at time.Time) string {
+	var tags []string
+	if tag := hashtag(person); tag != "" {
+		tags = append(tags, "#"+tag)
+	}
+	if tag := hashtag(site); tag != "" {
+		tags = append(tags, "#"+tag)
+	}
+	if len(tags) == 0 {
+		tags = append(tags, "#任务")
+	}
+	head := strings.Join(tags, " ")
+	line := at.In(jstZone).Format("15:04:05") + " JST " + strings.TrimSpace(action)
+	if reference = strings.TrimSpace(reference); reference != "" {
+		return fmt.Sprintf("%s\n%s\n%s", head, line, reference)
+	}
+	return head + "\n" + line
+}
+
+func hashtag(value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return ""
+	}
+	if fields := strings.Fields(value); len(fields) > 0 {
+		value = fields[0]
+	}
+	value = strings.TrimPrefix(value, "#")
+	value = strings.ReplaceAll(value, " ", "")
+	if value == "" {
+		return "任务"
+	}
+	return value
+}
+
+func concise(value string) string {
+	value = strings.Join(strings.Fields(value), " ")
+	if len(value) > 120 {
+		return value[:120]
+	}
+	return value
+}

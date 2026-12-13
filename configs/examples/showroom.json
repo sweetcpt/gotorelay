@@ -1,0 +1,10 @@
+{
+  "interval": 60,
+  "rooms": [],
+  "best_quality": true,
+  "biliup": {"rooms": []},
+  "acfun": {"rooms": []},
+  "webdav": {"upload": false, "delete_source_file": false},
+  "cleanup_uploaded_videos_after_hours": 0,
+  "min_free_bytes": 2147483648
+}

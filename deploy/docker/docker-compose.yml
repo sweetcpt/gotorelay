@@ -1,0 +1,19 @@
+# Portable Docker deployment: program image is disposable, /data is the volume.
+services:
+  gotobot:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    environment:
+      GOTORELAY_DATA_DIR: /data
+    volumes:
+      - gotorelay-data:/data
+    ports:
+      - "127.0.0.1:8765:8765"
+      - "127.0.0.1:8766:8766"
+    restart: unless-stopped
+
+volumes:
+  gotorelay-data:
+    # Keep this named volume outside the image/container lifecycle.
+    name: gotorelay-data

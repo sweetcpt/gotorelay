@@ -1,0 +1,21 @@
+{
+  "api_version": "mcp-v1",
+  "data": {
+    "task_id": "task-001",
+    "status": "succeeded",
+    "terminal": true,
+    "required_deliveries_complete": true,
+    "retryable": false,
+    "failed_deliveries": 0,
+    "uncertain_deliveries": 0,
+    "pending_deliveries": 0,
+    "updated_at": "2026-11-24T00:00:00Z",
+    "kind": "get",
+    "queue_state": "done",
+    "source_display": "demo-source",
+    "media_summary": "retained",
+    "deliveries": {"total": 1, "done": 1, "uncertain": 0, "failed": 0, "pending": 0, "skipped": 0}
+  },
+  "observed_at": "2026-11-24T00:00:00Z",
+  "freshness": "current"
+}

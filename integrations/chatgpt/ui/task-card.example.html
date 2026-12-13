@@ -1,0 +1,40 @@
+<!doctype html>
+<!-- 静态结构示意，不是可运行 bundle；未打包、未接入、未部署。 -->
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>GotoRelay 任务状态卡（示例）</title>
+  <style>
+    body { font: 14px/1.5 system-ui, sans-serif; margin: 16px; color: #222; background: #fff; }
+    .card { border: 1px solid #ddd; border-radius: 8px; padding: 12px; max-width: 560px; }
+    .row { display: flex; justify-content: space-between; gap: 12px; padding: 2px 0; }
+    .note { color: #666; font-size: 12px; }
+    .unknown { color: #8a5a00; }
+  </style>
+</head>
+<body>
+  <main class="card" aria-live="polite">
+    <div class="row"><strong>任务状态</strong><span id="task-id">—</span></div>
+    <div class="row"><span>状态</span><span id="status">未提供</span></div>
+    <div class="row"><span>终态</span><span id="terminal">未提供</span></div>
+    <div class="row"><span>必需交付完成</span><span id="complete">未提供</span></div>
+    <div class="row"><span>失败 / 未知 / 待回执</span><span id="counts">—</span></div>
+    <div class="row"><span>更新时间</span><span id="updated">—</span></div>
+    <p class="note unknown">未知结果需要人工对账；本卡片不提供进度百分比，也不自动重发。</p>
+    <button id="refresh" type="button">手动刷新一次</button>
+  </main>
+  <script>
+    // 仅示意：真实实现应使用 @modelcontextprotocol/ext-apps 的 useApp/App，
+    // 通过 app.callServerTool 调用 get_task，并通过 app.ontoolresult 接收结果。
+    // 严禁 innerHTML 拼接工具数据；一律 textContent。
+    function safeSet(id, value) {
+      document.getElementById(id).textContent =
+        (value === undefined || value === null || value === "") ? "未提供" : String(value);
+    }
+    document.getElementById("refresh").addEventListener("click", function () {
+      safeSet("status", "等待 Host 调用结果（示例未接线）");
+    });
+  </script>
+</body>
+</html>

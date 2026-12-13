@@ -1,0 +1,3 @@
+interface:
+  display_name: "gotorelay-media"
+  short_description: "GotoRelay read-only business queries"

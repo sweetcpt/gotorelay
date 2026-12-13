@@ -1,0 +1,22 @@
+{
+  "name": "gotorelay-oauth-gateway",
+  "version": "1.1.0",
+  "description": "",
+  "main": "worker.js",
+  "scripts": {
+    "test": "node --test gateway.test.mjs",
+    "build": "wrangler deploy --dry-run --config wrangler.example.jsonc --outdir dist"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "GPL-3.0-only",
+  "type": "module",
+  "dependencies": {
+    "@cloudflare/workers-oauth-provider": "1.3.0"
+  },
+  "devDependencies": {
+    "miniflare": "4.20260730.0",
+    "wrangler": "4.168.0"
+  },
+  "private": true
+}

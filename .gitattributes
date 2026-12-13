@@ -1,0 +1,18 @@
+# MCP v1 business trees are a byte-exact reviewed export, including on Windows.
+apps/** -text
+# Keep CRLF Go sources byte-exact while checking whitespace before the terminator.
+apps/gotobot/**/*.go whitespace=cr-at-eol
+apps/mcp/**/*.go whitespace=cr-at-eol
+apps/mcp/spec/gotobot-actions.yaml whitespace=cr-at-eol
+services/** -text
+integrations/** -text
+integrations/chatgpt/tests/sync_actions.py whitespace=cr-at-eol
+integrations/chatgpt/workflows/action-*.json whitespace=cr-at-eol
+integrations/chatgpt/workflows/operation-matrix.md whitespace=cr-at-eol
+configs/examples/** -text
+# Official schema SHA256 is byte-exact on every checkout.
+integrations/chatgpt/tests/schemas/*.schema.json -text
+integrations/chatgpt/EVIDENCE.md whitespace=cr-at-eol
+deploy/install.sh text eol=lf
+services/monitor/mcp_e2e_python_owner.py whitespace=cr-at-eol
+tools/benchmark_segmented_upload.sh text eol=lf

@@ -1,0 +1,46 @@
+# ARCHIVED (MCP-001 first batch). DO NOT USE.
+# Superseded by gotobot-curated.yaml (frozen /api/mcp/v1/* six-route machine API,
+# COMMON.md 2026-11-24). Kept only as evidence of the A/C comparison. The old
+# /health and /api/v1/tasks/{id} routes plus X-Auth-Token are no longer valid.
+openapi: 3.0.3
+info:
+  title: GotoBot curated read-only contract (MCP-001 PoC, ARCHIVED)
+  version: 0.1.0
+  description: Two-route DRAFT. SUPERSEDED. See gotobot-curated.yaml.
+servers:
+  - url: http://127.0.0.1:8765
+paths:
+  /health:
+    get:
+      operationId: getSystemStatus
+      responses:
+        '200':
+          description: probe result
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HealthResponse' }
+  /api/v1/tasks/{task_id}:
+    get:
+      operationId: getTask
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: task summary
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskSummary' }
+components:
+  schemas:
+    HealthResponse:
+      type: object
+      properties:
+        ok: { type: boolean }
+    TaskSummary:
+      type: object
+      properties:
+        task_id: { type: string }
+        status: { type: string }

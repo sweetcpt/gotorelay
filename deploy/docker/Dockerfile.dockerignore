@@ -1,0 +1,9 @@
+**
+!apps/gotobot/go.mod
+!apps/gotobot/go.sum
+!apps/gotobot/cmd/gotobot/**/*.go
+!apps/gotobot/cmd/gotorelay-data/**/*.go
+!apps/gotobot/internal/**/*.go
+!apps/gotobot/internal/server/ops/web/dashboard.css
+!apps/gotobot/internal/server/ops/web/dashboard.js
+!apps/gotobot/internal/store/schema.sql

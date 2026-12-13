@@ -1,0 +1,392 @@
+openapi: 3.0.3
+info:
+  title: GotoBot frozen machine API (MCP-001 / COMMON.md 2026-11-24)
+  version: 0.2.0
+  description: >-
+    The SIX approved read-only operations of the dedicated GotoBot machine API
+    (/api/mcp/v1/*), frozen by GPT master in COMMON.md 2026-11-24. This REPLACES
+    the earlier two-route draft (/health, /api/v1/tasks/{id}); that draft is
+    archived in gotobot-curated.v1-archived.yaml and MUST NOT be used.
+    This is a build-time generator PoC contract: it is never loaded at runtime
+    and never drives a generic HTTP tool. Every response is the unified
+    {api_version,data,observed_at,freshness} envelope with a typed, narrowed
+    data DTO - raw upstream JSON is never modeled. Access requires X-MCP-Token.
+servers:
+  - url: http://127.0.0.1:8767
+    description: fixed loopback placeholder (startup config supplies the real origin)
+security:
+  - MCPToken: []
+paths:
+  /api/mcp/v1/health:
+    get:
+      operationId: getSystemStatus
+      summary: Machine API liveness probe (read:status)
+      description: data.ok is API self-probe only, not whole-host health.
+      x-mcp: true
+      x-mcp-tool-name: get_system_status
+      responses:
+        '200':
+          description: probe envelope
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthEnvelope'
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503': { $ref: '#/components/responses/Disabled' }
+  /api/mcp/v1/tasks:
+    get:
+      operationId: listTasks
+      summary: Bounded, sanitized task list (read:tasks)
+      x-mcp: true
+      x-mcp-tool-name: list_tasks
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - name: kind
+          in: query
+          schema: { type: string, enum: [get, tag, forward, recording] }
+        - name: status
+          in: query
+          schema: { type: string }
+        - name: time_range
+          in: query
+          schema: { type: string, enum: [24h, 7d, 30d] }
+        - name: failure_kind
+          in: query
+          schema: { type: string, enum: [download, telegram, file_missing] }
+        - name: retryable_only
+          in: query
+          schema: { type: boolean }
+        - name: failed_only
+          in: query
+          schema: { type: boolean }
+        - name: active_only
+          in: query
+          schema: { type: boolean }
+        - name: failed_first
+          in: query
+          schema: { type: boolean }
+      responses:
+        '200':
+          description: task page envelope
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskListEnvelope'
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503': { $ref: '#/components/responses/Disabled' }
+  /api/mcp/v1/tasks/{task_id}:
+    get:
+      operationId: getTask
+      summary: Sanitized task detail (read:tasks)
+      x-mcp: true
+      x-mcp-tool-name: get_task
+      parameters:
+        - $ref: '#/components/parameters/TaskID'
+      responses:
+        '200':
+          description: task detail envelope
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskDetailEnvelope'
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503': { $ref: '#/components/responses/Disabled' }
+  /api/mcp/v1/tasks/{task_id}/receipts:
+    get:
+      operationId: getDeliveryReceipts
+      summary: Per-target delivery receipts (read:tasks)
+      x-mcp: true
+      x-mcp-tool-name: get_delivery_receipts
+      parameters:
+        - $ref: '#/components/parameters/TaskID'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: receipts page envelope
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReceiptListEnvelope'
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503': { $ref: '#/components/responses/Disabled' }
+  /api/mcp/v1/tasks/{task_id}/media:
+    get:
+      operationId: getMediaInfo
+      summary: Path-free media/cleanup evidence (read:tasks)
+      x-mcp: true
+      x-mcp-tool-name: get_media_info
+      parameters:
+        - $ref: '#/components/parameters/TaskID'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: media page envelope
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MediaListEnvelope'
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503': { $ref: '#/components/responses/Disabled' }
+  /api/mcp/v1/overview:
+    get:
+      operationId: getTaskOverview
+      summary: Aggregate overview (read:status)
+      x-mcp: true
+      x-mcp-tool-name: get_task_overview
+      responses:
+        '200':
+          description: overview envelope
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OverviewEnvelope'
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503': { $ref: '#/components/responses/Disabled' }
+components:
+  securitySchemes:
+    MCPToken:
+      type: apiKey
+      in: header
+      name: X-MCP-Token
+  parameters:
+    TaskID:
+      name: task_id
+      in: path
+      required: true
+      description: "single path segment, letters/digits/-_.: only, max 128 chars"
+      schema: { type: string, maxLength: 128, pattern: '^[A-Za-z0-9._:-]+$' }
+    Limit:
+      name: limit
+      in: query
+      description: "page size 1-100, default 20"
+      schema: { type: integer, minimum: 0, maximum: 100 }
+    Cursor:
+      name: cursor
+      in: query
+      description: opaque server-issued cursor
+      schema: { type: string, maxLength: 512 }
+  responses:
+    Unauthenticated:
+      description: missing/invalid X-MCP-Token
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    Forbidden:
+      description: caller lacks the required scope
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    NotFound:
+      description: object missing or not authorized
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    RateLimited:
+      description: rate limit reached
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    Disabled:
+      description: machine API disabled or dependency unavailable
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+  schemas:
+    ErrorEnvelope:
+      type: object
+      required: [api_version, error]
+      additionalProperties: false
+      properties:
+        api_version: { type: string, enum: [mcp-v1] }
+        error:
+          type: object
+          required: [code, message, retriable]
+          additionalProperties: false
+          properties:
+            code: { type: string }
+            message: { type: string }
+            retriable: { type: boolean }
+    EnvelopeMeta:
+      type: object
+      required: [api_version, observed_at, freshness]
+      properties:
+        api_version: { type: string, enum: [mcp-v1] }
+        observed_at: { type: string, format: date-time }
+        freshness: { type: string, enum: [current, stale, unknown] }
+    HealthEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/EnvelopeMeta'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              type: object
+              additionalProperties: false
+              properties:
+                ok: { type: boolean }
+    TaskSummary:
+      type: object
+      additionalProperties: false
+      properties:
+        task_id: { type: string }
+        kind: { type: string }
+        status: { type: string }
+        queue_state: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        safe_summary: { type: string }
+        retryable: { type: boolean }
+        terminal: { type: boolean }
+        media_retained: { type: boolean }
+        deliveries: { $ref: '#/components/schemas/DeliveryCounts' }
+    DeliveryCounts:
+      type: object
+      additionalProperties: false
+      properties:
+        total: { type: integer }
+        pending: { type: integer }
+        done: { type: integer }
+        failed: { type: integer }
+        uncertain: { type: integer }
+        skipped: { type: integer }
+    TaskDetail:
+      type: object
+      description: Nine original MCP-001 fields plus safe extended fields.
+      required: [task_id, status, terminal, required_deliveries_complete, retryable, failed_deliveries, uncertain_deliveries, pending_deliveries, updated_at]
+      additionalProperties: false
+      properties:
+        task_id: { type: string }
+        status: { type: string }
+        terminal: { type: boolean }
+        required_deliveries_complete: { type: boolean }
+        retryable: { type: boolean }
+        failed_deliveries: { type: integer }
+        uncertain_deliveries: { type: integer }
+        pending_deliveries: { type: integer }
+        updated_at: { type: string, format: date-time }
+        kind: { type: string }
+        queue_state: { type: string }
+        created_at: { type: string, format: date-time }
+        source_display: { type: string }
+        media_summary: { type: string }
+        safe_summary: { type: string }
+        deliveries: { $ref: '#/components/schemas/DeliveryCounts' }
+    DeliveryReceipt:
+      type: object
+      additionalProperties: false
+      properties:
+        target_alias: { type: string }
+        platform: { type: string }
+        required: { type: boolean }
+        status: { type: string }
+        attempts: { type: integer }
+        status_evidence: { type: string }
+        has_receipt_id: { type: boolean }
+        updated_at: { type: string, format: date-time }
+    MediaDetails:
+      type: object
+      additionalProperties: false
+      properties:
+        container: { type: string }
+        video_codec: { type: string }
+        audio_codec: { type: string }
+        duration_seconds: { type: number }
+        width: { type: integer }
+        height: { type: integer }
+    MediaArtifact:
+      type: object
+      additionalProperties: false
+      properties:
+        artifact_id: { type: string }
+        state: { type: string }
+        size_bytes: { type: integer, format: int64 }
+        media: { $ref: '#/components/schemas/MediaDetails' }
+        retain_until: { type: string, format: date-time }
+        delete_policy: { type: string }
+        presence: { type: string }
+    OverviewData:
+      type: object
+      additionalProperties: false
+      properties:
+        total_tasks: { type: integer }
+        active_tasks: { type: integer }
+        failed_tasks: { type: integer }
+        retained_media: { type: integer }
+        pending_cleanup: { type: integer }
+        created_today: { type: integer }
+        completed_today: { type: integer }
+    TaskListEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/EnvelopeMeta'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              type: object
+              required: [items, limit]
+              additionalProperties: false
+              properties:
+                items: { type: array, items: { $ref: '#/components/schemas/TaskSummary' } }
+                next_cursor: { type: string }
+                limit: { type: integer, maximum: 100 }
+                total: { type: integer }
+    TaskDetailEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/EnvelopeMeta'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/TaskDetail' }
+    ReceiptListEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/EnvelopeMeta'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              type: object
+              required: [items, limit]
+              additionalProperties: false
+              properties:
+                items: { type: array, items: { $ref: '#/components/schemas/DeliveryReceipt' } }
+                next_cursor: { type: string }
+                limit: { type: integer, maximum: 100 }
+    MediaListEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/EnvelopeMeta'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              type: object
+              required: [items, limit]
+              additionalProperties: false
+              properties:
+                items: { type: array, items: { $ref: '#/components/schemas/MediaArtifact' } }
+                next_cursor: { type: string }
+                limit: { type: integer, maximum: 100 }
+    OverviewEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/EnvelopeMeta'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/OverviewData' }

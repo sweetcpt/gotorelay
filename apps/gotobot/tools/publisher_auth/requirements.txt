@@ -1,0 +1,7 @@
+# Install into a dedicated venv; never install this on the production host by default.
+requests>=2.31,<3
+Pillow>=13.0.0,<14
+qrcode>=7,<9
+curl_cffi>=0.11,<1
+pycryptodomex>=3.20,<4
+aiohttp>=3.9,<4

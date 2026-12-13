@@ -1,0 +1,326 @@
+[
+  {
+    "name": "get_system_overview",
+    "route": "/api/mcp/v1/system",
+    "scope": "read:status",
+    "type": "MCPSystemView",
+    "kind": "single",
+    "provider": "System",
+    "description": "System component configuration, tasks, routes and runtime availability."
+  },
+  {
+    "name": "get_resource_summary",
+    "route": "/api/mcp/v1/resources",
+    "scope": "read:status",
+    "type": "MCPResourceView",
+    "kind": "single",
+    "provider": "Resources",
+    "description": "Disk capacity and cleanup thresholds from the real resource projection."
+  },
+  {
+    "name": "get_recent_events",
+    "route": "/api/mcp/v1/events",
+    "scope": "read:status",
+    "type": "MCPEventView",
+    "kind": "page",
+    "provider": "Events",
+    "description": "Bounded safe event classifications, timestamps and source evidence."
+  },
+  {
+    "name": "get_audit_summary",
+    "route": "/api/mcp/v1/audit",
+    "scope": "read:audit",
+    "type": "MCPAuditView",
+    "kind": "page",
+    "provider": "Audit",
+    "description": "Management audit classifications, without credentials or raw text."
+  },
+  {
+    "name": "list_people",
+    "route": "/api/mcp/v1/monitor/people",
+    "scope": "read:monitor",
+    "type": "PersonView",
+    "kind": "opsplatform",
+    "provider": "Monitor.ListPeople",
+    "description": "People and their platform bindings, safe public handles and aliases."
+  },
+  {
+    "name": "get_person",
+    "route": "/api/mcp/v1/monitor/person",
+    "scope": "read:monitor",
+    "type": "PersonView",
+    "kind": "person",
+    "provider": "Person",
+    "description": "Person detail by returned person_alias."
+  },
+  {
+    "name": "list_sources",
+    "route": "/api/mcp/v1/monitor/sources",
+    "scope": "read:monitor",
+    "type": "SourceAccountView",
+    "kind": "opsstate",
+    "provider": "Monitor.ListSourceAccounts",
+    "description": "Source registry accounts and configuration state."
+  },
+  {
+    "name": "list_monitored_accounts",
+    "route": "/api/mcp/v1/monitor/catalog",
+    "scope": "read:monitor",
+    "type": "MCPSourceOptionView",
+    "kind": "platform",
+    "provider": "SourceCatalog",
+    "description": "Source catalog, bindings, conflicts and public account identity."
+  },
+  {
+    "name": "get_monitor_config",
+    "route": "/api/mcp/v1/monitor/config",
+    "scope": "read:monitor",
+    "type": "MCPMonitorConfigView",
+    "kind": "page",
+    "provider": "MonitorConfig",
+    "description": "X, Instagram and YouTube monitor configuration, not evidence of collection."
+  },
+  {
+    "name": "get_collector_status",
+    "route": "/api/mcp/v1/monitor/status",
+    "scope": "read:monitor",
+    "type": "CollectorStateView",
+    "kind": "opspage",
+    "provider": "Monitor.ListCollectorStates",
+    "description": "Real persisted collector status, latest success and failure evidence."
+  },
+  {
+    "name": "get_collector_runtime",
+    "route": "/api/mcp/v1/monitor/runtime",
+    "scope": "read:monitor",
+    "type": "MCPCollectorRuntimeView",
+    "kind": "page",
+    "provider": "CollectorRuntime",
+    "description": "Configured and paused Go collector runtime."
+  },
+  {
+    "name": "list_collector_archive",
+    "route": "/api/mcp/v1/monitor/archive",
+    "scope": "read:monitor",
+    "type": "UpdateView",
+    "kind": "opsstatus",
+    "provider": "Monitor.ListRecentUpdates",
+    "description": "Bounded collected archive records and safe task links."
+  },
+  {
+    "name": "list_replay_jobs",
+    "route": "/api/mcp/v1/monitor/replays",
+    "scope": "read:monitor",
+    "type": "MCPReplayView",
+    "kind": "page",
+    "provider": "Replays",
+    "description": "Replay jobs and actual counters; never starts or resumes jobs."
+  },
+  {
+    "name": "list_replay_cache",
+    "route": "/api/mcp/v1/monitor/replay-cache",
+    "scope": "read:monitor",
+    "type": "MCPReplayCacheView",
+    "kind": "page",
+    "provider": "ReplayCache",
+    "description": "Existing replay cache summaries."
+  },
+  {
+    "name": "get_cookie_health",
+    "route": "/api/mcp/v1/monitor/cookies",
+    "scope": "read:monitor:sensitive",
+    "type": "MCPCookieView",
+    "kind": "page",
+    "provider": "Cookies",
+    "description": "Credential slot metadata and usage evidence; no credential content."
+  },
+  {
+    "name": "list_cookie_scopes",
+    "route": "/api/mcp/v1/monitor/cookie-scopes",
+    "scope": "read:monitor:sensitive",
+    "type": "MCPCookieScopeView",
+    "kind": "page",
+    "provider": "CookieScopes",
+    "description": "Cookie assignment scopes without raw private identifiers."
+  },
+  {
+    "name": "get_showroom_overview",
+    "route": "/api/mcp/v1/recording/showroom/overview",
+    "scope": "read:recording",
+    "type": "MCPShowroomOverview",
+    "kind": "fresh",
+    "provider": "ShowroomOverview",
+    "description": "SHOWROOM snapshot and today coverage. Live now remains unknown."
+  },
+  {
+    "name": "list_showroom_rooms",
+    "route": "/api/mcp/v1/recording/showroom/observed-rooms",
+    "scope": "read:recording",
+    "type": "ShowroomRoomView",
+    "kind": "opspage",
+    "provider": "Recording.ListShowroomRooms",
+    "description": "Recorder-observed room state; not a live assertion."
+  },
+  {
+    "name": "list_recorder_rooms",
+    "route": "/api/mcp/v1/recording/showroom/configured-rooms",
+    "scope": "read:recording",
+    "type": "string",
+    "kind": "opspage",
+    "provider": "Recording.ListConfiguredShowroomRooms",
+    "description": "Configured recorder room aliases, not proof of current recording."
+  },
+  {
+    "name": "list_showroom_history",
+    "route": "/api/mcp/v1/recording/showroom/history",
+    "scope": "read:recording",
+    "type": "MCPShowroomHistoryItem",
+    "kind": "freshpage",
+    "provider": "ShowroomHistory",
+    "description": "Existing room downloads/events and recent recorder evidence."
+  },
+  {
+    "name": "get_showroom_delivery_status",
+    "route": "/api/mcp/v1/recording/showroom/deliveries",
+    "scope": "read:recording",
+    "type": "ShowroomDeliveryView",
+    "kind": "opspage",
+    "provider": "Recording.ListShowroomDeliveries",
+    "description": "Separate Bilibili, Telegram and OpenList receipt evidence."
+  },
+  {
+    "name": "get_streamlink_status",
+    "route": "/api/mcp/v1/recording/streamlink/targets",
+    "scope": "read:recording",
+    "type": "StreamlinkTargetView",
+    "kind": "opspage",
+    "provider": "Recording.ListStreamlinkTargets",
+    "description": "Independent Streamlink configuration and recorder/cleanup state."
+  },
+  {
+    "name": "get_streamlink_overview",
+    "route": "/api/mcp/v1/recording/streamlink/overview",
+    "scope": "read:recording",
+    "type": "MCPStreamlinkOverview",
+    "kind": "fresh",
+    "provider": "StreamlinkOverview",
+    "description": "Streamlink switch, poll interval, concurrency and status freshness."
+  },
+  {
+    "name": "get_showroom_integration",
+    "route": "/api/mcp/v1/recording/showroom/integration",
+    "scope": "read:recording",
+    "type": "RecordingIntegrationView",
+    "kind": "opsone",
+    "provider": "Recording.ShowroomIntegrationSummary",
+    "description": "Existing SHOWROOM integration configuration."
+  },
+  {
+    "name": "list_upload_accounts",
+    "route": "/api/mcp/v1/config/accounts",
+    "scope": "read:config",
+    "type": "MCPAccountView",
+    "kind": "page",
+    "provider": "Accounts",
+    "description": "Account inventory and local format/status evidence, not verified health."
+  },
+  {
+    "name": "list_delivery_targets",
+    "route": "/api/mcp/v1/config/targets",
+    "scope": "read:config",
+    "type": "MCPTargetView",
+    "kind": "page",
+    "provider": "Targets",
+    "description": "Delivery target inventory, aliases and validation metadata."
+  },
+  {
+    "name": "get_delivery_failures",
+    "route": "/api/mcp/v1/config/failures",
+    "scope": "read:config",
+    "type": "MCPFailureView",
+    "kind": "page",
+    "provider": "Failures",
+    "description": "Observed delivery failure evidence."
+  },
+  {
+    "name": "list_delivery_rules",
+    "route": "/api/mcp/v1/config/delivery-rules",
+    "scope": "read:config",
+    "type": "MCPDeliveryRuleView",
+    "kind": "page",
+    "provider": "DeliveryRules",
+    "description": "Safe source-room-person delivery rule configuration."
+  },
+  {
+    "name": "list_delivery_routes",
+    "route": "/api/mcp/v1/config/routes",
+    "scope": "read:config",
+    "type": "MCPRouteView",
+    "kind": "page",
+    "provider": "Routes",
+    "description": "Legacy route rules and safe target aliases."
+  },
+  {
+    "name": "preview_route",
+    "route": "/api/mcp/v1/config/route-preview",
+    "scope": "read:config",
+    "type": "MCPRoutePreview",
+    "kind": "source",
+    "provider": "Preview",
+    "description": "Pure route calculation for a registered source_alias; no delivery."
+  },
+  {
+    "name": "list_notification_rules",
+    "route": "/api/mcp/v1/config/notifications",
+    "scope": "read:config",
+    "type": "MCPNotificationView",
+    "kind": "page",
+    "provider": "Notifications",
+    "description": "Configured notification rules and targets."
+  },
+  {
+    "name": "list_integrations",
+    "route": "/api/mcp/v1/config/integrations",
+    "scope": "read:config",
+    "type": "MCPIntegrationView",
+    "kind": "page",
+    "provider": "Integrations",
+    "description": "Platform integration configuration and presence evidence."
+  },
+  {
+    "name": "get_qqlink_status",
+    "route": "/api/mcp/v1/config/qq-link",
+    "scope": "read:config",
+    "type": "MCPQQView",
+    "kind": "qq",
+    "provider": "QQ",
+    "description": "Independent QQ Link state and paginated group aliases."
+  },
+  {
+    "name": "list_recording_upload_accounts",
+    "route": "/api/mcp/v1/config/p3/accounts",
+    "scope": "read:config",
+    "type": "MCPP3AccountView",
+    "kind": "page",
+    "provider": "P3Accounts",
+    "description": "P3 recording upload account configuration without secrets."
+  },
+  {
+    "name": "get_recording_upload_config",
+    "route": "/api/mcp/v1/config/p3/routes",
+    "scope": "read:config",
+    "type": "MCPP3RouteView",
+    "kind": "page",
+    "provider": "P3Routes",
+    "description": "P3 recording route configurations and safe binding evidence."
+  },
+  {
+    "name": "get_upload_priority",
+    "route": "/api/mcp/v1/config/priority",
+    "scope": "read:config",
+    "type": "MCPPriorityView",
+    "kind": "single",
+    "provider": "Priority",
+    "description": "Effective upload platform priority and routing authority."
+  }
+]

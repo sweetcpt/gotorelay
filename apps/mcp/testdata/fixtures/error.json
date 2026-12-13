@@ -1,0 +1,8 @@
+{
+  "api_version": "mcp-v1",
+  "error": {
+    "code": "NOT_FOUND",
+    "message": "requested object was not found or is not authorized",
+    "retriable": false
+  }
+}

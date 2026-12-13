@@ -1,0 +1,194 @@
+import logging
+import pathlib
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+
+UPSTREAM = pathlib.Path(__file__).with_name("upstream")
+if str(UPSTREAM) not in sys.path:
+    sys.path.insert(0, str(UPSTREAM))
+
+_MISSING_DEP = None
+try:
+    from showroom_recorder.services import uploading
+except ImportError as exc:
+    _MISSING_DEP = exc
+    uploading = mock.MagicMock()
+    uploading.UploadTask = object
+
+
+class FakeResponse:
+    def __init__(self, payload=None, text="", status_code=200):
+        self.payload = payload
+        self.text = text
+        self.status_code = status_code
+
+    def json(self):
+        if isinstance(self.payload, Exception):
+            raise self.payload
+        return self.payload
+
+
+class VerificationUploader(uploading.UploadTask):
+    def __init__(self, file_path, challenge_url):
+        super().__init__(max_attempts=3, expected_targets=["acfun"])
+        self.file_path = file_path
+        self.challenge_url = challenge_url
+        self.calls = 0
+
+    def metadata(self):
+        return {"target": "acfun", "file_path": self.file_path}
+
+    def upload(self):
+        self.calls += 1
+        raise uploading.AcFunVerificationRequired(self.challenge_url)
+
+
+@unittest.skipIf(_MISSING_DEP is not None, f"optional showroom dependency missing: {_MISSING_DEP}")
+class AcFunUploadRecoveryTests(unittest.TestCase):
+    def test_ready_postings_prefer_configured_room_then_destination(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            policy = uploading.load_showroom_priority({})
+            policy.download = [{"site": "showroom", "account": "priority-room", "priority": 8}]
+            policy.upload = {"bilibili": 0, "acfun": 1}
+            with mock.patch.object(uploading, "load_showroom_priority", return_value=policy):
+                queue = uploading.UploaderQueue(
+                    failure_log_path=str(root / "failures.jsonl"),
+                    success_log_path=str(root / "successes.jsonl"),
+                    intent_log_path=str(root / "intents.jsonl"),
+                    cleanup_dir=temp,
+                )
+            entries = [("normal-room", "bilibili"), ("priority-room", "acfun"), ("priority-room", "bilibili")]
+            for i, (room, target) in enumerate(entries):
+                media = root / f"recording-{i}.mp4"
+                media.write_bytes(b"recording")
+                uploader = VerificationUploader(str(media), "unused")
+                uploader.room_url_key = room
+                uploader.metadata = mock.Mock(return_value={"target": target, "file_path": str(media)})
+                queue.put(uploader)
+
+            queue._stop_event.set()
+            with mock.patch.object(queue, "_upload_with_retries") as upload:
+                queue.run()
+
+            actual = [(call.args[0].room_url_key, call.args[0].metadata()["target"]) for call in upload.call_args_list]
+            self.assertEqual(actual, [("priority-room", "bilibili"), ("priority-room", "acfun"), ("normal-room", "bilibili")])
+
+    def test_login_check_uses_profile_api_and_rejects_html(self):
+        uploader = uploading.AcfunUploader(cookie_file="unused")
+        uploader.session = mock.Mock()
+        uploader.session.get.return_value = FakeResponse(
+            payload=ValueError("not JSON"), text="<html><title>Creator Center</title></html>"
+        )
+
+        self.assertFalse(uploader.test_login())
+        self.assertEqual(
+            uploader.login_status_url,
+            "https://member.acfun.cn/rest/pc-direct/user/personalInfo",
+        )
+
+    def test_login_check_accepts_profile_result_zero(self):
+        uploader = uploading.AcfunUploader(cookie_file="unused")
+        uploader.session = mock.Mock()
+        uploader.session.get.return_value = FakeResponse(
+            payload={"result": 0, "info": {"userId": 123}}
+        )
+
+        self.assertTrue(uploader.test_login())
+
+    def test_sms_verification_error_url_is_classified(self):
+        payload = {
+            "errMsg": {
+                "result": 400011,
+                "error_url": "https://app.m.kuaishou.com/zt/unified/tools/verification/verify-sms-unified",
+                "error_msg": "",
+            },
+            "isError": True,
+        }
+
+        self.assertTrue(uploading._is_acfun_verification_challenge(payload))
+        self.assertFalse(
+            uploading._is_acfun_verification_challenge(
+                {"errMsg": {"result": 400011, "error_url": "https://member.acfun.cn/submit"}}
+            )
+        )
+
+    def test_verification_challenge_stops_automatic_upload_retries(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = pathlib.Path(temp) / "recording.mp4"
+            path.write_bytes(b"recording")
+            challenge_url = "https://app.m.kuaishou.com/zt/unified/tools/verification/verify-sms-unified?ticket=secret"
+            queue = uploading.UploaderQueue(
+                failure_log_path=str(pathlib.Path(temp) / "failures.jsonl"),
+                success_log_path=str(pathlib.Path(temp) / "successes.jsonl"),
+                intent_log_path=str(pathlib.Path(temp) / "intents.jsonl"),
+                cleanup_dir=temp,
+            )
+            uploader = VerificationUploader(str(path), challenge_url)
+
+            self.assertFalse(queue._upload_with_retries(uploader))
+
+            self.assertEqual(uploader.calls, 1)
+            self.assertEqual(uploader.attempt_count, 1)
+            self.assertEqual(uploader.verification_url, challenge_url)
+            failures = queue.failure_log.read_entries()
+            self.assertEqual(len(failures), 1)
+            self.assertIn("SMS verification", failures[0]["error"])
+            self.assertNotIn("verify-sms-unified", failures[0]["error"])
+            self.assertNotIn("verification_url", failures[0])
+
+    def test_acfun_wrapper_exposes_challenge_url_only_in_memory(self):
+        with tempfile.TemporaryDirectory() as temp:
+            video = pathlib.Path(temp) / "recording.mp4"
+            video.write_bytes(b"recording")
+            challenge_url = "https://app.m.kuaishou.com/zt/unified/tools/verification/verify-sms-unified?ticket=secret"
+            uploader = uploading.UploaderAcfun(
+                file_path=str(video),
+                room_url_key="room",
+                room_name="Idol",
+                time_str="20261123_120000",
+                cookie_file="unused",
+                expected_targets=["acfun"],
+            )
+            uploader._generate_cover = mock.Mock(return_value=str(video.with_suffix(".jpg")))
+
+            with mock.patch.object(
+                uploading.AcfunUploader,
+                "upload_video",
+                side_effect=uploading.AcFunVerificationRequired(challenge_url),
+            ):
+                with self.assertRaises(uploading.AcFunVerificationRequired):
+                    uploader.upload()
+
+            self.assertEqual(uploader.verification_url, challenge_url)
+
+    def test_acfun_success_persists_the_douga_receipt(self):
+        with tempfile.TemporaryDirectory() as temp:
+            video = pathlib.Path(temp) / "recording.mp4"
+            video.write_bytes(b"recording")
+            uploader = uploading.UploaderAcfun(
+                file_path=str(video),
+                room_url_key="room",
+                room_name="Idol",
+                time_str="20261123_120000",
+                cookie_file="unused",
+                expected_targets=["acfun"],
+            )
+            uploader._generate_cover = mock.Mock(return_value=str(video.with_suffix(".jpg")))
+
+            with mock.patch.object(
+                uploading.AcfunUploader,
+                "upload_video",
+                return_value=(True, {"ac_number": "123456"}),
+            ):
+                uploader.upload()
+
+            self.assertEqual(uploader.remote_receipt, "ac123456")
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.CRITICAL)
+    unittest.main()

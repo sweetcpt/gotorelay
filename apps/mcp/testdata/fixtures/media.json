@@ -1,0 +1,20 @@
+{
+  "api_version": "mcp-v1",
+  "data": {
+    "items": [
+      {
+        "artifact_id": "art_abc123",
+        "state": "ready",
+        "size_bytes": 1048576,
+        "media": {"container": "mp4", "video_codec": "h264", "audio_codec": "aac", "duration_seconds": 120.5, "width": 1920, "height": 1080},
+        "retain_until": "2026-12-01T00:00:00Z",
+        "delete_policy": "retain",
+        "presence": "tracked"
+      }
+    ],
+    "next_cursor": "",
+    "limit": 20
+  },
+  "observed_at": "2026-11-24T00:00:00Z",
+  "freshness": "current"
+}

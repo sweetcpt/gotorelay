@@ -1,0 +1,1147 @@
+{
+  "allowed_tools": [
+    "get_audit_summary",
+    "get_collector_runtime",
+    "get_collector_status",
+    "get_cookie_health",
+    "get_delivery_failures",
+    "get_delivery_receipts",
+    "get_media_info",
+    "get_monitor_config",
+    "get_person",
+    "get_qqlink_status",
+    "get_recent_events",
+    "get_recording_upload_config",
+    "get_resource_summary",
+    "get_showroom_delivery_status",
+    "get_showroom_integration",
+    "get_showroom_overview",
+    "get_streamlink_overview",
+    "get_streamlink_status",
+    "get_system_overview",
+    "get_system_status",
+    "get_task",
+    "get_task_overview",
+    "get_upload_priority",
+    "list_collector_archive",
+    "list_cookie_scopes",
+    "list_delivery_routes",
+    "list_delivery_rules",
+    "list_delivery_targets",
+    "list_integrations",
+    "list_monitored_accounts",
+    "list_notification_rules",
+    "list_people",
+    "list_recorder_rooms",
+    "list_recording_upload_accounts",
+    "list_replay_cache",
+    "list_replay_jobs",
+    "list_showroom_history",
+    "list_showroom_rooms",
+    "list_sources",
+    "list_tasks",
+    "list_upload_accounts",
+    "preview_route"
+  ],
+  "fixtures": {
+    "health_ok": {
+      "ok": true,
+      "status": {
+        "api_reachable": true,
+        "health_ok": true,
+        "observed_at": "2026-11-24T03:20:00Z",
+        "scope": "api_probe_only"
+      }
+    },
+    "health_unreachable": {
+      "error": {
+        "code": "UPSTREAM_UNAVAILABLE",
+        "message": "upstream is unavailable",
+        "retriable": true
+      },
+      "ok": false
+    },
+    "task_partial_uncertain": {
+      "ok": true,
+      "task": {
+        "failed_deliveries": 0,
+        "pending_deliveries": 0,
+        "required_deliveries_complete": true,
+        "retryable": false,
+        "status": "done",
+        "task_id": "task_demo_001",
+        "terminal": true,
+        "uncertain_deliveries": 1,
+        "updated_at": "2026-11-24T03:21:10Z"
+      }
+    },
+    "task_pending": {
+      "ok": true,
+      "task": {
+        "failed_deliveries": 0,
+        "pending_deliveries": 2,
+        "required_deliveries_complete": false,
+        "retryable": true,
+        "status": "running",
+        "task_id": "task_demo_002",
+        "terminal": false,
+        "uncertain_deliveries": 0,
+        "updated_at": "2026-11-24T03:22:00Z"
+      }
+    }
+  },
+  "host_installation": "not tested",
+  "source": "TestRealBusinessE2E: real isolated stores, stdio + authenticated Streamable HTTP",
+  "status": "verified-local-read-only",
+  "tools": {
+    "get_audit_summary": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "get_audit_summary"
+      },
+      "input_fields": [
+        "cursor",
+        "limit"
+      ],
+      "output_key": "data",
+      "result_fields": [
+        "items",
+        "limit",
+        "next_cursor",
+        "total"
+      ],
+      "scope": "read:audit",
+      "upstream": "GET /api/mcp/v1/audit"
+    },
+    "get_collector_runtime": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "get_collector_runtime"
+      },
+      "input_fields": [
+        "cursor",
+        "limit"
+      ],
+      "output_key": "data",
+      "result_fields": [
+        "items",
+        "limit",
+        "next_cursor",
+        "total"
+      ],
+      "scope": "read:monitor",
+      "upstream": "GET /api/mcp/v1/monitor/runtime"
+    },
+    "get_collector_status": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "get_collector_status"
+      },
+      "input_fields": [
+        "cursor",
+        "limit"
+      ],
+      "output_key": "data",
+      "result_fields": [
+        "items",
+        "limit",
+        "next_cursor",
+        "total"
+      ],
+      "scope": "read:monitor",
+      "upstream": "GET /api/mcp/v1/monitor/status"
+    },
+    "get_cookie_health": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "get_cookie_health"
+      },
+      "input_fields": [
+        "cursor",
+        "limit"
+      ],
+      "output_key": "data",
+      "result_fields": [
+        "items",
+        "limit",
+        "next_cursor",
+        "total"
+      ],
+      "scope": "read:monitor:sensitive",
+      "upstream": "GET /api/mcp/v1/monitor/cookies"
+    },
+    "get_delivery_failures": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "get_delivery_failures"
+      },
+      "input_fields": [
+        "cursor",
+        "limit"
+      ],
+      "output_key": "data",
+      "result_fields": [
+        "items",
+        "limit",
+        "next_cursor",
+        "total"
+      ],
+      "scope": "read:config",
+      "upstream": "GET /api/mcp/v1/config/failures"
+    },
+    "get_delivery_receipts": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Delivery receipts (sanitized, paginated)"
+      },
+      "input_fields": [
+        "cursor",
+        "limit",
+        "task_id"
+      ],
+      "output_key": "receipts",
+      "result_fields": [
+        "freshness",
+        "items",
+        "limit",
+        "next_cursor",
+        "observed_at"
+      ],
+      "scope": "read:tasks",
+      "upstream": "GET /api/mcp/v1/tasks/{id}/receipts"
+    },
+    "get_media_info": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Media info (path-free, paginated)"
+      },
+      "input_fields": [
+        "cursor",
+        "limit",
+        "task_id"
+      ],
+      "output_key": "media",
+      "result_fields": [
+        "freshness",
+        "items",
+        "limit",
+        "next_cursor",
+        "observed_at"
+      ],
+      "scope": "read:tasks",
+      "upstream": "GET /api/mcp/v1/tasks/{id}/media"
+    },
+    "get_monitor_config": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "get_monitor_config"
+      },
+      "input_fields": [
+        "cursor",
+        "limit"
+      ],
+      "output_key": "data",
+      "result_fields": [
+        "items",
+        "limit",
+        "next_cursor",
+        "total"
+      ],
+      "scope": "read:monitor",
+      "upstream": "GET /api/mcp/v1/monitor/config"
+    },
+    "get_person": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "get_person"
+      },
+      "input_fields": [
+        "person_alias"
+      ],
+      "output_key": "data",
+      "result_fields": [
+        "aliases",
+        "bindings",
+        "display_name",
+        "enabled",
+        "person_alias",
+        "updated_at"
+      ],
+      "scope": "read:monitor",
+      "upstream": "GET /api/mcp/v1/monitor/person"
+    },
+    "get_qqlink_status": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "get_qqlink_status"
+      },
+      "input_fields": [
+        "cursor",
+        "limit"
+      ],
+      "output_key": "data",
+      "result_fields": [
+        "active_allowed",
+        "collector_sources_ready",
+        "configured",
+        "enabled",
+        "groups",
+        "heartbeat_at",
+        "ledger_scope",
+        "legacy",
+        "observed_at",
+        "restart_required",
+        "runtime_state",
+        "safe_error_code",
+        "secret_configured",
+        "updated_at"
+      ],
+      "scope": "read:config",
+      "upstream": "GET /api/mcp/v1/config/qq-link"
+    },
+    "get_recent_events": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "get_recent_events"
+      },
+      "input_fields": [
+        "cursor",
+        "limit",
+        "module",
+        "severity",
+        "time_range"
+      ],
+      "output_key": "data",
+      "result_fields": [
+        "items",
+        "limit",
+        "next_cursor",
+        "total"
+      ],
+      "scope": "read:status",
+      "upstream": "GET /api/mcp/v1/events"
+    },
+    "get_recording_upload_config": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "get_recording_upload_config"
+      },
+      "input_fields": [
+        "cursor",
+        "limit"
+      ],
+      "output_key": "data",
+      "result_fields": [
+        "items",
+        "limit",
+        "next_cursor",
+        "total"
+      ],
+      "scope": "read:config",
+      "upstream": "GET /api/mcp/v1/config/p3/routes"
+    },
+    "get_resource_summary": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "get_resource_summary"
+      },
+      "input_fields": [],
+      "output_key": "data",
+      "result_fields": [
+        "critical_bytes",
+        "free_bytes",
+        "pause_bytes",
+        "paused_tasks",
+        "retained_records",
+        "state",
+        "warn_bytes"
+      ],
+      "scope": "read:status",
+      "upstream": "GET /api/mcp/v1/resources"
+    },
+    "get_showroom_delivery_status": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "get_showroom_delivery_status"
+      },
+      "input_fields": [
+        "cursor",
+        "limit"
+      ],
+      "output_key": "data",
+      "result_fields": [
+        "items",
+        "limit",
+        "next_cursor",
+        "total"
+      ],
+      "scope": "read:recording",
+      "upstream": "GET /api/mcp/v1/recording/showroom/deliveries"
+    },
+    "get_showroom_integration": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "get_showroom_integration"
+      },
+      "input_fields": [],
+      "output_key": "data",
+      "result_fields": [
+        "enabled",
+        "room_count",
+        "updated_at"
+      ],
+      "scope": "read:recording",
+      "upstream": "GET /api/mcp/v1/recording/showroom/integration"
+    },
+    "get_showroom_overview": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "get_showroom_overview"
+      },
+      "input_fields": [],
+      "output_key": "data",
+      "result_fields": [
+        "coverage",
+        "date",
+        "downloaded",
+        "failed",
+        "live_state",
+        "room_count",
+        "status",
+        "timezone",
+        "updated_at"
+      ],
+      "scope": "read:recording",
+      "upstream": "GET /api/mcp/v1/recording/showroom/overview"
+    },
+    "get_streamlink_overview": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "get_streamlink_overview"
+      },
+      "input_fields": [],
+      "output_key": "data",
+      "result_fields": [
+        "config_updated_at",
+        "enabled",
+        "max_concurrent",
+        "poll_interval_seconds",
+        "status_updated_at",
+        "target_count"
+      ],
+      "scope": "read:recording",
+      "upstream": "GET /api/mcp/v1/recording/streamlink/overview"
+    },
+    "get_streamlink_status": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "get_streamlink_status"
+      },
+      "input_fields": [
+        "cursor",
+        "limit"
+      ],
+      "output_key": "data",
+      "result_fields": [
+        "items",
+        "limit",
+        "next_cursor",
+        "total"
+      ],
+      "scope": "read:recording",
+      "upstream": "GET /api/mcp/v1/recording/streamlink/targets"
+    },
+    "get_system_overview": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "get_system_overview"
+      },
+      "input_fields": [],
+      "output_key": "data",
+      "result_fields": [
+        "accounts_configured",
+        "collector_runtime_configured",
+        "event_summary",
+        "p3_configured",
+        "qq_link_configured",
+        "route_authority",
+        "routes",
+        "showroom_configured",
+        "streamlink_configured",
+        "targets",
+        "task_warnings",
+        "telegram_verification_configured"
+      ],
+      "scope": "read:status",
+      "upstream": "GET /api/mcp/v1/system"
+    },
+    "get_system_status": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "System status (API probe only)"
+      },
+      "input_fields": [],
+      "output_key": "status",
+      "result_fields": [
+        "api_reachable",
+        "freshness",
+        "health_ok",
+        "observed_at",
+        "scope"
+      ],
+      "scope": "read:status",
+      "upstream": "GET /api/mcp/v1/health"
+    },
+    "get_task": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Task detail (sanitized)"
+      },
+      "input_fields": [
+        "task_id"
+      ],
+      "output_key": "task",
+      "result_fields": [
+        "account_alias",
+        "cleanup_attempts",
+        "created_at",
+        "deliveries",
+        "done_deliveries",
+        "failed_deliveries",
+        "failure_kinds",
+        "freshness",
+        "kind",
+        "observed_at",
+        "origin",
+        "payload_class",
+        "pending_deliveries",
+        "priority",
+        "priority_source",
+        "progress_percent",
+        "queue_dispatch_attempts",
+        "queue_finished_at",
+        "queue_generation",
+        "queue_last_error_code",
+        "queue_lease_until",
+        "queue_next_dispatch_at",
+        "queue_scheduled_at",
+        "queue_started_at",
+        "queue_state",
+        "recording_event_count",
+        "recording_group_name",
+        "recording_retention_until",
+        "recording_room_alias",
+        "recording_room_name",
+        "recording_source_state",
+        "recording_state",
+        "required_deliveries_complete",
+        "retention",
+        "retry_count",
+        "retryable",
+        "safety_code",
+        "safety_detail",
+        "site",
+        "source",
+        "source_ownership",
+        "status",
+        "target_display",
+        "task_id",
+        "terminal",
+        "uncertain_deliveries",
+        "updated_at"
+      ],
+      "scope": "read:tasks",
+      "upstream": "GET /api/mcp/v1/tasks/{id}"
+    },
+    "get_task_overview": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Task overview (aggregate)"
+      },
+      "input_fields": [],
+      "output_key": "overview",
+      "result_fields": [
+        "cleanup_pending",
+        "dispatch_backoff",
+        "freshness",
+        "legacy_imported",
+        "media_retained",
+        "observed_at",
+        "progress_percent",
+        "queue_states",
+        "retryable",
+        "tasks",
+        "today_basis",
+        "today_done",
+        "today_failed",
+        "uncertain_targets"
+      ],
+      "scope": "read:status",
+      "upstream": "GET /api/mcp/v1/overview"
+    },
+    "get_upload_priority": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "get_upload_priority"
+      },
+      "input_fields": [],
+      "output_key": "data",
+      "result_fields": [
+        "route_authority",
+        "upload_platforms"
+      ],
+      "scope": "read:config",
+      "upstream": "GET /api/mcp/v1/config/priority"
+    },
+    "list_collector_archive": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "list_collector_archive"
+      },
+      "input_fields": [
+        "cursor",
+        "limit",
+        "platform",
+        "status"
+      ],
+      "output_key": "data",
+      "result_fields": [
+        "items",
+        "limit",
+        "next_cursor",
+        "total"
+      ],
+      "scope": "read:monitor",
+      "upstream": "GET /api/mcp/v1/monitor/archive"
+    },
+    "list_cookie_scopes": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "list_cookie_scopes"
+      },
+      "input_fields": [
+        "cursor",
+        "limit"
+      ],
+      "output_key": "data",
+      "result_fields": [
+        "items",
+        "limit",
+        "next_cursor",
+        "total"
+      ],
+      "scope": "read:monitor:sensitive",
+      "upstream": "GET /api/mcp/v1/monitor/cookie-scopes"
+    },
+    "list_delivery_routes": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "list_delivery_routes"
+      },
+      "input_fields": [
+        "cursor",
+        "limit"
+      ],
+      "output_key": "data",
+      "result_fields": [
+        "items",
+        "limit",
+        "next_cursor",
+        "total"
+      ],
+      "scope": "read:config",
+      "upstream": "GET /api/mcp/v1/config/routes"
+    },
+    "list_delivery_rules": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "list_delivery_rules"
+      },
+      "input_fields": [
+        "cursor",
+        "limit"
+      ],
+      "output_key": "data",
+      "result_fields": [
+        "items",
+        "limit",
+        "next_cursor",
+        "total"
+      ],
+      "scope": "read:config",
+      "upstream": "GET /api/mcp/v1/config/delivery-rules"
+    },
+    "list_delivery_targets": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "list_delivery_targets"
+      },
+      "input_fields": [
+        "cursor",
+        "limit"
+      ],
+      "output_key": "data",
+      "result_fields": [
+        "items",
+        "limit",
+        "next_cursor",
+        "total"
+      ],
+      "scope": "read:config",
+      "upstream": "GET /api/mcp/v1/config/targets"
+    },
+    "list_integrations": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "list_integrations"
+      },
+      "input_fields": [
+        "cursor",
+        "limit"
+      ],
+      "output_key": "data",
+      "result_fields": [
+        "items",
+        "limit",
+        "next_cursor",
+        "total"
+      ],
+      "scope": "read:config",
+      "upstream": "GET /api/mcp/v1/config/integrations"
+    },
+    "list_monitored_accounts": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "list_monitored_accounts"
+      },
+      "input_fields": [
+        "cursor",
+        "limit",
+        "platform"
+      ],
+      "output_key": "data",
+      "result_fields": [
+        "items",
+        "limit",
+        "next_cursor",
+        "total"
+      ],
+      "scope": "read:monitor",
+      "upstream": "GET /api/mcp/v1/monitor/catalog"
+    },
+    "list_notification_rules": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "list_notification_rules"
+      },
+      "input_fields": [
+        "cursor",
+        "limit"
+      ],
+      "output_key": "data",
+      "result_fields": [
+        "items",
+        "limit",
+        "next_cursor",
+        "total"
+      ],
+      "scope": "read:config",
+      "upstream": "GET /api/mcp/v1/config/notifications"
+    },
+    "list_people": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "list_people"
+      },
+      "input_fields": [
+        "cursor",
+        "limit",
+        "platform"
+      ],
+      "output_key": "data",
+      "result_fields": [
+        "items",
+        "limit",
+        "next_cursor",
+        "total"
+      ],
+      "scope": "read:monitor",
+      "upstream": "GET /api/mcp/v1/monitor/people"
+    },
+    "list_recorder_rooms": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "list_recorder_rooms"
+      },
+      "input_fields": [
+        "cursor",
+        "limit"
+      ],
+      "output_key": "data",
+      "result_fields": [
+        "items",
+        "limit",
+        "next_cursor",
+        "total"
+      ],
+      "scope": "read:recording",
+      "upstream": "GET /api/mcp/v1/recording/showroom/configured-rooms"
+    },
+    "list_recording_upload_accounts": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "list_recording_upload_accounts"
+      },
+      "input_fields": [
+        "cursor",
+        "limit"
+      ],
+      "output_key": "data",
+      "result_fields": [
+        "items",
+        "limit",
+        "next_cursor",
+        "total"
+      ],
+      "scope": "read:config",
+      "upstream": "GET /api/mcp/v1/config/p3/accounts"
+    },
+    "list_replay_cache": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "list_replay_cache"
+      },
+      "input_fields": [
+        "cursor",
+        "limit"
+      ],
+      "output_key": "data",
+      "result_fields": [
+        "items",
+        "limit",
+        "next_cursor",
+        "total"
+      ],
+      "scope": "read:monitor",
+      "upstream": "GET /api/mcp/v1/monitor/replay-cache"
+    },
+    "list_replay_jobs": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "list_replay_jobs"
+      },
+      "input_fields": [
+        "cursor",
+        "limit"
+      ],
+      "output_key": "data",
+      "result_fields": [
+        "items",
+        "limit",
+        "next_cursor",
+        "total"
+      ],
+      "scope": "read:monitor",
+      "upstream": "GET /api/mcp/v1/monitor/replays"
+    },
+    "list_showroom_history": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "list_showroom_history"
+      },
+      "input_fields": [
+        "cursor",
+        "limit"
+      ],
+      "output_key": "data",
+      "result_fields": [
+        "items",
+        "limit",
+        "next_cursor",
+        "total"
+      ],
+      "scope": "read:recording",
+      "upstream": "GET /api/mcp/v1/recording/showroom/history"
+    },
+    "list_showroom_rooms": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "list_showroom_rooms"
+      },
+      "input_fields": [
+        "cursor",
+        "limit"
+      ],
+      "output_key": "data",
+      "result_fields": [
+        "items",
+        "limit",
+        "next_cursor",
+        "total"
+      ],
+      "scope": "read:recording",
+      "upstream": "GET /api/mcp/v1/recording/showroom/observed-rooms"
+    },
+    "list_sources": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "list_sources"
+      },
+      "input_fields": [
+        "cursor",
+        "limit",
+        "platform",
+        "state"
+      ],
+      "output_key": "data",
+      "result_fields": [
+        "items",
+        "limit",
+        "next_cursor",
+        "total"
+      ],
+      "scope": "read:monitor",
+      "upstream": "GET /api/mcp/v1/monitor/sources"
+    },
+    "list_tasks": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Task list (sanitized, paginated)"
+      },
+      "input_fields": [
+        "active_only",
+        "cursor",
+        "failed_first",
+        "failed_only",
+        "failure_kind",
+        "kind",
+        "limit",
+        "origin",
+        "q",
+        "retryable_only",
+        "site",
+        "source_alias",
+        "status",
+        "target_alias",
+        "time_range",
+        "uncertain_only"
+      ],
+      "output_key": "tasks",
+      "result_fields": [
+        "as_of",
+        "freshness",
+        "items",
+        "limit",
+        "next_cursor",
+        "observed_at",
+        "total"
+      ],
+      "scope": "read:tasks",
+      "upstream": "GET /api/mcp/v1/tasks"
+    },
+    "list_upload_accounts": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "list_upload_accounts"
+      },
+      "input_fields": [
+        "cursor",
+        "limit"
+      ],
+      "output_key": "data",
+      "result_fields": [
+        "items",
+        "limit",
+        "next_cursor",
+        "total"
+      ],
+      "scope": "read:config",
+      "upstream": "GET /api/mcp/v1/config/accounts"
+    },
+    "preview_route": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "preview_route"
+      },
+      "input_fields": [
+        "source_alias"
+      ],
+      "output_key": "data",
+      "result_fields": [
+        "destinations",
+        "fallback",
+        "matched",
+        "rule_alias",
+        "rule_name"
+      ],
+      "scope": "read:config",
+      "upstream": "GET /api/mcp/v1/config/route-preview"
+    }
+  },
+  "version": "1.0.0-local-readonly",
+  "workflows": {
+    "health-probe": {
+      "calls": [
+        {
+          "tool": "get_system_status"
+        },
+        {
+          "tool": "get_system_overview"
+        },
+        {
+          "tool": "get_resource_summary"
+        }
+      ],
+      "doc": "health-probe.md",
+      "required_caveats": [
+        "不代表整机"
+      ]
+    },
+    "task-lookup": {
+      "calls": [
+        {
+          "tool": "list_tasks"
+        },
+        {
+          "tool": "get_task"
+        },
+        {
+          "tool": "get_delivery_receipts"
+        },
+        {
+          "tool": "get_media_info"
+        }
+      ],
+      "doc": "task-lookup.md",
+      "required_caveats": [
+        "需对账"
+      ]
+    }
+  }
+}

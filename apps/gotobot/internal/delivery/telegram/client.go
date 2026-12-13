@@ -1,0 +1,763 @@
+package telegram
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"log"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gotd/td/session"
+	gotdtelegram "github.com/gotd/td/telegram"
+	"github.com/gotd/td/telegram/dcs"
+	"github.com/gotd/td/telegram/message"
+	"github.com/gotd/td/telegram/message/styling"
+	"github.com/gotd/td/telegram/uploader"
+	"github.com/gotd/td/tg"
+	"github.com/gotd/td/tgerr"
+	"golang.org/x/net/proxy"
+
+	"gotobot/internal/config"
+	"gotobot/internal/delivery"
+	"gotobot/internal/media"
+	"gotobot/internal/media/processrun"
+	"gotobot/internal/scheduler/tasks"
+)
+
+type Client struct {
+	cfg     config.Config
+	handler *Handler
+
+	mu               sync.RWMutex
+	sender           *message.Sender
+	api              *tg.Client
+	peerCache        PeerCache
+	peerAccountID    string
+	runtimePeerCache PeerCache
+}
+
+func NewClient(cfg config.Config, handler *Handler) *Client {
+	return &Client{cfg: cfg, handler: handler}
+}
+
+func (c *Client) Run(ctx context.Context) error {
+	if strings.TrimSpace(c.cfg.Token) == "" {
+		return errors.New("telegram bot token is required")
+	}
+	if c.cfg.APIID <= 0 || strings.TrimSpace(c.cfg.APIHash) == "" {
+		return errors.New("telegram api_id/api_hash are required for MTProto mode")
+	}
+
+	dispatcher := tg.NewUpdateDispatcher()
+	dispatcher.OnNewMessage(func(ctx context.Context, entities tg.Entities, update *tg.UpdateNewMessage) error {
+		return c.handleNewMessage(ctx, entities, update)
+	})
+
+	opts := gotdtelegram.Options{
+		SessionStorage: &session.FileStorage{Path: c.cfg.SessionFile},
+		UpdateHandler:  dispatcher,
+		// A burst of channel sends earns a few seconds of FLOOD_WAIT. Without
+		// this the RPC error reaches the delivery path, which treats it as a
+		// permanent failure and drops the task.
+		Middlewares: []gotdtelegram.Middleware{
+			newFloodWaitMiddleware(c.cfg.FloodWaitRetries, c.cfg.FloodWaitMaxDelay),
+		},
+	}
+
+	if proxyURL := c.resolveProxy(); proxyURL != "" {
+		log.Printf("[Telegram] using SOCKS5 proxy: %s", safeProxyLabel(proxyURL))
+		pd, err := proxyFromURL(proxyURL)
+		if err != nil {
+			return fmt.Errorf("parse proxy configuration: %w", err)
+		}
+		opts.Resolver = dcs.Plain(dcs.PlainOptions{
+			Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				type result struct {
+					conn net.Conn
+					err  error
+				}
+				ch := make(chan result, 1)
+				go func() {
+					c, e := pd.Dial(network, addr)
+					ch <- result{c, e}
+				}()
+				select {
+				case r := <-ch:
+					return r.conn, r.err
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			},
+		})
+	}
+
+	client := gotdtelegram.NewClient(c.cfg.APIID, c.cfg.APIHash, opts)
+	return client.Run(ctx, func(ctx context.Context) error {
+		status, err := client.Auth().Status(ctx)
+		if err != nil {
+			return err
+		}
+		if !status.Authorized {
+			if _, err := client.Auth().Bot(ctx, c.cfg.Token); err != nil {
+				return err
+			}
+		}
+
+		// Bind persisted access hashes to the authenticated identity, not
+		// a config filename, token, or an unauthenticated session hint.
+		if c.runtimePeerCache != nil {
+			self, err := client.Self(ctx)
+			if err != nil {
+				return fmt.Errorf("resolve authenticated Telegram account: %w", err)
+			}
+			if err := c.bindRuntimePeerCache(self); err != nil {
+				return err
+			}
+		}
+		c.mu.Lock()
+		c.api = client.API()
+		c.sender = message.NewSender(c.api)
+		c.mu.Unlock()
+		defer func() {
+			c.mu.Lock()
+			c.sender = nil
+			c.api = nil
+			if c.runtimePeerCache != nil {
+				c.peerCache = nil
+				c.peerAccountID = ""
+			}
+			c.mu.Unlock()
+		}()
+
+		return gotdtelegram.RunUntilCanceled(ctx, client)
+	})
+}
+
+func (c *Client) ResolveUsername(ctx context.Context, username string) (tasks.Target, error) {
+	username = strings.TrimSpace(strings.TrimPrefix(username, "@"))
+	if username == "" {
+		return tasks.Target{}, errors.New("username is empty")
+	}
+
+	sender := c.currentSender()
+	if sender == nil {
+		return tasks.Target{}, errors.New("telegram sender is not ready")
+	}
+	peer, err := sender.ResolveDomain(username).AsInputPeer(ctx)
+	if err != nil {
+		return tasks.Target{}, err
+	}
+	// Callers (/allow, /deny) need a concrete user ID; a Target with ID 0 is
+	// rejected downstream, so resolving without filling it is useless.
+	user, ok := peer.(*tg.InputPeerUser)
+	if !ok {
+		return tasks.Target{}, fmt.Errorf("@%s 不是用户账号，无法加入白名单", username)
+	}
+	return tasks.Target{
+		Kind:       tasks.PeerUser,
+		ID:         user.UserID,
+		AccessHash: user.AccessHash,
+		Username:   username,
+	}, nil
+}
+
+func (c *Client) SendText(ctx context.Context, target tasks.Target, text string) error {
+	return c.sendText(ctx, target, text)
+}
+
+func (c *Client) SendProgress(ctx context.Context, target tasks.Target, text string) error {
+	return c.sendText(ctx, target, text)
+}
+
+func (c *Client) uploadFile(ctx context.Context, api uploader.Client, path string) (tg.InputFileClass, error) {
+	return delivery.UploadTelegramFile(ctx, api, path)
+}
+
+func (c *Client) SendStandardMedia(ctx context.Context, target tasks.Target, path string, protectContent bool) error {
+	c.mu.RLock()
+	sender := c.sender
+	api := c.api
+	c.mu.RUnlock()
+
+	if sender == nil || api == nil {
+		return errors.New("telegram client is not ready")
+	}
+	peer, err := c.resolvePeer(ctx, target)
+	if err != nil {
+		return err
+	}
+
+	f, err := c.uploadFile(ctx, api, path)
+	if err != nil {
+		return err
+	}
+
+	var m message.MediaOption
+	ext := strings.ToLower(filepath.Ext(path))
+	switch ext {
+	case ".mp4", ".mkv", ".mov", ".webm":
+		vb := message.Video(f)
+		if w, h, dur, err := c.probeVideoInfo(path); err == nil {
+			vb = vb.Resolution(w, h).Duration(time.Duration(dur * float64(time.Second)))
+			log.Printf("[Video] %s: %dx%d, %.1fs", filepath.Base(path), w, h, dur)
+		}
+		m = vb.SupportsStreaming()
+	case ".jpg", ".jpeg", ".png", ".webp":
+		m = message.UploadedPhoto(f)
+	case ".mp3", ".m4a", ".ogg", ".wav":
+		m = message.Audio(f)
+	case ".gif":
+		m = message.GIF(f)
+	default:
+		m = message.File(f).Filename(filepath.Base(path))
+	}
+
+	rb := sender.To(peer)
+	if protectContent {
+		_, err = rb.NoForwards().Media(ctx, m)
+	} else {
+		_, err = rb.Media(ctx, m)
+	}
+	return ClassifyPublishError(err)
+}
+
+// SendReplayMedia keeps supported images and videos as Telegram media so the
+// client can render a preview, while still attaching the replay caption.
+func (c *Client) SendReplayMedia(ctx context.Context, target tasks.Target, path, caption string, protectContent bool) error {
+	c.mu.RLock()
+	sender := c.sender
+	api := c.api
+	c.mu.RUnlock()
+
+	if sender == nil || api == nil {
+		return errors.New("telegram client is not ready")
+	}
+	mediaPath, cleanup, err := media.PrepareReplayPhoto(ctx, c.cfg.FFmpegPath, path, 0, 0)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	if mediaPath != path {
+		log.Printf("[Telegram] replay image %s exceeds photo limit; sending a bounded preview", filepath.Base(path))
+	}
+	peer, err := c.resolvePeer(ctx, target)
+	if err != nil {
+		return err
+	}
+	f, err := c.uploadFile(ctx, api, mediaPath)
+	if err != nil {
+		return err
+	}
+	captionOptions := []styling.StyledTextOption{}
+	if caption != "" {
+		captionOptions = append(captionOptions, styling.Plain(caption))
+	}
+
+	var media message.MediaOption
+	switch ext := strings.ToLower(filepath.Ext(mediaPath)); ext {
+	case ".jpg", ".jpeg", ".png", ".webp":
+		media = message.UploadedPhoto(f, captionOptions...)
+	case ".mp4", ".mkv", ".mov", ".webm":
+		video := message.Video(f, captionOptions...)
+		if w, h, dur, probeErr := c.probeVideoInfo(path); probeErr == nil {
+			video = video.Resolution(w, h).Duration(time.Duration(dur * float64(time.Second)))
+		}
+		media = video.SupportsStreaming()
+	case ".mp3", ".m4a", ".ogg", ".wav":
+		media = message.Audio(f, captionOptions...)
+	case ".gif":
+		media = message.GIF(f, captionOptions...)
+	default:
+		media = message.File(f, captionOptions...).Filename(filepath.Base(path))
+	}
+
+	senderToPeer := sender.To(peer)
+	if protectContent {
+		_, err = senderToPeer.NoForwards().Media(ctx, media)
+	} else {
+		_, err = senderToPeer.Media(ctx, media)
+	}
+	return ClassifyPublishError(err)
+}
+
+func (c *Client) SendDocument(ctx context.Context, target tasks.Target, path string, protectContent bool) error {
+	return c.sendDocument(ctx, target, path, "", protectContent)
+}
+
+// SendReplayDocument sends a replay attachment as a forced file so Telegram
+// keeps the original bytes instead of applying photo or video compression.
+func (c *Client) SendReplayDocument(ctx context.Context, target tasks.Target, path, caption string, protectContent bool) error {
+	return c.sendDocument(ctx, target, path, caption, protectContent)
+}
+
+func (c *Client) sendDocument(ctx context.Context, target tasks.Target, path, caption string, protectContent bool) error {
+	c.mu.RLock()
+	sender := c.sender
+	api := c.api
+	c.mu.RUnlock()
+
+	if sender == nil || api == nil {
+		return errors.New("telegram client is not ready")
+	}
+	peer, err := c.resolvePeer(ctx, target)
+	if err != nil {
+		return err
+	}
+
+	f, err := c.uploadFile(ctx, api, path)
+	if err != nil {
+		return err
+	}
+
+	var m = message.File(f)
+	if caption != "" {
+		m = message.File(f, styling.Plain(caption))
+	}
+	m.Filename(filepath.Base(path))
+	rb := sender.To(peer)
+	if protectContent {
+		_, err = rb.NoForwards().Media(ctx, m)
+	} else {
+		_, err = rb.Media(ctx, m)
+	}
+	return ClassifyPublishError(err)
+}
+
+func (c *Client) SendMediaGroup(ctx context.Context, target tasks.Target, paths []string, protectContent bool) error {
+	return c.sendMediaGroup(ctx, target, paths, "", protectContent)
+}
+
+// SendMediaGroupWithCaption attaches the post text to the first media item so
+// Telegram presents the text and photo album as one message.
+func (c *Client) SendMediaGroupWithCaption(ctx context.Context, target tasks.Target, paths []string, caption string, protectContent bool) error {
+	return c.sendMediaGroup(ctx, target, paths, caption, protectContent)
+}
+
+func (c *Client) sendMediaGroup(ctx context.Context, target tasks.Target, paths []string, caption string, protectContent bool) error {
+	c.mu.RLock()
+	sender := c.sender
+	api := c.api
+	c.mu.RUnlock()
+
+	if sender == nil || api == nil {
+		return errors.New("telegram sender is not ready")
+	}
+	peer, err := c.resolvePeer(ctx, target)
+	if err != nil {
+		return err
+	}
+
+	var multi []message.MultiMediaOption
+	for index, p := range paths {
+		f, err := c.uploadFile(ctx, api, p)
+		if err != nil {
+			return fmt.Errorf("upload %s: %w", p, err)
+		}
+
+		ext := strings.ToLower(filepath.Ext(p))
+		var captionOptions []styling.StyledTextOption
+		if index == 0 && strings.TrimSpace(caption) != "" {
+			captionOptions = append(captionOptions, styling.Plain(caption))
+		}
+		switch ext {
+		case ".mp4", ".mkv", ".mov", ".webm":
+			vb := message.Video(f, captionOptions...)
+			if w, h, dur, err := c.probeVideoInfo(p); err == nil {
+				vb = vb.Resolution(w, h).Duration(time.Duration(dur * float64(time.Second)))
+			}
+			multi = append(multi, vb.SupportsStreaming())
+		case ".jpg", ".jpeg", ".png", ".webp":
+			multi = append(multi, message.UploadedPhoto(f, captionOptions...))
+		case ".mp3", ".m4a", ".ogg", ".wav":
+			multi = append(multi, message.Audio(f, captionOptions...))
+		default:
+			multi = append(multi, message.Video(f, captionOptions...)) // Fallback to Video for unknown types in albums
+		}
+	}
+
+	if len(multi) == 0 {
+		return nil
+	}
+
+	rb := sender.To(peer)
+	if protectContent {
+		_, err = rb.NoForwards().Album(ctx, multi[0], multi[1:]...)
+	} else {
+		_, err = rb.Album(ctx, multi[0], multi[1:]...)
+	}
+	if err != nil && isAlbumCompatibilityError(err) {
+		return NewRecoverableAlbumError(err)
+	}
+	return ClassifyPublishError(err)
+}
+
+// RecoverableAlbumError marks an error from the final Telegram album RPC for
+// a one-time worker fallback to the original individual media sends.
+type RecoverableAlbumError struct{ err error }
+
+func (e *RecoverableAlbumError) Error() string { return e.err.Error() }
+
+func (e *RecoverableAlbumError) Unwrap() error { return e.err }
+
+func NewRecoverableAlbumError(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &RecoverableAlbumError{err: err}
+}
+
+func IsRecoverableAlbumError(err error) bool {
+	var recoverable *RecoverableAlbumError
+	return errors.As(err, &recoverable)
+}
+
+func isAlbumCompatibilityError(err error) bool {
+	rpcErr, ok := tgerr.As(err)
+	return ok && rpcErr.Code == 400 && rpcErr.IsOneOf("MEDIA_EMPTY", "MEDIA_INVALID")
+}
+
+func (c *Client) SendExternalURL(ctx context.Context, target tasks.Target, url string, protectContent bool) error {
+	sender := c.currentSender()
+	if sender == nil {
+		return errors.New("telegram sender is not ready")
+	}
+	peer, err := c.resolvePeer(ctx, target)
+	if err != nil {
+		return err
+	}
+
+	if protectContent {
+		_, err = sender.To(peer).NoForwards().Media(ctx, message.DocumentExternal(url))
+	} else {
+		_, err = sender.To(peer).Media(ctx, message.DocumentExternal(url))
+	}
+	return ClassifyPublishError(err)
+}
+
+func (c *Client) handleNewMessage(ctx context.Context, entities tg.Entities, update *tg.UpdateNewMessage) error {
+	msg, ok := update.Message.(*tg.Message)
+	if !ok {
+		return nil
+	}
+
+	from := targetFromMessageSender(entities, msg)
+	incoming := IncomingMessage{
+		Text: strings.TrimSpace(msg.Message),
+		Chat: targetFromPeer(entities, msg.PeerID),
+		From: from,
+	}
+	if reply, ok := replyTargetFromMessage(msg, entities); ok {
+		incoming.Reply = &reply
+	}
+	if incoming.Chat.Empty() || incoming.From.Empty() {
+		return nil
+	}
+
+	reply, err := c.handler.HandleMessage(ctx, incoming)
+	if err != nil {
+		_ = c.replyText(ctx, entities, update, "处理失败: "+err.Error())
+		return err
+	}
+	if strings.TrimSpace(reply) == "" {
+		return nil
+	}
+	return c.replyText(ctx, entities, update, reply)
+}
+
+func (c *Client) replyText(ctx context.Context, entities tg.Entities, update *tg.UpdateNewMessage, text string) error {
+	sender := c.currentSender()
+	if sender == nil {
+		return errors.New("telegram sender is not ready")
+	}
+	_, err := sender.Reply(entities, update).Text(ctx, text)
+	return err
+}
+
+func (c *Client) sendText(ctx context.Context, target tasks.Target, text string) error {
+	sender := c.currentSender()
+	if sender == nil {
+		return ErrSenderNotReady
+	}
+	peer, err := c.resolvePeer(ctx, target)
+	if err != nil {
+		return err
+	}
+
+	builder := sender.To(peer)
+	if target.IsSelf {
+		builder = sender.Self()
+	}
+	_, err = builder.Text(ctx, text)
+	return ClassifyPublishError(err)
+}
+
+func targetFromMessageSender(entities tg.Entities, msg *tg.Message) tasks.Target {
+	if msg == nil {
+		return tasks.Target{}
+	}
+	if from := targetFromPeer(entities, msg.FromID); !from.Empty() && from.ID != 0 {
+		return from
+	}
+
+	// Bot PMs may omit FromID; in that case the dialog peer is the sender.
+	if peer, ok := msg.PeerID.(*tg.PeerUser); ok {
+		if from := targetFromPeer(entities, peer); !from.Empty() {
+			return from
+		}
+		return tasks.Target{Kind: tasks.PeerUser, ID: peer.UserID}
+	}
+
+	return targetFromPeer(entities, msg.FromID)
+}
+
+func (c *Client) resolvePeer(ctx context.Context, target tasks.Target) (tg.InputPeerClass, error) {
+	sender := c.currentSender()
+	if sender == nil {
+		return nil, errors.New("telegram sender is not ready")
+	}
+	if target.IsSelf {
+		return &tg.InputPeerSelf{}, nil
+	}
+
+	switch target.Kind {
+	case tasks.PeerUser:
+		if target.AccessHash != 0 {
+			return &tg.InputPeerUser{UserID: target.ID, AccessHash: target.AccessHash}, nil
+		}
+	case tasks.PeerChat:
+		if target.ID != 0 {
+			return &tg.InputPeerChat{ChatID: target.ID}, nil
+		}
+	case tasks.PeerChannel:
+		if target.ID != 0 && target.AccessHash != 0 {
+			channel := &tg.InputPeerChannel{ChannelID: target.ID, AccessHash: target.AccessHash}
+			if err := c.rememberChannel(ctx, channel, target.Username); err != nil {
+				return nil, err
+			}
+			return channel, nil
+		}
+		if target.ID != 0 {
+			cached, err := c.loadCachedChannel(ctx, target.ID)
+			if err != nil {
+				return nil, err
+			}
+			if cached != nil {
+				return cached, nil
+			}
+		}
+	}
+	if target.Username != "" {
+		peer, err := sender.ResolveDomain(target.Username).AsInputPeer(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if target.Kind == tasks.PeerChannel {
+			channel, ok := peer.(*tg.InputPeerChannel)
+			if !ok || channel.ChannelID == 0 || channel.AccessHash == 0 || (target.ID != 0 && channel.ChannelID != target.ID) {
+				return nil, errors.New("telegram channel username resolved to a different or incomplete peer")
+			}
+			if err := c.rememberChannel(ctx, channel, target.Username); err != nil {
+				return nil, err
+			}
+		}
+		return peer, nil
+	}
+	if target.Kind == tasks.PeerChat && target.ID != 0 {
+		return &tg.InputPeerChat{ChatID: target.ID}, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return nil, errors.New("unable to resolve telegram peer; resolve its username or refresh its access hash")
+}
+
+func targetFromPeer(entities tg.Entities, peer tg.PeerClass) tasks.Target {
+	switch p := peer.(type) {
+	case *tg.PeerUser:
+		if user, ok := entities.Users[p.UserID]; ok && user != nil {
+			return targetFromTGUser(user)
+		}
+		return tasks.Target{Kind: tasks.PeerUser, ID: p.UserID}
+	case *tg.PeerChat:
+		if chat, ok := entities.Chats[p.ChatID]; ok && chat != nil {
+			return targetFromTGChat(chat)
+		}
+		return tasks.Target{Kind: tasks.PeerChat, ID: p.ChatID}
+	case *tg.PeerChannel:
+		if channel, ok := entities.Channels[p.ChannelID]; ok && channel != nil {
+			return targetFromTGChannel(channel)
+		}
+		return tasks.Target{Kind: tasks.PeerChannel, ID: p.ChannelID}
+	default:
+		return tasks.Target{}
+	}
+}
+
+func targetFromTGUser(user *tg.User) tasks.Target {
+	if user == nil {
+		return tasks.Target{}
+	}
+	title := strings.TrimSpace(strings.Join([]string{user.FirstName, user.LastName}, " "))
+	return tasks.Target{
+		Kind:       tasks.PeerUser,
+		ID:         user.ID,
+		AccessHash: user.AccessHash,
+		Username:   user.Username,
+		Title:      title,
+		IsSelf:     user.Self,
+	}
+}
+
+func targetFromTGChat(chat *tg.Chat) tasks.Target {
+	if chat == nil {
+		return tasks.Target{}
+	}
+	return tasks.Target{
+		Kind:  tasks.PeerChat,
+		ID:    chat.ID,
+		Title: chat.Title,
+	}
+}
+
+func targetFromTGChannel(channel *tg.Channel) tasks.Target {
+	if channel == nil {
+		return tasks.Target{}
+	}
+	return tasks.Target{
+		Kind:       tasks.PeerChannel,
+		ID:         channel.ID,
+		AccessHash: channel.AccessHash,
+		Username:   channel.Username,
+		Title:      channel.Title,
+	}
+}
+
+func replyTargetFromMessage(msg *tg.Message, entities tg.Entities) (tasks.Target, bool) {
+	replyClass, ok := msg.GetReplyTo()
+	if !ok {
+		return tasks.Target{}, false
+	}
+	reply, ok := replyClass.(*tg.MessageReplyHeader)
+	if !ok {
+		return tasks.Target{}, false
+	}
+	if from, ok := reply.GetReplyFrom(); ok {
+		if peerClass, ok := from.GetFromID(); ok {
+			return targetFromPeer(entities, peerClass), true
+		}
+	}
+	if peerClass, ok := reply.GetReplyToPeerID(); ok {
+		return targetFromPeer(entities, peerClass), true
+	}
+	return tasks.Target{}, false
+}
+
+func (c *Client) resolveProxy() string {
+	if c.cfg.Proxy != "" {
+		return c.cfg.Proxy
+	}
+	for _, env := range []string{"ALL_PROXY", "all_proxy", "HTTPS_PROXY", "https_proxy"} {
+		if v := os.Getenv(env); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func safeProxyLabel(raw string) string {
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return "configured"
+	}
+	if !strings.Contains(value, "://") {
+		value = "socks5://" + value
+	}
+	u, err := url.Parse(value)
+	if err != nil || u.Host == "" {
+		return "configured"
+	}
+	return u.Scheme + "://" + u.Host
+}
+
+func proxyFromURL(raw string) (proxy.Dialer, error) {
+	if !strings.Contains(raw, "://") {
+		raw = "socks5://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return nil, err
+	}
+	return proxy.FromURL(u, proxy.Direct)
+}
+
+func (c *Client) currentAPI() *tg.Client {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.api
+}
+
+func (c *Client) currentSender() *message.Sender {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.sender
+}
+
+// probeVideoInfo uses the configured ffprobe executable to extract width,
+// height and duration from a video file.
+func (c *Client) probeVideoInfo(path string) (w, h int, duration float64, err error) {
+	ffprobePath := strings.TrimSpace(c.cfg.FFprobePath)
+	if ffprobePath == "" {
+		ffprobePath = "ffprobe"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	commandResult, err := processrun.RunWithOptions(ctx, processrun.Options{
+		MaxStdoutBytes: processrun.DefaultMaxOutputBytes,
+		MaxStderrBytes: 4096,
+	}, ffprobePath,
+		"-v", "error",
+		"-select_streams", "v:0",
+		"-show_entries", "stream=width,height",
+		"-show_entries", "format=duration",
+		"-print_format", "json",
+		path,
+	)
+	if err != nil {
+		// ffprobe may echo absolute media paths and container metadata. Keep its
+		// bounded stderr private instead of propagating it through delivery errors.
+		return 0, 0, 0, errors.New("ffprobe failed")
+	}
+
+	return parseVideoProbeOutput([]byte(commandResult.Stdout))
+}
+
+func parseVideoProbeOutput(output []byte) (w, h int, duration float64, err error) {
+	var probe struct {
+		Streams []struct {
+			Width  int `json:"width"`
+			Height int `json:"height"`
+		} `json:"streams"`
+		Format struct {
+			Duration string `json:"duration"`
+		} `json:"format"`
+	}
+	if err := json.Unmarshal(output, &probe); err != nil {
+		return 0, 0, 0, fmt.Errorf("ffprobe parse: %w", err)
+	}
+	if len(probe.Streams) > 0 {
+		w = probe.Streams[0].Width
+		h = probe.Streams[0].Height
+	}
+	duration, _ = strconv.ParseFloat(probe.Format.Duration, 64)
+	return w, h, duration, nil
+}

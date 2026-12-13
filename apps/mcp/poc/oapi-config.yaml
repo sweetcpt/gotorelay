@@ -1,0 +1,9 @@
+# oapi-codegen v2.9.0 configuration for the curated PoC.
+# Generates ONLY a typed client + models from the narrowed spec. No MCP server
+# is generated here; MCP tool registration stays hand-written (TASK-V2.md step 3).
+package: generated
+output: generated/gotobot_client.gen.go
+generate:
+  models: true
+  client: true
+  embedded-spec: false

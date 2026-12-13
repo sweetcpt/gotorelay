@@ -1,0 +1,14 @@
+{
+  "api_version": "mcp-v1",
+  "data": {
+    "items": [
+      {"task_id": "task-001", "kind": "get", "status": "succeeded", "updated_at": "2026-11-24T00:00:00Z", "terminal": true, "retryable": false, "deliveries": {"total": 1, "done": 1}, "media_retained": true},
+      {"task_id": "task-002", "kind": "recording", "status": "failed", "updated_at": "2026-11-23T00:00:00Z", "terminal": true, "retryable": true, "deliveries": {"total": 1, "failed": 1}, "media_retained": false}
+    ],
+    "next_cursor": "opaque-cursor-2",
+    "limit": 20,
+    "total": 2
+  },
+  "observed_at": "2026-11-24T00:00:00Z",
+  "freshness": "current"
+}

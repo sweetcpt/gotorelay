@@ -1,0 +1,18 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: gomod
+    directory: /apps/gotobot
+    schedule:
+      interval: weekly
+  - package-ecosystem: pip
+    directory: /services/monitor
+    schedule:
+      interval: weekly
+  - package-ecosystem: pip
+    directory: /services/showroom
+    schedule:
+      interval: weekly

@@ -1,0 +1,159 @@
+package telegram
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"gotobot/internal/config"
+	"gotobot/internal/scheduler/queue"
+	"gotobot/internal/store/state"
+	"gotobot/internal/scheduler/tasks"
+)
+
+type memoryRecentStore struct{ items []tasks.Task }
+
+func (s *memoryRecentStore) Upsert(task tasks.Task) error {
+	s.items = append(s.items, task)
+	return nil
+}
+
+func (s *memoryRecentStore) List() []tasks.Task { return append([]tasks.Task(nil), s.items...) }
+
+type memorySubmitter struct {
+	record   tasks.Record
+	existing bool
+}
+
+func (s *memorySubmitter) Submit(_ context.Context, record tasks.Record) (tasks.Record, bool, error) {
+	s.record = record
+	return record, s.existing, nil
+}
+
+type handlerPlanner struct{ target tasks.Target }
+
+func (p handlerPlanner) Plan(task tasks.Task) (tasks.Task, error) {
+	task.Deliveries = []tasks.Delivery{{TargetID: "routed", DisplayName: "Routed", Target: p.target, Required: true, Status: tasks.DeliveryPending}}
+	return task, nil
+}
+
+func TestEnqueueGetDoesNotQueueNormalizedDuplicate(t *testing.T) {
+	ledger, err := tasks.NewLedger(filepath.Join(t.TempDir(), "task-ledger.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := queue.New(2)
+	h := &Handler{queue: q, recent: &memoryRecentStore{}, ledger: ledger}
+	target := tasks.Target{Kind: tasks.PeerChannel, ID: 8}
+
+	message, err := h.enqueueGet(context.Background(), target, 3, "https://EXAMPLE.com/video#one")
+	if err != nil || message != "任务已入队" {
+		t.Fatalf("first enqueue = %q, %v", message, err)
+	}
+	first := <-q.Pop()
+	if first.URL != "https://EXAMPLE.com/video#one" {
+		t.Fatalf("queued URL changed: %q", first.URL)
+	}
+
+	message, err = h.enqueueGet(context.Background(), target, 3, "https://example.com/video")
+	if err != nil || message != "任务已存在，未重复入队" {
+		t.Fatalf("duplicate enqueue = %q, %v", message, err)
+	}
+	select {
+	case duplicate := <-q.Pop():
+		t.Fatalf("duplicate queued: %#v", duplicate)
+	case <-time.After(20 * time.Millisecond):
+	}
+}
+
+func TestEnqueueGetSubmitterDoesNotClaimExistingTaskWasQueued(t *testing.T) {
+	recent := &memoryRecentStore{}
+	submitter := &memorySubmitter{existing: true}
+	h := &Handler{recent: recent}
+	h.SetSubmitter(submitter)
+
+	message, err := h.enqueueGet(context.Background(), tasks.Target{Kind: tasks.PeerChannel, ID: 8}, 3, "https://example.com/video")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if message != "任务已存在，未重复入队" {
+		t.Fatalf("existing submitter response = %q", message)
+	}
+	if len(recent.items) != 0 {
+		t.Fatalf("existing task was written to recent store: %#v", recent.items)
+	}
+}
+
+func TestEnqueueTagSubmitterDoesNotClaimExistingTaskWasQueued(t *testing.T) {
+	recent := &memoryRecentStore{}
+	submitter := &memorySubmitter{existing: true}
+	runtimeCfg, err := state.NewRuntimeConfigStore(filepath.Join(t.TempDir(), "runtime.json"), config.Config{MaxTagCount: 10, DefaultTagCount: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &Handler{recent: recent, runtimeCfg: runtimeCfg}
+	h.SetSubmitter(submitter)
+
+	message, err := h.enqueueTag(context.Background(), tasks.Target{Kind: tasks.PeerChannel, ID: 8}, 3, []string{"instagram", "creator"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if message != "tag 任务已存在，未重复入队，数量上限 2" {
+		t.Fatalf("existing tag submitter response = %q", message)
+	}
+	if len(recent.items) != 0 {
+		t.Fatalf("existing tag task was written to recent store: %#v", recent.items)
+	}
+}
+
+func TestEnqueueTagLegacyLedgerDoesNotClaimExistingTaskWasQueued(t *testing.T) {
+	ledger, err := tasks.NewLedger(filepath.Join(t.TempDir(), "task-ledger.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtimeCfg, err := state.NewRuntimeConfigStore(filepath.Join(t.TempDir(), "runtime.json"), config.Config{MaxTagCount: 10, DefaultTagCount: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recent := &memoryRecentStore{}
+	h := &Handler{queue: queue.New(2), recent: recent, ledger: ledger, runtimeCfg: runtimeCfg}
+	target := tasks.Target{Kind: tasks.PeerChannel, ID: 8}
+
+	if message, err := h.enqueueTag(context.Background(), target, 3, []string{"instagram", "creator"}); err != nil || message != "tag 任务已入队，数量上限 2" {
+		t.Fatalf("first tag enqueue = %q, %v", message, err)
+	}
+	<-h.queue.Pop()
+	message, err := h.enqueueTag(context.Background(), target, 3, []string{"instagram", "creator"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if message != "tag 任务已存在，未重复入队，数量上限 2" {
+		t.Fatalf("existing tag ledger response = %q", message)
+	}
+	if len(recent.items) != 1 {
+		t.Fatalf("existing tag task changed recent store: %#v", recent.items)
+	}
+}
+
+func TestEnqueueGetFreezesPlannerSnapshot(t *testing.T) {
+	ledger, err := tasks.NewLedger(filepath.Join(t.TempDir(), "task-ledger.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := queue.New(1)
+	h := &Handler{queue: q, recent: &memoryRecentStore{}, ledger: ledger}
+	h.SetPlanner(handlerPlanner{target: tasks.Target{Kind: tasks.PeerChannel, ID: 55, Title: "Routed"}})
+
+	if _, err := h.enqueueGet(context.Background(), tasks.Target{Kind: tasks.PeerChannel, ID: 8}, 3, "https://example.test/video"); err != nil {
+		t.Fatal(err)
+	}
+	queued := <-q.Pop()
+	if len(queued.Deliveries) != 1 || queued.Deliveries[0].TargetID != "routed" {
+		t.Fatalf("queued deliveries = %#v", queued.Deliveries)
+	}
+	record, found := ledger.Get(queued.ID)
+	if !found || len(record.Deliveries) != 1 || record.Deliveries[0].TargetID != "routed" {
+		t.Fatalf("ledger record = %#v", record)
+	}
+}

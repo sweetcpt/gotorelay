@@ -1,0 +1,322 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master, 'review/rc-*']
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  go:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux
+            os: ubuntu-24.04
+          - name: windows
+            os: windows-2025
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: apps/gotobot/go.mod
+          check-latest: true
+          cache: false
+          cache-dependency-path: |
+            apps/gotobot/go.sum
+            apps/mcp/go.sum
+            apps/mcp/poc/go.sum
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - name: Install Go test Python requirements
+        run: python -m pip install PyYAML==6.0.4
+      - name: Run Go unit, vet, and MCP acceptance
+        shell: bash
+        run: |
+          # The hosted Windows runner can expose TEMP through an 8.3 alias.
+          # Keep fixture roots and canonicalized paths in the same directory.
+          if [ "$RUNNER_OS" = Windows ]; then
+            mkdir -p "$RUNNER_TEMP/gotorelay-test"
+            test_tmp="$(cygpath -w "$RUNNER_TEMP/gotorelay-test")"
+            export TMPDIR="$test_tmp" TEMP="$test_tmp" TMP="$test_tmp"
+          fi
+          python -B tools/run_acceptance.py --suite go --suite data --report-dir "$RUNNER_TEMP/acceptance-reports/go-${{ matrix.name }}"
+      - name: Verify Linux amd64 release, SHA-256, and rollback rehearsal
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          report="$RUNNER_TEMP/acceptance-reports/release"
+          python -B tools/run_acceptance.py --suite release --require-clean-export \
+            --report-dir "$report" --release-output "$report/gotorelay-linux-amd64-rc.tar.gz"
+          (cd "$report" && sha256sum gotorelay-linux-amd64-rc.tar.gz > gotorelay-linux-amd64-rc.tar.gz.sha256)
+      - name: Test SQLite queue and end-to-end integration
+        if: runner.os == 'Linux'
+        shell: bash
+        run: python -B tools/run_acceptance.py --suite sqlite --report-dir "$RUNNER_TEMP/acceptance-reports/sqlite"
+      - name: Publish sanitized report summary
+        if: always()
+        shell: bash
+        run: |
+          for f in "$RUNNER_TEMP"/acceptance-reports/*/summary.md; do
+            if [ -f "$f" ]; then
+              cat "$f" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: acceptance-report-go-${{ matrix.name }}
+          path: ${{ runner.temp }}/acceptance-reports/
+          retention-days: 7
+          if-no-files-found: warn
+
+  race:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: apps/gotobot/go.mod
+          cache: false
+          cache-dependency-path: |
+            apps/gotobot/go.sum
+            apps/mcp/go.sum
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - name: Run Go race detector across concurrent packages
+        shell: bash
+        run: python -B tools/run_acceptance.py --suite go-race --report-dir "$RUNNER_TEMP/acceptance-reports/race"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: acceptance-report-race
+          path: ${{ runner.temp }}/acceptance-reports/
+          retention-days: 7
+          if-no-files-found: warn
+
+  docker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - name: Test Docker build, health, container replacement and volume restore
+        shell: bash
+        run: python -B tools/run_acceptance.py --suite docker --report-dir "$RUNNER_TEMP/acceptance-reports/docker"
+      - name: Publish Docker acceptance summary
+        if: always()
+        shell: bash
+        run: |
+          report="$RUNNER_TEMP/acceptance-reports/docker/summary.md"
+          if [ -f "$report" ]; then cat "$report" >> "$GITHUB_STEP_SUMMARY"; fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: acceptance-report-docker
+          path: ${{ runner.temp }}/acceptance-reports/docker/
+          retention-days: 7
+          if-no-files-found: error
+
+  python:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: apps/gotobot/go.mod
+          cache: false
+          cache-dependency-path: |
+            apps/gotobot/go.sum
+            apps/mcp/go.sum
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - name: Install Python component dependencies
+        run: >-
+          python -m pip install
+          -r services/monitor/requirements.txt
+          -r services/monitor/requirements-scoped-media.txt
+          -r services/showroom/requirements.txt
+          -r apps/gotobot/tools/publisher_auth/requirements.txt
+      - name: Worktree governance safety regressions
+        run: |
+          python -B tools/run_python_tests.py tools 2>&1 | tee worktree-governance-tests.log
+          python -B tools/worktree_governance.py verify
+          grep -q 'test_real_index_lock_blocks_reclaim' worktree-governance-tests.log
+          grep -q 'test_process_scan_failure_refuses_all_removals' worktree-governance-tests.log
+          grep -q 'test_head_mismatch_blocks_reclaim' worktree-governance-tests.log
+          grep -q 'test_repeat_apply_preserves_original_removal_record' worktree-governance-tests.log
+      - name: Setup bubblewrap scoped-media sandbox
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends bubblewrap python3-venv apparmor-profiles apparmor-utils
+          if [ ! -e /etc/apparmor.d/bwrap-userns-restrict ]; then
+            sudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/bwrap-userns-restrict
+          fi
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+          sudo /usr/bin/python3 -m venv /usr/local/lib/gotorelay-scoped-media-venv
+          sudo /usr/local/lib/gotorelay-scoped-media-venv/bin/python -m pip install -r services/monitor/requirements-scoped-media.txt
+      - name: Run all Python components and fullchain pipeline acceptance
+        shell: bash
+        run: |
+          python -B tools/run_acceptance.py \
+            --suite python \
+            --suite pipeline \
+            --require-pip-check \
+            --require-showroom-imports \
+            --require-bwrap \
+            --bwrap-exe /usr/bin/bwrap \
+            --bwrap-python /usr/local/lib/gotorelay-scoped-media-venv/bin/python \
+            --report-dir "$RUNNER_TEMP/acceptance-reports/python"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: acceptance-report-python
+          path: ${{ runner.temp }}/acceptance-reports/
+          retention-days: 7
+          if-no-files-found: warn
+
+  webui:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: '24'
+      - name: Install isolated browser test dependencies
+        shell: bash
+        run: |
+          python -m pip install playwright==1.60.0
+          python -m playwright install --with-deps chromium
+          npm install --prefix "$RUNNER_TEMP/gotorelay-playwright" --no-save --package-lock=false --ignore-scripts playwright@1.60.0
+      - name: Run desktop and mobile mock browser tests
+        shell: bash
+        run: |
+          python -B tools/run_acceptance.py \
+            --suite webui \
+            --require-playwright \
+            --playwright-dir "$RUNNER_TEMP/gotorelay-playwright/node_modules/playwright" \
+            --report-dir "$RUNNER_TEMP/acceptance-reports/webui"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: acceptance-report-webui
+          path: ${{ runner.temp }}/acceptance-reports/
+          retention-days: 7
+          if-no-files-found: warn
+
+  mcp-acceptance:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux
+            os: ubuntu-24.04
+          - name: windows
+            os: windows-2025
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: apps/gotobot/go.mod
+          cache: false
+          cache-dependency-path: |
+            apps/gotobot/go.sum
+            apps/mcp/go.sum
+            apps/mcp/poc/go.sum
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: '24'
+      - name: Install official validation dependencies
+        run: python -m pip install jsonschema==4.26.0 skills-ref==0.1.1 -r services/monitor/requirements.txt -r services/monitor/requirements-scoped-media.txt
+      - name: Require scoped-media kernel isolation on Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends bubblewrap python3-venv apparmor-profiles apparmor-utils
+          if [ ! -e /etc/apparmor.d/bwrap-userns-restrict ]; then
+            sudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/bwrap-userns-restrict
+          fi
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+          sudo /usr/bin/python3 -m venv /usr/local/lib/gotorelay-acceptance-media-venv
+          sudo /usr/local/lib/gotorelay-acceptance-media-venv/bin/python -m pip install -r services/monitor/requirements-scoped-media.txt
+          /usr/local/lib/gotorelay-acceptance-media-venv/bin/python -B services/monitor/scoped_media_kernel_test.py --bwrap /usr/bin/bwrap
+      - name: Full MCP, plugin, and OAuth gateway acceptance
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            mkdir -p "$RUNNER_TEMP/gotorelay-test"
+            test_tmp="$(cygpath -w "$RUNNER_TEMP/gotorelay-test")"
+            export TMPDIR="$test_tmp" TEMP="$test_tmp" TMP="$test_tmp"
+          fi
+          python -B tools/run_acceptance.py --suite mcp --with-oauth-gateway-npm --report-dir "$RUNNER_TEMP/acceptance-reports/mcp-${{ matrix.name }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: acceptance-report-mcp-${{ matrix.name }}
+          path: ${{ runner.temp }}/acceptance-reports/
+          retention-days: 7
+          if-no-files-found: warn
+
+  hygiene:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: apps/gotobot/go.mod
+          cache: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - name: Lint workflows and scan sensitive files
+        shell: bash
+        run: python -B tools/run_acceptance.py --suite security --require-actionlint --skip-gitleaks --report-dir "$RUNNER_TEMP/acceptance-reports/hygiene"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: acceptance-report-hygiene
+          path: ${{ runner.temp }}/acceptance-reports/
+          retention-days: 7
+          if-no-files-found: warn

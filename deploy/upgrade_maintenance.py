@@ -1,0 +1,554 @@
+#!/usr/bin/env python3
+"""Upgrade the existing VPS during an explicitly prepared maintenance window.
+
+The operator must first safely stop idol-monitor and pause the showroom upload
+timer, waiting for active uploads and Streamlink recordings to finish. The
+script never stops an active recorder, overwrites state, or retries deliveries.
+Without --apply it only checks prerequisites and the release files.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+import uuid
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from release_idle import require_drained, require_rollback_compatible, LedgerUnsafe
+from verify_release import verify
+
+
+FILES = {
+    "go/gotobot": "opt/tg-bot-go/tgbot",
+    "go/gotorelay-mcp": "opt/tg-bot-go/gotorelay-mcp",
+    "monitor/instagram_pool.py": "opt/idol-monitor/instagram_pool.py",
+    "monitor/control.py": "opt/idol-monitor/control.py",
+    "monitor/scoped_media.py": "opt/idol-monitor/scoped_media.py",
+    "monitor/scoped_media_guest.py": "opt/idol-monitor/scoped_media_guest.py",
+}
+LEDGER = "opt/tg-bot-go/state/task-ledger.json"
+DEFAULT_DATA_DIR = "opt/tg-bot-go"
+# Verified against GitHub Release v0.2.7 (Actions run 46560643698, commit f9df7d7f) and the current VPS component hashes.
+BASELINE_SHA256 = "a57d89a822318a837a3854f3c5411ad11f9a0d109c50637055c38000633a59fc"
+TRUSTED_COMPONENT_SHA256 = {
+    "opt/tg-bot-go/tgbot": BASELINE_SHA256,
+    "opt/tg-bot-go/gotorelay-mcp": "83da3afefad8a75fc5a4ac8714fa4fa9fb82713ebc49b20ca35669b7fe7ad8ea",
+    "opt/tg-bot-go/gotorelay-data": "977734817f2ec0012531ca6beb17fb519ab2e05cbea9727c12d47ee633945e7c",
+    "opt/idol-monitor/instagram_pool.py": "a9ed034396cfc2035e4d59e34f12e666e961e17d2b3b0d0daf7b3fe5c322364c",
+    "opt/idol-monitor/control.py": "ddb3a2c7eb34854a60c514d581e57da51c89a83b3929557f127574e0042c3e55",
+    "opt/idol-monitor/scoped_media.py": "2055d0b2cd6e518e18059ea5931e36d1e7a1a52ec8158719ffedbd0dacaf9916",
+    "opt/idol-monitor/scoped_media_guest.py": "9fe668a8fcc2b22bb5ffbc80808563087b814c80115cd1b252d13665c7774e8c",
+}
+OPTIONAL_MCP_UNIT = "gotorelay-mcp.service"
+PRODUCERS = ("idol-monitor.service", "showroom-upload.timer", "showroom-upload.service",
+             "showroom-recorder.service", "streamlink-recorder.service", OPTIONAL_MCP_UNIT)
+RESUME_ENABLED_UNITS = (OPTIONAL_MCP_UNIT,)
+CONFIGS = ("opt/tg-bot-go/config.yaml", "opt/idol-monitor/config.yaml")
+STATE_EVIDENCE_FILES = ("task-ledger.json",)
+
+
+class UpgradeError(RuntimeError):
+    pass
+
+
+def digest(path: Path) -> str:
+    with path.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
+
+
+def destination(root: Path, relative: str) -> Path:
+    path = root / relative
+    for part in (path, *path.parents):
+        if part == root:
+            break
+        if part.is_symlink():
+            raise UpgradeError("a deployment path is a symlink")
+    if not path.resolve().is_relative_to(root):
+        raise UpgradeError("a deployment path escapes the target root")
+    return path
+
+
+def data_relative(root: Path, data_dir: Path | None) -> str:
+    """Return the data directory relative to the deployment root.
+
+    Without --data-dir the historical /opt/tg-bot-go layout is used unchanged.
+    """
+    if data_dir is None:
+        return DEFAULT_DATA_DIR
+    resolved = data_dir.resolve()
+    base = root.resolve()
+    if not resolved.is_relative_to(base) or resolved == base:
+        raise UpgradeError("data directory escapes the target root")
+    return resolved.relative_to(base).as_posix()
+
+
+def config_relatives(root: Path, data_rel: str) -> tuple[str, ...]:
+    base = root / data_rel
+    candidates = [
+        base / "config" / "config.yaml",
+        base / "config.yaml",
+        base / "monitor" / "config.yaml",
+        root / "opt" / "idol-monitor" / "config.yaml",
+    ]
+    found = []
+    for candidate in candidates:
+        if candidate.is_file():
+            relative = candidate.relative_to(root).as_posix()
+            if relative not in found:
+                found.append(relative)
+    if not found:
+        raise UpgradeError("an existing configuration file is missing")
+    return tuple(found)
+
+
+def files_for_release(release: Path) -> dict[str, str]:
+    files = dict(FILES)
+    optional = release / "go/gotorelay-data"
+    if optional.is_file():
+        files["go/gotorelay-data"] = "opt/tg-bot-go/gotorelay-data"
+    return files
+
+
+def _require_root_or_disposable(root: Path) -> None:
+    if root != Path(root.anchor):
+        marker = root / ".gotorelay-disposable"
+        if marker.is_symlink() or not marker.is_file():
+            raise UpgradeError("non-production root requires disposable marker")
+    elif os.name != "posix" or os.geteuid() != 0:
+        raise UpgradeError("production upgrade requires root")
+
+
+def _load_accounts_for_rollback(root: Path, data_dir: Path | None = None) -> tuple[dict, str]:
+    data_rel = data_relative(root, data_dir)
+    path = destination(root, data_rel + "/state/ops-accounts.json")
+    if not path.exists():
+        return {"room_rules": {}}, ""
+    if not path.is_file():
+        raise UpgradeError("account rules path is not a regular file")
+    data = path.read_bytes()
+    return json.loads(data), hashlib.sha256(data).hexdigest()
+
+
+def _load_ledger_and_accounts(root: Path, data_dir: Path | None = None) -> tuple[object, str, dict, str]:
+    data_rel = data_relative(root, data_dir)
+    ledger_path = destination(root, data_rel + "/state/task-ledger.json")
+    ledger_bytes = ledger_path.read_bytes()
+    records = json.loads(ledger_bytes)
+    require_drained(records)
+    accounts, accounts_digest = _load_accounts_for_rollback(root, data_dir)
+    return records, hashlib.sha256(ledger_bytes).hexdigest(), accounts, accounts_digest
+
+
+def _copy_preserved(src: Path, dst: Path) -> str:
+    if src.is_symlink() or not src.is_file():
+        raise UpgradeError(f"backup source is not a regular file: {src.name}")
+    info = src.stat()
+    src_sha = digest(src)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    _copy_atomic(src, dst, info.st_mode & 0o777, info.st_uid, info.st_gid)
+    if digest(dst) != src_sha:
+        raise UpgradeError(f"file changed during backup: {src.name}")
+    return src_sha
+
+
+def _backup_state_tree(root: Path, data_rel: str, backup: Path) -> dict[str, dict]:
+    state_dir = destination(root, data_rel + "/state")
+    if not state_dir.is_dir():
+        raise UpgradeError("runtime state directory is missing")
+    state_dst = backup / "state"
+    state_dst.mkdir(parents=True, mode=0o700, exist_ok=True)
+    if os.name == "posix":
+        os.chmod(state_dst, 0o700)
+    recorded: dict[str, dict] = {}
+    for filename in STATE_EVIDENCE_FILES:
+        src_file = state_dir / filename
+        if not src_file.is_file() or src_file.is_symlink():
+            raise UpgradeError(f"required state evidence is unavailable: {filename}")
+        sha = _copy_preserved(src_file, state_dst / filename)
+        recorded[filename] = {"sha256": sha, "mode": src_file.stat().st_mode & 0o777}
+    (backup / "state-manifest.json").write_text(json.dumps(recorded, indent=2, sort_keys=True), encoding="utf-8")
+    return recorded
+
+
+def ledger_snapshot(root: Path, data_dir: Path | None = None) -> str:
+    data_rel = data_relative(root, data_dir)
+    path = destination(root, data_rel + "/state/task-ledger.json")
+    data = path.read_bytes()
+    require_drained(json.loads(data))
+    return hashlib.sha256(data).hexdigest()
+
+
+class Systemd:
+    def __init__(self, proc_root: Path = Path("/proc"), cgroup_root: Path = Path("/sys/fs/cgroup")) -> None:
+        self.proc_root = proc_root
+        self.cgroup_root = cgroup_root
+
+    def running_hash(self) -> str:
+        result = subprocess.run(["systemctl", "show", "tgbot.service", "-p", "MainPID", "--value"],
+                                check=True, text=True, capture_output=True, timeout=15)
+        pid = result.stdout.strip()
+        if not (pid.isascii() and pid.isdigit()) or int(pid) <= 0:
+            raise UpgradeError("cannot identify the running Go process")
+        return digest(self.proc_root / pid / "exe")
+
+    def enabled(self, name: str) -> bool:
+        result = subprocess.run(["systemctl", "is-enabled", name], text=True, capture_output=True, timeout=15, check=False)
+        return result.returncode == 0 and result.stdout.strip() == "enabled"
+
+    def active(self, name: str) -> bool:
+        result = subprocess.run(
+            ["systemctl", "show", name, "--all", "-p", "LoadState", "-p", "ActiveState", "-p", "MainPID", "-p", "ControlGroup"],
+            check=True, text=True, capture_output=True, timeout=15,
+        )
+        props: dict[str, str] = {}
+        for line in result.stdout.splitlines():
+            if not line:
+                continue
+            if "=" not in line:
+                raise UpgradeError("cannot determine service state")
+            key, value = line.split("=", 1)
+            if not key or key in props:
+                raise UpgradeError("cannot determine service state")
+            props[key] = value
+        if any(key not in props for key in ("LoadState", "ActiveState")):
+            raise UpgradeError("cannot determine service state")
+        load_state = props["LoadState"]
+        if load_state == "not-found":
+            if name != OPTIONAL_MCP_UNIT:
+                raise UpgradeError("cannot determine service state")
+        elif load_state != "loaded":
+            raise UpgradeError("cannot determine service state")
+        if props["ActiveState"] not in {"active", "activating", "reloading", "inactive", "failed"}:
+            raise UpgradeError("cannot determine service state")
+        # Timer units do not expose service process properties.
+        if load_state == "loaded" and name.endswith(".service"):
+            if "MainPID" not in props or "ControlGroup" not in props:
+                raise UpgradeError("cannot determine service state")
+        main_pid = props.get("MainPID", "0")
+        if not (main_pid.isascii() and main_pid.isdigit()):
+            raise UpgradeError("cannot determine service state")
+        group = props.get("ControlGroup", "")
+        cgroup = None
+        if group:
+            rel = group.lstrip("/")
+            if not rel or "\\" in group or ".." in PurePosixPath(rel).parts:
+                raise UpgradeError("cannot determine service state")
+            cgroup = self.cgroup_root / rel / "cgroup.procs"
+        has_children = cgroup is not None and cgroup.is_file() and bool(cgroup.read_text().strip())
+        return props["ActiveState"] in {"active", "activating", "reloading"} or int(main_pid) != 0 or has_children
+
+    def stop(self, name: str) -> None:
+        subprocess.run(["systemctl", "stop", name], check=True, timeout=120)
+        if self.active(name):
+            raise UpgradeError("service did not stop")
+
+    def start(self, name: str) -> None:
+        subprocess.run(["systemctl", "start", name], check=True, timeout=120)
+        if not self.active(name):
+            raise UpgradeError("service did not start")
+
+    def healthy(self) -> bool:
+        for _ in range(30):
+            try:
+                with urllib.request.urlopen("http://127.0.0.1:8765/health", timeout=2) as response:
+                    if response.status == 200:
+                        return True
+            except (OSError, urllib.error.URLError):
+                pass
+            time.sleep(1)
+        return False
+
+
+def _resume_services(services) -> None:
+    enabled_fn = getattr(services, "enabled", None)
+    if callable(enabled_fn):
+        for unit in RESUME_ENABLED_UNITS:
+            if enabled_fn(unit):
+                services.start(unit)
+
+
+def preflight(release: Path, root: Path, services, expected_sha: str, data_dir: Path | None = None) -> dict:
+    root = root.resolve(strict=True)
+    _require_root_or_disposable(root)
+    result = verify(release)
+    if any(services.active(name) for name in PRODUCERS):
+        raise UpgradeError("producer, upload, timer, MCP adapter or Streamlink service is still active")
+    if not services.active("tgbot.service"):
+        raise UpgradeError("existing Go service is not active")
+    if digest(destination(root, FILES["go/gotobot"])) != expected_sha or services.running_hash() != expected_sha:
+        raise UpgradeError("current Go binary differs from the reviewed baseline")
+    if expected_sha == BASELINE_SHA256:
+        for rel, trusted_sha in TRUSTED_COMPONENT_SHA256.items():
+            live = destination(root, rel)
+            if live.is_file() and digest(live) != trusted_sha:
+                raise UpgradeError(f"existing component {rel} differs from its reviewed trusted baseline")
+    data_rel = data_relative(root, data_dir)
+    if data_dir is None:
+        configs = CONFIGS
+    else:
+        configs = config_relatives(root, data_rel)
+        gotobot_config = data_rel + "/config/config.yaml"
+        root_level_config = data_rel + "/config.yaml"
+        if not any(relative in {gotobot_config, root_level_config} for relative in configs):
+            raise UpgradeError("the unified data directory is missing config/config.yaml")
+    for relative in configs:
+        if not destination(root, relative).is_file():
+            raise UpgradeError("an existing configuration file is missing")
+    ledger_snapshot(root, data_dir)
+    for source, target in files_for_release(release).items():
+        if not (release / source).is_file():
+            raise UpgradeError("release runtime file is missing")
+        destination(root, target)
+    return result
+
+
+def _copy_atomic(source: Path, target: Path, mode: int, uid: int, gid: int) -> None:
+    if not target.parent.is_dir():
+        raise UpgradeError("target directory is missing")
+    fd, name = tempfile.mkstemp(prefix=".gotorelay-", dir=target.parent)
+    tmp = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as out, source.open("rb") as src:
+            shutil.copyfileobj(src, out)
+            out.flush()
+            os.fsync(out.fileno())
+        os.chmod(tmp, mode)
+        if hasattr(os, "chown"):
+            os.chown(tmp, uid, gid)
+        os.replace(tmp, target)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+
+
+def deploy(release: Path, root: Path, services, expected_sha: str = BASELINE_SHA256, data_dir: Path | None = None) -> Path:
+    root = root.resolve(strict=True)
+    preflight(release, root, services, expected_sha, data_dir)
+    data_rel = data_relative(root, data_dir)
+    files = files_for_release(release)
+    backup = destination(root, data_rel + "/backups") / ("gotorelay-" + time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8])
+    backup.mkdir(parents=True, mode=0o700)
+    prior = {}
+    owner = destination(root, FILES["monitor/instagram_pool.py"]).stat()
+    for source, target in files.items():
+        path = destination(root, target)
+        if path.exists() and not path.is_file():
+            raise UpgradeError("existing target is not a regular file")
+        info = path.stat() if path.exists() else owner
+        prior[target] = {"exists": path.exists(), "mode": info.st_mode & 0o777, "uid": info.st_uid, "gid": info.st_gid}
+        prior[target]["candidate_sha256"] = digest(release / source)
+        if path.exists():
+            saved = backup / "files" / target
+            saved.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, saved)
+            prior[target]["sha256"] = digest(saved)
+            if prior[target]["sha256"] != digest(path):
+                raise UpgradeError("a file changed during backup")
+    configs = CONFIGS if data_dir is None else config_relatives(root, data_rel)
+    config_digests = {rel: digest(destination(root, rel)) for rel in configs
+                      if destination(root, rel).is_file()}
+    (backup / "config-digests.json").write_text(
+        json.dumps(config_digests, indent=2, sort_keys=True), encoding="utf-8")
+    (backup / "manifest.json").write_text(json.dumps(prior, indent=2), encoding="utf-8")
+    _, before_stop, _, before_accounts = _load_ledger_and_accounts(root, data_dir)
+    services.stop("tgbot.service")
+    try:
+        _, after_stop, _, after_accounts = _load_ledger_and_accounts(root, data_dir)
+    except (OSError, ValueError, UpgradeError) as exc:
+        raise UpgradeError("ledger or account state is not safely settled after stopping; no files were switched") from exc
+    if after_stop != before_stop or after_accounts != before_accounts:
+        raise UpgradeError("ledger or account state changed while stopping; service remains stopped and no files were switched")
+    shutil.copy2(destination(root, data_rel + "/state/task-ledger.json"), backup / "ledger-snapshot.json")
+    _backup_state_tree(root, data_rel, backup)
+    switched = []
+    try:
+        for source, target in files.items():
+            info = prior[target]
+            mode = info["mode"] if info["exists"] else (0o755 if source.startswith("go/") else 0o644)
+            _copy_atomic(release / source, destination(root, target), mode, info["uid"], info["gid"])
+            switched.append(target)
+            if digest(destination(root, target)) != digest(release / source):
+                raise UpgradeError("installed file checksum differs")
+        services.start("tgbot.service")
+        if not services.healthy():
+            raise UpgradeError("new service did not pass health check")
+    except Exception as cause:
+        try:
+            if any(services.active(name) for name in PRODUCERS):
+                raise UpgradeError("a producer became active; automatic rollback blocked")
+            cur_records, cur_ledger, cur_accounts, cur_acc_sha = _load_ledger_and_accounts(root, data_dir)
+            if cur_ledger != before_stop or cur_acc_sha != before_accounts:
+                raise UpgradeError("runtime state changed after startup; automatic rollback blocked")
+            require_rollback_compatible(cur_records, cur_accounts)
+            services.stop("tgbot.service")
+            _, stop_ledger, _, stop_acc_sha = _load_ledger_and_accounts(root, data_dir)
+            if stop_ledger != before_stop or stop_acc_sha != before_accounts:
+                raise UpgradeError("runtime state changed after startup; automatic rollback stopped for review")
+            for target in switched:
+                info = prior[target]
+                if info["exists"] and digest(backup / "files" / target) != info["sha256"]:
+                    raise UpgradeError("backup checksum differs; no rollback attempted")
+            for target in reversed(switched):
+                path = destination(root, target)
+                info = prior[target]
+                if info["exists"]:
+                    _copy_atomic(backup / "files" / target, path, info["mode"], info["uid"], info["gid"])
+                elif path.exists():
+                    path.unlink()
+            services.start("tgbot.service")
+            if not services.healthy():
+                raise UpgradeError("old service restarted but did not pass health check")
+            _resume_services(services)
+        except Exception as rollback_error:
+            raise UpgradeError("upgrade failed; rollback needs operator review; backup retained at " + str(backup)) from rollback_error
+        raise UpgradeError("upgrade failed; old code restored; backup retained at " + str(backup)) from cause
+    try:
+        _resume_services(services)
+    except Exception as exc:
+        raise UpgradeError("Go upgrade succeeded but optional MCP could not be resumed; review required; backup at " + str(backup)) from exc
+    return backup
+
+
+def _create_pre_rollback_backup(root: Path, data_dir: Path | None, prior: dict, source_backup: Path) -> Path:
+    data_rel = data_relative(root, data_dir)
+    pre_backup = destination(root, data_rel + "/backups") / (
+        "gotorelay-pre-rollback-" + time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8]
+    )
+    pre_backup.mkdir(parents=True, mode=0o700)
+    pre_prior: dict[str, dict] = {}
+    fallback_owner = destination(root, FILES["monitor/instagram_pool.py"]).stat() if destination(root, FILES["monitor/instagram_pool.py"]).exists() else destination(root, data_rel + "/state").stat()
+    for target, info in prior.items():
+        live = destination(root, target)
+        stat_ref = live.stat() if live.exists() else fallback_owner
+        entry = {
+            "exists": live.exists(),
+            "mode": stat_ref.st_mode & 0o777,
+            "uid": stat_ref.st_uid,
+            "gid": stat_ref.st_gid,
+            "candidate_sha256": info["sha256"] if info["exists"] else info["candidate_sha256"],
+        }
+        if live.exists():
+            entry["sha256"] = _copy_preserved(live, pre_backup / "files" / target)
+        pre_prior[target] = entry
+    configs = CONFIGS if data_dir is None else config_relatives(root, data_rel)
+    config_digests = {rel: digest(destination(root, rel)) for rel in configs
+                      if destination(root, rel).is_file()}
+    (pre_backup / "config-digests.json").write_text(
+        json.dumps(config_digests, indent=2, sort_keys=True), encoding="utf-8")
+    (pre_backup / "manifest.json").write_text(json.dumps(pre_prior, indent=2), encoding="utf-8")
+    _copy_preserved(destination(root, data_rel + "/state/task-ledger.json"), pre_backup / "ledger-snapshot.json")
+    _backup_state_tree(root, data_rel, pre_backup)
+    (pre_backup / "rollback-source.json").write_text(
+        json.dumps({"restoring_from": str(source_backup), "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}, indent=2),
+        encoding="utf-8",
+    )
+    return pre_backup
+
+
+def rollback(root: Path, services, backup: Path, data_dir: Path | None = None) -> Path:
+    """Back up latest state, verify downgrade safety, and restore backed-up code."""
+    root = root.resolve(strict=True)
+    _require_root_or_disposable(root)
+    data_rel = data_relative(root, data_dir)
+    backup_base = destination(root, data_rel + "/backups").resolve(strict=True)
+    if backup.is_symlink():
+        raise UpgradeError("backup path is a symlink")
+    backup = backup.resolve(strict=True)
+    if backup.parent != backup_base or not backup.name.startswith("gotorelay-"):
+        raise UpgradeError("backup is outside the expected directory")
+    manifest = backup / "manifest.json"
+    if manifest.is_symlink() or not manifest.is_file():
+        raise UpgradeError("backup manifest is unavailable")
+    prior = json.loads(manifest.read_text(encoding="utf-8"))
+    required = set(FILES.values())
+    allowed = required | {"opt/tg-bot-go/gotorelay-data"}
+    if not isinstance(prior, dict) or not required.issubset(set(prior)) or not set(prior).issubset(allowed):
+        raise UpgradeError("backup manifest has unexpected targets")
+    if any(services.active(name) for name in PRODUCERS):
+        raise UpgradeError("producer, upload, timer, MCP adapter or Streamlink service is still active")
+    for target, info in prior.items():
+        if not isinstance(info, dict) or type(info.get("exists")) is not bool:
+            raise UpgradeError("invalid backup manifest")
+        if any(type(info.get(key)) is not int or info[key] < 0 for key in ("mode", "uid", "gid")):
+            raise UpgradeError("invalid backup ownership or mode")
+        candidate = info.get("candidate_sha256", "")
+        if len(candidate) != 64 or any(c not in "0123456789abcdef" for c in candidate):
+            raise UpgradeError("invalid candidate checksum")
+        saved = backup / "files" / target
+        if info["exists"] and (not saved.is_file() or saved.is_symlink() or digest(saved) != info.get("sha256")):
+            raise UpgradeError("backup checksum differs")
+        live = destination(root, target)
+        if live.exists():
+            if not live.is_file() or digest(live) not in {candidate, info.get("sha256")}:
+                raise UpgradeError("a live program file changed since this backup")
+    records, before_stop, accounts, before_accounts = _load_ledger_and_accounts(root, data_dir)
+    require_rollback_compatible(records, accounts)
+    pre_backup = _create_pre_rollback_backup(root, data_dir, prior, backup)
+    if services.active("tgbot.service"):
+        services.stop("tgbot.service")
+    try:
+        stop_records, after_stop, stop_accounts, after_accounts = _load_ledger_and_accounts(root, data_dir)
+        if after_stop != before_stop or after_accounts != before_accounts:
+            raise UpgradeError("ledger or account state changed while stopping; rollback blocked")
+        require_rollback_compatible(stop_records, stop_accounts)
+    except (OSError, ValueError, UpgradeError, LedgerUnsafe) as exc:
+        raise UpgradeError(
+            f"runtime state is not safely settled; rollback blocked; pre-rollback backup at {pre_backup}"
+        ) from exc
+    try:
+        for target, info in reversed(list(prior.items())):
+            live = destination(root, target)
+            if info["exists"]:
+                _copy_atomic(backup / "files" / target, live, info["mode"], info["uid"], info["gid"])
+                if digest(live) != info["sha256"]:
+                    raise UpgradeError(f"restored checksum differs: {target}")
+            elif live.exists():
+                live.unlink()
+        services.start("tgbot.service")
+        if not services.healthy():
+            raise UpgradeError("old service restarted but did not pass health check")
+        _resume_services(services)
+    except Exception as exc:
+        raise UpgradeError(f"rollback failed; latest data preserved in {pre_backup}: {exc}") from exc
+    return pre_backup
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("release", type=Path, nargs="?", help="verified, extracted GitHub Release directory")
+    parser.add_argument("--apply", action="store_true", help="perform the maintenance upgrade")
+    parser.add_argument("--rollback", type=Path, help="restore program files from a specific maintenance backup")
+    parser.add_argument("--data-dir", type=Path, help="runtime data root (default: /opt/tg-bot-go); use /var/lib/gotorelay for the unified layout")
+    args = parser.parse_args()
+    try:
+        root = Path("/")
+        if args.rollback:
+            if not args.apply or args.release:
+                raise UpgradeError("rollback requires --apply and no release directory")
+            pre_backup = rollback(root, Systemd(), args.rollback, args.data_dir)
+            print("rollback complete; current state and receipts retained; pre-rollback backup:", pre_backup)
+        elif not args.release:
+            raise UpgradeError("release directory is required")
+        elif args.apply:
+            release = args.release.resolve(strict=True)
+            print("upgrade complete; backup:", deploy(release, root, Systemd(), BASELINE_SHA256, args.data_dir))
+        else:
+            release = args.release.resolve(strict=True)
+            preflight(release, root, Systemd(), BASELINE_SHA256, args.data_dir)
+            print("preflight passed; no services or files changed")
+    except (OSError, ValueError, subprocess.SubprocessError, UpgradeError, LedgerUnsafe) as exc:
+        parser.exit(1, f"maintenance upgrade stopped: {exc}\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

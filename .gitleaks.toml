@@ -1,0 +1,34 @@
+title = "TG Bot secret scanning"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "telegram-bot-token-value"
+description = "Telegram Bot API credential, including when detached from a URL"
+regex = '''(?:^|[^0-9])([0-9]{6,14}:[A-Za-z0-9_-]{30,64})'''
+secretGroup = 1
+
+# These are fixed, independently reviewed synthetic values in isolated tests.
+# Both the precise path and exact fixture value must match; other findings in
+# the same files and the same values elsewhere remain subject to scanning.
+[[rules]]
+id = "generic-api-key"
+
+[[rules.allowlists]]
+description = "Temporary Python monitor HMAC test fixture"
+condition = "AND"
+paths = ['''^apps/gotobot/internal/(server/)?ops/mcp_python_control_test\.go$''']
+regexes = ['''^fixture-key-0123456789abcdef-0123456789abcdef$''']
+
+[[rules.allowlists]]
+description = "Local diagnostic prepare-only test idempotency key"
+condition = "AND"
+paths = ['''^apps/mcp/internal/tools/real_diagnostic_e2e_test\.go$''']
+regexes = ['''^diagnostic-op-fixture-0001$''']
+
+[[rules.allowlists]]
+description = "Synthetic backup-exclusion fixture from superseded TikTok review commit"
+condition = "AND"
+paths = ['''^deploy/test_upgrade_maintenance\.py$''']
+regexes = ['''^SYNTHETIC_TEST_SECRET_123456$''']

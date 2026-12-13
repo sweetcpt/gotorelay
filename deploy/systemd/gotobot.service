@@ -1,0 +1,17 @@
+[Unit]
+Description=GotoBot core for GotoRelay
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=gotobot
+WorkingDirectory=/opt/gotorelay
+Environment=GOTORELAY_DATA_DIR=/var/lib/gotorelay
+EnvironmentFile=-/etc/default/gotorelay
+ExecStart=/opt/gotorelay/gotobot -config /var/lib/gotorelay/config/config.yaml
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,85 @@
+# Changelog
+
+## v0.2.3 (2026-11-27)
+
+- **运行工作台与执行步骤证据（WebUI Workbench）**：新增运行工作台指标面板（运行中、已排队、待处理、失败、今日完成、Showroom 录制中）、子进程执行步骤可折叠追踪（`execution_steps`、`processrun/evidence`、`worker/execution`），支持任务列表/详情刷新中断时只读降级保留并锁定写按钮，以及并发重试防误触保护。
+- **Cookie 与共享池治理（Agent A + 线上补丁融合）**：新增按平台/账号独立登录态自检（`check_login`）与共享 Instagram 会话池托管展示/持锁替换（`pool_managed`），替换凭据后自动失效旧健康缓存；保留视频可达性无下载探活（`--simulate --no-check-formats`）、`--js-runtimes` 传递、历史成功/终态失败样本自动复用及 AcFun 多槽位/匿名回退。
+- **任务可靠性与 MCP 诊断（Agent B）**：隔离历史导入任务（`origin=legacy_import`）与实时任务统计及筛选（`origin` / `uncertain_only`），持久化队列派发重试退避（`dispatch_backoff` / `next_dispatch_at`），增强 MCP 只读任务投影与故障诊断证据，并同步 `action-tools-list.json` 与 `diagnostic-tools-list.json` 派生契约。
+- **WebUI 与 B 站模板复用（Agent C + 跨模块连线）**：看板新增队列进度、批量重试工具栏、内联错误抽屉，支持 `biliup` 投稿模板导出/导入与房间级默认配置，修复房间规则 B 站投稿参数经 `RouteSnapshot`/`Task` 到 `worker` 的透传并保留 TikTok 默认参数兜底；修复 `openlist_test.go` 并发写 Map 竞态。
+- **发布与回滚兼容加固**：`deploy/release_idle.py` 兼容 Go 数组账本、区分历史失败下载前置任务上的 `historical_pending`、并对 `v0.2.3` 语义字段与 `execution_steps` 执行 `ops-accounts.json` 降级门禁；`deploy/upgrade_maintenance.py` 锁定经审计的历史可信基线哈希、补齐 `gotorelay-mcp.service` 与 `showroom-recorder.service` 停启恢复及回滚前全量 `state/` SHA-256 备份（`gotorelay-pre-rollback-*`），严格禁止旧版静默丢失新版字段或覆盖最新账本与回执。
+
+## v0.2.2（待发布）
+
+- Cookie 检查复用该平台最近成功的视频；没有记录时可指定一次，成功后自动记住。yt-dlp 只读格式，不下载媒体。
+- 清理监控用途的重复文案，保留原用途和文件。
+- AcFun 下载可按用途使用多份 Cookie，未分配时保留独立文件或匿名下载。
+
+## v0.1.2 (2026-11-25) — 中文更新日志
+
+- 统一投递可靠性：Bilibili 投稿回执改为可验证状态，合集写入具备持久化重试、退避与并发保护；本地媒体清理必须满足逐目标回执与文件所有权门禁。
+- TikTok 历史保护：新增只读 SQLite 快照导出 v2，保留原始记录与 NULL 字段；切换与回滚按迁移文档回填新投稿并冻结不确定记录，避免重复投稿。
+- OpenList 通用投递：新增多目标配置、流式上传、驱动哈希优先的文件身份核验、只读逐文件对账与 `size_only` 弱回执清理门禁；驱动不提供哈希时保持冲突或不确定，不覆盖、不重复上传。
+- WebUI：新增 OpenList 目标管理与启停、任意来源组合投递、远端路径/回执强度/失败原因展示及不确定任务安全对账操作。
+- 发布安全：仅从审核过的允许清单生成独立单根导出历史，不推送内部敏感 Git 历史；CI 覆盖 Go/Python/Redis、安全扫描与不可变 Linux amd64 制品。
+- 本版本为正式发布候选 v0.2.0-rc1 对应的 SemVer 发布版本；正式发布不等于 VPS 部署，真实上传、投递与媒体删除仍需后续授权。
+
+## Unreleased
+
+- 增加 2 GiB 录制分段上传离线基准。2 核、2 GiB 隔离 Linux 来宾两次整机采样峰值最高 290,926,592 字节。共享 WSL 测得 710,410,240 字节，超过门限。生产服务组合仍需切换时实测。
+
+- 退役 Monitor、Showroom、Streamlink 的 Python 守护入口，保留离线协议夹具。新发布包拒绝旧守护脚本，安装器只生成 GotoBot 单元，升级和回滚均不自动启动旧生产者。
+
+- 移除 Y2A 投稿桥及旧 Python 上传器。需要扫码登录和凭据检查的安装可将 y2a_bridge_path 指向 apps/gotobot/tools/publisher_auth/credentials_cli.py，原私有凭据路径保持不变。
+
+- 原生采集调度在来源锁内复核账号归属，拒绝未注册的 YouTube 任务。Instagram 的 Stories 和显式配置的 Feed/Reels 使用独立基线、SQLite 共享池和显式代次恢复。Python 凭据管理助手改为可选。
+
+- 原生 Showroom 录制接管旧上传锁，Worker 每个目标开始前流式复核已冻结的录制指纹。文件被替换时隔离并保留已取得的目标回执。
+
+- 原生 Streamlink 支持配置锁接管、旧日志校验、按来源限并发、录制版本与回执门禁。可选 FFmpeg 转封装，SQLite 同时记录 TS 和 MP4 指纹，默认保留文件。
+
+- Go 内部代码按 store、scheduler、collector、media、delivery、security、server、config 八个域组织。同步更新验收入口、WebUI 嵌入资源和安全扫描路径。
+
+### SQLite runtime
+
+- API、WebUI 与 MCP 由 Go 控制面统一绑定和关闭，并读取同一 SQLite 任务与回执。MCP 共享池 generation 恢复使用精确授权和独立审批。
+
+- 旧账本恢复合并、跨目录路径改写和 TalkVault SQLite 回放导入逐条流式处理。校验失败时保留原文件或回滚事务。
+
+- 移除 Go Redis/Asynq 依赖及运行入口，CI 改用 SQLite 集成验收。旧队列快照仍可离线校验。
+- 为运行时配置、凭据和状态读取设置上限，采集器媒体响应通过共享缓冲区流式写盘，超限时保留原有文件。
+- Linux 离线验收覆盖 SQLite 重启、未知投递对账及 2 GiB 媒体中断上传，另记录了 cgroup 内存峰值。
+
+- Go 主进程默认使用 SQLite 任务账本、逐目标回执和持久队列。启动前验证已迁移文件的行数与 SHA-256，运行时以实例锁隔离重复 owner。
+- OpenList 逐文件回执保留原始顺序，AcFun 使用原生分片，Telegram 使用单线程分片上传。媒体清理会复核逐目标回执、文件指纹与跨任务引用。
+- 原生 Showroom 可持久暂存录制，重启后复核原文件并提交一次任务。Instagram generation 恢复要求管理员明确确认，记录操作审计。
+
+### Security & Reliability
+- Restricted WebUI `/logout` to same-origin `POST` requests (rejecting `GET` with `405` and cross-origin `POST` with `403`) with regression tests.
+- Added `ReadTimeout` (30s) and `WriteTimeout` (60s) to WebUI `uiServer`, and cleared per-connection write deadlines on the SSE `collectorStreamAPI` endpoint.
+- Handled `json.Marshal`/`json.Unmarshal` errors explicitly in `qqlink.Client`, `mcpaction.Service.view`, and `ops.showroomPlatformFromRaw` instead of silently ignoring failures.
+- Replaced bare `except:` blocks in Python services (`monitor.py`, `acfun_uploader.py`, `bili_sdk/utils/sync.py`), skipped tests gracefully when optional dependencies (`ffmpeg`/`go`) are absent, degraded `security_scan.py` `history-boundary` to `NOT_RUN` without `.git`, and fixed broken relative links in `AGENTS.md` and `docs/`.
+
+- Unified runtime data directory: `GOTORELAY_DATA_DIR` (or `data_dir`) now carries config, credentials, state, media, logs, cache, tmp and backups for Go, Monitor, SHOWROOM and Streamlink while legacy layouts keep their historical paths until explicit migration.
+- Added `gotorelay-data` for dry-run migration, conflict detection, resumable repeats, absolute-path rebasing, slim/full verified snapshots, cross-path restore and ledger-preserving rollback; full backups include ledger-referenced unfinished temp media and exclude unreferenced temp files.
+- Added read-only asynq/Redis queue evidence to backups; restore never replays old queues and uses the merged task ledger as authority.
+- Fresh installs, systemd and Docker now place programs under `/opt/gotorelay` (or an image) and data in `/var/lib/gotorelay` (or the `gotorelay-data` volume); `upgrade_maintenance.py` accepts `--data-dir`.
+- Added lifecycle cleanup for cache/logs with ledger-based media protection, cross-component path tests, and a `data` acceptance suite covering migration, upgrade failure, restart recovery, cross-path restore and rollback.
+- Security hardening: restore/rollback default to dry-run until `--apply`; migration, backup, restore and lifecycle share one per-root `root.lock`; migration/backup use cross-file stability fences; restore blocks newer business state unless `--allow-newer`, rejects path traversal/symlinked destinations, and life cycle protection covers whole referenced task directories and recently active temp directories.
+- Align repository guidance with the shared `gotorelay-context` workflow, existing Superpowers skills, issue-based collaboration, and current-state handoff with separate historical evidence.
+- Documentation-only revision; not a new release or deployment.
+
+## v0.1.1 (2026-11-25)
+
+- MCP v1/v1.1 development includes 56 tools and 24 business actions, with local OAuth gateway integration and isolated tests. Actual remote OAuth and production deployment are separate verification steps.
+- Reuse the existing release artifact and maintenance tooling for coordinated upgrade and rollback. Release availability does not establish production installation.
+
+## v0.1.0 (original planned entry)
+
+- Adopt GotoRelay as the repository brand and GotoBot as the Go core name.
+
+- Integrate Go download and delivery priorities, including independent destination priorities and Showroom scheduling.
+- Coordinate Instagram discovery and downloads across authorized accounts using a shared session manifest, lock, and durable pause state.
+- Retain local task deduplication and per-destination receipts for Telegram, Bilibili, AcFun, and storage workflows.
+- Add bilingual onboarding, configuration examples, and CI for Go, Python, Redis, and security checks.
+- Require Go 1.26.11 for its standard-library security fixes.
+- Move the Go module to `apps/gotobot` and the Python components to `services/`. Stage deployment files from a verified commit while keeping existing host paths.

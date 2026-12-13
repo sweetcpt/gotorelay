@@ -1,0 +1,14 @@
+{
+  "api_version": "mcp-v1",
+  "data": {
+    "total_tasks": 12,
+    "active_tasks": 3,
+    "failed_tasks": 2,
+    "retained_media": 8,
+    "pending_cleanup": 1,
+    "created_today": 4,
+    "completed_today": 2
+  },
+  "observed_at": "2026-11-24T00:00:00Z",
+  "freshness": "current"
+}

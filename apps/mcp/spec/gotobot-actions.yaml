@@ -1,0 +1,3100 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "GotoRelay local opt-in action API",
+    "version": "1.0.0",
+    "description": "Disabled by default. Separate local write and owner approval credentials. Exact server-side grants and HMAC plan validation; no generic request routes."
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:8767"
+    }
+  ],
+  "paths": {
+    "/api/mcp/v1/actions/capabilities": {
+      "get": {
+        "operationId": "list_action_capabilities",
+        "description": "Read actual scoped action names, permitted object aliases, input fields and trusted direct policy; no owner secrets.",
+        "security": [
+          {
+            "WriteToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Actual safe operation result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "api_version",
+                    "data",
+                    "observed_at",
+                    "freshness"
+                  ],
+                  "properties": {
+                    "api_version": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "actions": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "action": {
+                                "type": "string"
+                              },
+                              "direct_allowed": {
+                                "type": "boolean"
+                              },
+                              "fields": {
+                                "items": {
+                                  "type": "string"
+                                },
+                                "type": [
+                                  "null",
+                                  "array"
+                                ]
+                              },
+                              "media_platforms": {
+                                "items": {
+                                  "type": "string"
+                                },
+                                "type": [
+                                  "null",
+                                  "array"
+                                ]
+                              },
+                              "objects": {
+                                "items": {
+                                  "type": "string"
+                                },
+                                "type": [
+                                  "null",
+                                  "array"
+                                ]
+                              },
+                              "related": {
+                                "items": {
+                                  "type": "string"
+                                },
+                                "type": [
+                                  "null",
+                                  "array"
+                                ]
+                              },
+                              "requires_approval": {
+                                "type": "boolean"
+                              },
+                              "risk": {
+                                "type": "string"
+                              },
+                              "scope": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "action",
+                              "scope",
+                              "risk",
+                              "fields",
+                              "direct_allowed",
+                              "objects",
+                              "related",
+                              "requires_approval"
+                            ],
+                            "type": "object"
+                          },
+                          "type": [
+                            "null",
+                            "array"
+                          ]
+                        },
+                        "policy_version": {
+                          "type": "string"
+                        },
+                        "read_operations": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "actions",
+                        "policy_version",
+                        "read_operations"
+                      ],
+                      "type": [
+                        "null",
+                        "object"
+                      ]
+                    },
+                    "observed_at": {
+                      "type": "string"
+                    },
+                    "freshness": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Fixed safe rejection/error envelope"
+          }
+        }
+      }
+    },
+    "/api/mcp/v1/actions/preview": {
+      "post": {
+        "operationId": "preview_operation",
+        "description": "Pure preview of a typed business action. Shows exact approved object, revision, targets, changes and side effects. Does not run, queue, or approve.",
+        "security": [
+          {
+            "WriteToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Actual safe operation result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "api_version",
+                    "data",
+                    "observed_at",
+                    "freshness"
+                  ],
+                  "properties": {
+                    "api_version": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "action": {
+                          "type": "string"
+                        },
+                        "changes": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "after": {
+                                "type": "string"
+                              },
+                              "before": {
+                                "type": "string"
+                              },
+                              "field": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "field",
+                              "before",
+                              "after"
+                            ],
+                            "type": "object"
+                          },
+                          "type": [
+                            "null",
+                            "array"
+                          ]
+                        },
+                        "effect": {
+                          "type": "string"
+                        },
+                        "object": {
+                          "type": "string"
+                        },
+                        "policy_version": {
+                          "type": "string"
+                        },
+                        "requires_approval": {
+                          "type": "boolean"
+                        },
+                        "revision": {
+                          "type": "string"
+                        },
+                        "risk": {
+                          "type": "string"
+                        },
+                        "scope": {
+                          "type": "string"
+                        },
+                        "targets": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "alias": {
+                                "type": "string"
+                              },
+                              "display_name": {
+                                "type": "string"
+                              },
+                              "platform": {
+                                "type": "string"
+                              },
+                              "required": {
+                                "type": "boolean"
+                              }
+                            },
+                            "required": [
+                              "alias",
+                              "platform",
+                              "required"
+                            ],
+                            "type": "object"
+                          },
+                          "type": [
+                            "null",
+                            "array"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "action",
+                        "object",
+                        "scope",
+                        "risk",
+                        "revision",
+                        "changes",
+                        "targets",
+                        "effect",
+                        "requires_approval",
+                        "policy_version"
+                      ],
+                      "type": [
+                        "null",
+                        "object"
+                      ]
+                    },
+                    "observed_at": {
+                      "type": "string"
+                    },
+                    "freshness": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Fixed safe rejection/error envelope"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "action": {
+                    "enum": [
+                      "add_recorder_room",
+                      "bind_source",
+                      "cancel_task",
+                      "create_person",
+                      "create_route",
+                      "create_source",
+                      "probe_showroom",
+                      "probe_streamlink",
+                      "recover_instagram_pool",
+                      "redeliver_target",
+                      "rename_person",
+                      "resolve_task",
+                      "retry_task",
+                      "run_collector",
+                      "set_account_enabled",
+                      "set_delivery_rule",
+                      "set_integration_enabled",
+                      "set_monitor_config",
+                      "set_notification_rule",
+                      "set_source_enabled",
+                      "set_streamlink_settings",
+                      "set_target_enabled",
+                      "set_upload_priority",
+                      "submit_media",
+                      "update_route",
+                      "update_streamlink_target",
+                      "verify_account"
+                    ],
+                    "type": "string"
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "maxLength": 1024,
+                    "type": "string"
+                  },
+                  "next_generation": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "no_orphan_verified": {
+                    "type": "boolean"
+                  },
+                  "number": {
+                    "maximum": 86400,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "number2": {
+                    "maximum": 86400,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "object": {
+                    "description": "exact allowed object alias or fixed new:<kind> scope",
+                    "type": "string",
+                    "maxLength": 160
+                  },
+                  "platform": {
+                    "maxLength": 1024,
+                    "type": "string"
+                  },
+                  "previous_generation": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "public_id": {
+                    "maxLength": 1024,
+                    "type": "string"
+                  },
+                  "related": {
+                    "maxLength": 1024,
+                    "type": "string"
+                  },
+                  "required": {
+                    "type": "boolean"
+                  },
+                  "targets": {
+                    "items": {
+                      "maxLength": 160,
+                      "type": "string"
+                    },
+                    "maxItems": 16,
+                    "type": "array"
+                  },
+                  "url": {
+                    "maxLength": 1024,
+                    "type": "string"
+                  },
+                  "values": {
+                    "items": {
+                      "maxLength": 160,
+                      "type": "string"
+                    },
+                    "maxItems": 16,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "action",
+                  "object"
+                ],
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/mcp/v1/actions/prepare": {
+      "post": {
+        "operationId": "prepare_operation",
+        "description": "Persist an operation request and exact plan with a stable idempotency key. This creates an approval record, not approval or execution. Reuse the same key for the same request.",
+        "security": [
+          {
+            "WriteToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Actual safe operation result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "api_version",
+                    "data",
+                    "observed_at",
+                    "freshness"
+                  ],
+                  "properties": {
+                    "api_version": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "accepted_at": {
+                          "type": "string"
+                        },
+                        "approval_source": {
+                          "type": "string"
+                        },
+                        "approved_at": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "expires_at": {
+                          "type": "string"
+                        },
+                        "finished_at": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "identity": {
+                          "type": "string"
+                        },
+                        "node": {
+                          "type": "string"
+                        },
+                        "operation_id": {
+                          "type": "string"
+                        },
+                        "outcome": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "applied": {
+                              "type": [
+                                "null",
+                                "boolean"
+                              ]
+                            },
+                            "authorization_state": {
+                              "type": "string"
+                            },
+                            "baseline": {
+                              "type": "integer"
+                            },
+                            "business_finished_at": {
+                              "type": "string"
+                            },
+                            "business_started_at": {
+                              "type": [
+                                "null",
+                                "string"
+                              ]
+                            },
+                            "business_updated_at": {
+                              "type": "string"
+                            },
+                            "done_deliveries": {
+                              "type": "integer"
+                            },
+                            "error_code": {
+                              "type": "string"
+                            },
+                            "evidence": {
+                              "type": "string"
+                            },
+                            "failed_deliveries": {
+                              "type": "integer"
+                            },
+                            "handled": {
+                              "type": "integer"
+                            },
+                            "live_state": {
+                              "type": "string"
+                            },
+                            "next_allowed_at": {
+                              "type": "string"
+                            },
+                            "object": {
+                              "type": "string"
+                            },
+                            "pending_deliveries": {
+                              "type": "integer"
+                            },
+                            "queue_state": {
+                              "type": "string"
+                            },
+                            "required_deliveries_complete": {
+                              "type": [
+                                "null",
+                                "boolean"
+                              ]
+                            },
+                            "retryable": {
+                              "type": "boolean"
+                            },
+                            "scan": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "accepted": {
+                                  "type": "integer"
+                                },
+                                "counts_complete": {
+                                  "type": "boolean"
+                                },
+                                "discovered": {
+                                  "type": [
+                                    "null",
+                                    "integer"
+                                  ]
+                                },
+                                "failed": {
+                                  "type": "integer"
+                                },
+                                "skipped": {
+                                  "type": "integer"
+                                },
+                                "task_ids": {
+                                  "items": {
+                                    "type": "string"
+                                  },
+                                  "type": [
+                                    "null",
+                                    "array"
+                                  ]
+                                },
+                                "task_ids_truncated": {
+                                  "type": "boolean"
+                                }
+                              },
+                              "required": [
+                                "accepted",
+                                "skipped",
+                                "failed",
+                                "counts_complete",
+                                "task_ids",
+                                "task_ids_truncated"
+                              ],
+                              "type": [
+                                "null",
+                                "object"
+                              ]
+                            },
+                            "state": {
+                              "type": "string"
+                            },
+                            "task_id": {
+                              "type": "string"
+                            },
+                            "task_status": {
+                              "type": "string"
+                            },
+                            "uncertain_deliveries": {
+                              "type": "integer"
+                            }
+                          },
+                          "required": [
+                            "state",
+                            "retryable"
+                          ],
+                          "type": [
+                            "null",
+                            "object"
+                          ]
+                        },
+                        "owner": {
+                          "type": "string"
+                        },
+                        "plan": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "action": {
+                              "type": "string"
+                            },
+                            "changes": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "after": {
+                                    "type": "string"
+                                  },
+                                  "before": {
+                                    "type": "string"
+                                  },
+                                  "field": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "field",
+                                  "before",
+                                  "after"
+                                ],
+                                "type": "object"
+                              },
+                              "type": [
+                                "null",
+                                "array"
+                              ]
+                            },
+                            "effect": {
+                              "type": "string"
+                            },
+                            "object": {
+                              "type": "string"
+                            },
+                            "policy_version": {
+                              "type": "string"
+                            },
+                            "requires_approval": {
+                              "type": "boolean"
+                            },
+                            "revision": {
+                              "type": "string"
+                            },
+                            "risk": {
+                              "type": "string"
+                            },
+                            "scope": {
+                              "type": "string"
+                            },
+                            "targets": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "alias": {
+                                    "type": "string"
+                                  },
+                                  "display_name": {
+                                    "type": "string"
+                                  },
+                                  "platform": {
+                                    "type": "string"
+                                  },
+                                  "required": {
+                                    "type": "boolean"
+                                  }
+                                },
+                                "required": [
+                                  "alias",
+                                  "platform",
+                                  "required"
+                                ],
+                                "type": "object"
+                              },
+                              "type": [
+                                "null",
+                                "array"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "action",
+                            "object",
+                            "scope",
+                            "risk",
+                            "revision",
+                            "changes",
+                            "targets",
+                            "effect",
+                            "requires_approval",
+                            "policy_version"
+                          ],
+                          "type": "object"
+                        },
+                        "plan_digest": {
+                          "type": "string"
+                        },
+                        "started_at": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "state": {
+                          "type": "string"
+                        },
+                        "updated_at": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "operation_id",
+                        "plan",
+                        "plan_digest",
+                        "state",
+                        "owner",
+                        "node",
+                        "identity",
+                        "accepted_at",
+                        "expires_at",
+                        "updated_at"
+                      ],
+                      "type": [
+                        "null",
+                        "object"
+                      ]
+                    },
+                    "observed_at": {
+                      "type": "string"
+                    },
+                    "freshness": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Fixed safe rejection/error envelope"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "idempotency_key": {
+                    "maxLength": 128,
+                    "minLength": 8,
+                    "type": "string"
+                  },
+                  "request": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "action": {
+                        "enum": [
+                          "add_recorder_room",
+                          "bind_source",
+                          "cancel_task",
+                          "create_person",
+                          "create_route",
+                          "create_source",
+                          "probe_showroom",
+                          "probe_streamlink",
+                          "recover_instagram_pool",
+                          "redeliver_target",
+                          "rename_person",
+                          "resolve_task",
+                          "retry_task",
+                          "run_collector",
+                          "set_account_enabled",
+                          "set_delivery_rule",
+                          "set_integration_enabled",
+                          "set_monitor_config",
+                          "set_notification_rule",
+                          "set_source_enabled",
+                          "set_streamlink_settings",
+                          "set_target_enabled",
+                          "set_upload_priority",
+                          "submit_media",
+                          "update_route",
+                          "update_streamlink_target",
+                          "verify_account"
+                        ],
+                        "type": "string"
+                      },
+                      "enabled": {
+                        "type": "boolean"
+                      },
+                      "name": {
+                        "maxLength": 1024,
+                        "type": "string"
+                      },
+                      "next_generation": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "no_orphan_verified": {
+                        "type": "boolean"
+                      },
+                      "number": {
+                        "maximum": 86400,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "number2": {
+                        "maximum": 86400,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "object": {
+                        "description": "exact allowed object alias or fixed new:<kind> scope",
+                        "type": "string",
+                        "maxLength": 160
+                      },
+                      "platform": {
+                        "maxLength": 1024,
+                        "type": "string"
+                      },
+                      "previous_generation": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "public_id": {
+                        "maxLength": 1024,
+                        "type": "string"
+                      },
+                      "related": {
+                        "maxLength": 1024,
+                        "type": "string"
+                      },
+                      "required": {
+                        "type": "boolean"
+                      },
+                      "targets": {
+                        "items": {
+                          "maxLength": 160,
+                          "type": "string"
+                        },
+                        "maxItems": 16,
+                        "type": "array"
+                      },
+                      "url": {
+                        "maxLength": 1024,
+                        "type": "string"
+                      },
+                      "values": {
+                        "items": {
+                          "maxLength": 160,
+                          "type": "string"
+                        },
+                        "maxItems": 16,
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "action",
+                      "object"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "request",
+                  "idempotency_key"
+                ],
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/mcp/v1/actions/execute": {
+      "post": {
+        "operationId": "execute_operation",
+        "description": "Immediately claim and execute the exact prepared operation only after independent owner approval or trusted narrow direct policy. Return operation_id; acceptance is not delivery success. On timeout query same operation; do not generate a new key.",
+        "security": [
+          {
+            "WriteToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Actual safe operation result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "api_version",
+                    "data",
+                    "observed_at",
+                    "freshness"
+                  ],
+                  "properties": {
+                    "api_version": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "accepted_at": {
+                          "type": "string"
+                        },
+                        "approval_source": {
+                          "type": "string"
+                        },
+                        "approved_at": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "expires_at": {
+                          "type": "string"
+                        },
+                        "finished_at": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "identity": {
+                          "type": "string"
+                        },
+                        "node": {
+                          "type": "string"
+                        },
+                        "operation_id": {
+                          "type": "string"
+                        },
+                        "outcome": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "applied": {
+                              "type": [
+                                "null",
+                                "boolean"
+                              ]
+                            },
+                            "authorization_state": {
+                              "type": "string"
+                            },
+                            "baseline": {
+                              "type": "integer"
+                            },
+                            "business_finished_at": {
+                              "type": "string"
+                            },
+                            "business_started_at": {
+                              "type": [
+                                "null",
+                                "string"
+                              ]
+                            },
+                            "business_updated_at": {
+                              "type": "string"
+                            },
+                            "done_deliveries": {
+                              "type": "integer"
+                            },
+                            "error_code": {
+                              "type": "string"
+                            },
+                            "evidence": {
+                              "type": "string"
+                            },
+                            "failed_deliveries": {
+                              "type": "integer"
+                            },
+                            "handled": {
+                              "type": "integer"
+                            },
+                            "live_state": {
+                              "type": "string"
+                            },
+                            "next_allowed_at": {
+                              "type": "string"
+                            },
+                            "object": {
+                              "type": "string"
+                            },
+                            "pending_deliveries": {
+                              "type": "integer"
+                            },
+                            "queue_state": {
+                              "type": "string"
+                            },
+                            "required_deliveries_complete": {
+                              "type": [
+                                "null",
+                                "boolean"
+                              ]
+                            },
+                            "retryable": {
+                              "type": "boolean"
+                            },
+                            "scan": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "accepted": {
+                                  "type": "integer"
+                                },
+                                "counts_complete": {
+                                  "type": "boolean"
+                                },
+                                "discovered": {
+                                  "type": [
+                                    "null",
+                                    "integer"
+                                  ]
+                                },
+                                "failed": {
+                                  "type": "integer"
+                                },
+                                "skipped": {
+                                  "type": "integer"
+                                },
+                                "task_ids": {
+                                  "items": {
+                                    "type": "string"
+                                  },
+                                  "type": [
+                                    "null",
+                                    "array"
+                                  ]
+                                },
+                                "task_ids_truncated": {
+                                  "type": "boolean"
+                                }
+                              },
+                              "required": [
+                                "accepted",
+                                "skipped",
+                                "failed",
+                                "counts_complete",
+                                "task_ids",
+                                "task_ids_truncated"
+                              ],
+                              "type": [
+                                "null",
+                                "object"
+                              ]
+                            },
+                            "state": {
+                              "type": "string"
+                            },
+                            "task_id": {
+                              "type": "string"
+                            },
+                            "task_status": {
+                              "type": "string"
+                            },
+                            "uncertain_deliveries": {
+                              "type": "integer"
+                            }
+                          },
+                          "required": [
+                            "state",
+                            "retryable"
+                          ],
+                          "type": [
+                            "null",
+                            "object"
+                          ]
+                        },
+                        "owner": {
+                          "type": "string"
+                        },
+                        "plan": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "action": {
+                              "type": "string"
+                            },
+                            "changes": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "after": {
+                                    "type": "string"
+                                  },
+                                  "before": {
+                                    "type": "string"
+                                  },
+                                  "field": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "field",
+                                  "before",
+                                  "after"
+                                ],
+                                "type": "object"
+                              },
+                              "type": [
+                                "null",
+                                "array"
+                              ]
+                            },
+                            "effect": {
+                              "type": "string"
+                            },
+                            "object": {
+                              "type": "string"
+                            },
+                            "policy_version": {
+                              "type": "string"
+                            },
+                            "requires_approval": {
+                              "type": "boolean"
+                            },
+                            "revision": {
+                              "type": "string"
+                            },
+                            "risk": {
+                              "type": "string"
+                            },
+                            "scope": {
+                              "type": "string"
+                            },
+                            "targets": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "alias": {
+                                    "type": "string"
+                                  },
+                                  "display_name": {
+                                    "type": "string"
+                                  },
+                                  "platform": {
+                                    "type": "string"
+                                  },
+                                  "required": {
+                                    "type": "boolean"
+                                  }
+                                },
+                                "required": [
+                                  "alias",
+                                  "platform",
+                                  "required"
+                                ],
+                                "type": "object"
+                              },
+                              "type": [
+                                "null",
+                                "array"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "action",
+                            "object",
+                            "scope",
+                            "risk",
+                            "revision",
+                            "changes",
+                            "targets",
+                            "effect",
+                            "requires_approval",
+                            "policy_version"
+                          ],
+                          "type": "object"
+                        },
+                        "plan_digest": {
+                          "type": "string"
+                        },
+                        "started_at": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "state": {
+                          "type": "string"
+                        },
+                        "updated_at": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "operation_id",
+                        "plan",
+                        "plan_digest",
+                        "state",
+                        "owner",
+                        "node",
+                        "identity",
+                        "accepted_at",
+                        "expires_at",
+                        "updated_at"
+                      ],
+                      "type": [
+                        "null",
+                        "object"
+                      ]
+                    },
+                    "observed_at": {
+                      "type": "string"
+                    },
+                    "freshness": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Fixed safe rejection/error envelope"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "operation_id": {
+                    "type": "string"
+                  },
+                  "plan_digest": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "operation_id",
+                  "plan_digest"
+                ],
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/mcp/v1/operation": {
+      "get": {
+        "operationId": "get_operation",
+        "description": "Read one operation and re-observe its existing task ledger evidence. Never replays work.",
+        "security": [
+          {
+            "WriteToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Actual safe operation result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "api_version",
+                    "data",
+                    "observed_at",
+                    "freshness"
+                  ],
+                  "properties": {
+                    "api_version": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "accepted_at": {
+                          "type": "string"
+                        },
+                        "approval_source": {
+                          "type": "string"
+                        },
+                        "approved_at": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "expires_at": {
+                          "type": "string"
+                        },
+                        "finished_at": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "identity": {
+                          "type": "string"
+                        },
+                        "node": {
+                          "type": "string"
+                        },
+                        "operation_id": {
+                          "type": "string"
+                        },
+                        "outcome": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "applied": {
+                              "type": [
+                                "null",
+                                "boolean"
+                              ]
+                            },
+                            "authorization_state": {
+                              "type": "string"
+                            },
+                            "baseline": {
+                              "type": "integer"
+                            },
+                            "business_finished_at": {
+                              "type": "string"
+                            },
+                            "business_started_at": {
+                              "type": [
+                                "null",
+                                "string"
+                              ]
+                            },
+                            "business_updated_at": {
+                              "type": "string"
+                            },
+                            "done_deliveries": {
+                              "type": "integer"
+                            },
+                            "error_code": {
+                              "type": "string"
+                            },
+                            "evidence": {
+                              "type": "string"
+                            },
+                            "failed_deliveries": {
+                              "type": "integer"
+                            },
+                            "handled": {
+                              "type": "integer"
+                            },
+                            "live_state": {
+                              "type": "string"
+                            },
+                            "next_allowed_at": {
+                              "type": "string"
+                            },
+                            "object": {
+                              "type": "string"
+                            },
+                            "pending_deliveries": {
+                              "type": "integer"
+                            },
+                            "queue_state": {
+                              "type": "string"
+                            },
+                            "required_deliveries_complete": {
+                              "type": [
+                                "null",
+                                "boolean"
+                              ]
+                            },
+                            "retryable": {
+                              "type": "boolean"
+                            },
+                            "scan": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "accepted": {
+                                  "type": "integer"
+                                },
+                                "counts_complete": {
+                                  "type": "boolean"
+                                },
+                                "discovered": {
+                                  "type": [
+                                    "null",
+                                    "integer"
+                                  ]
+                                },
+                                "failed": {
+                                  "type": "integer"
+                                },
+                                "skipped": {
+                                  "type": "integer"
+                                },
+                                "task_ids": {
+                                  "items": {
+                                    "type": "string"
+                                  },
+                                  "type": [
+                                    "null",
+                                    "array"
+                                  ]
+                                },
+                                "task_ids_truncated": {
+                                  "type": "boolean"
+                                }
+                              },
+                              "required": [
+                                "accepted",
+                                "skipped",
+                                "failed",
+                                "counts_complete",
+                                "task_ids",
+                                "task_ids_truncated"
+                              ],
+                              "type": [
+                                "null",
+                                "object"
+                              ]
+                            },
+                            "state": {
+                              "type": "string"
+                            },
+                            "task_id": {
+                              "type": "string"
+                            },
+                            "task_status": {
+                              "type": "string"
+                            },
+                            "uncertain_deliveries": {
+                              "type": "integer"
+                            }
+                          },
+                          "required": [
+                            "state",
+                            "retryable"
+                          ],
+                          "type": [
+                            "null",
+                            "object"
+                          ]
+                        },
+                        "owner": {
+                          "type": "string"
+                        },
+                        "plan": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "action": {
+                              "type": "string"
+                            },
+                            "changes": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "after": {
+                                    "type": "string"
+                                  },
+                                  "before": {
+                                    "type": "string"
+                                  },
+                                  "field": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "field",
+                                  "before",
+                                  "after"
+                                ],
+                                "type": "object"
+                              },
+                              "type": [
+                                "null",
+                                "array"
+                              ]
+                            },
+                            "effect": {
+                              "type": "string"
+                            },
+                            "object": {
+                              "type": "string"
+                            },
+                            "policy_version": {
+                              "type": "string"
+                            },
+                            "requires_approval": {
+                              "type": "boolean"
+                            },
+                            "revision": {
+                              "type": "string"
+                            },
+                            "risk": {
+                              "type": "string"
+                            },
+                            "scope": {
+                              "type": "string"
+                            },
+                            "targets": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "alias": {
+                                    "type": "string"
+                                  },
+                                  "display_name": {
+                                    "type": "string"
+                                  },
+                                  "platform": {
+                                    "type": "string"
+                                  },
+                                  "required": {
+                                    "type": "boolean"
+                                  }
+                                },
+                                "required": [
+                                  "alias",
+                                  "platform",
+                                  "required"
+                                ],
+                                "type": "object"
+                              },
+                              "type": [
+                                "null",
+                                "array"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "action",
+                            "object",
+                            "scope",
+                            "risk",
+                            "revision",
+                            "changes",
+                            "targets",
+                            "effect",
+                            "requires_approval",
+                            "policy_version"
+                          ],
+                          "type": "object"
+                        },
+                        "plan_digest": {
+                          "type": "string"
+                        },
+                        "started_at": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "state": {
+                          "type": "string"
+                        },
+                        "updated_at": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "operation_id",
+                        "plan",
+                        "plan_digest",
+                        "state",
+                        "owner",
+                        "node",
+                        "identity",
+                        "accepted_at",
+                        "expires_at",
+                        "updated_at"
+                      ],
+                      "type": [
+                        "null",
+                        "object"
+                      ]
+                    },
+                    "observed_at": {
+                      "type": "string"
+                    },
+                    "freshness": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Fixed safe rejection/error envelope"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/mcp/v1/operations": {
+      "get": {
+        "operationId": "list_operations",
+        "description": "Bounded persisted operation audit and approval status. No raw credentials or requests; use get_operation to re-observe an accepted task.",
+        "security": [
+          {
+            "WriteToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Actual safe operation result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "api_version",
+                    "data",
+                    "observed_at",
+                    "freshness"
+                  ],
+                  "properties": {
+                    "api_version": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "items": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "accepted_at": {
+                                "type": "string"
+                              },
+                              "approval_source": {
+                                "type": "string"
+                              },
+                              "approved_at": {
+                                "type": [
+                                  "null",
+                                  "string"
+                                ]
+                              },
+                              "expires_at": {
+                                "type": "string"
+                              },
+                              "finished_at": {
+                                "type": [
+                                  "null",
+                                  "string"
+                                ]
+                              },
+                              "identity": {
+                                "type": "string"
+                              },
+                              "node": {
+                                "type": "string"
+                              },
+                              "operation_id": {
+                                "type": "string"
+                              },
+                              "outcome": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "applied": {
+                                    "type": [
+                                      "null",
+                                      "boolean"
+                                    ]
+                                  },
+                                  "authorization_state": {
+                                    "type": "string"
+                                  },
+                                  "baseline": {
+                                    "type": "integer"
+                                  },
+                                  "business_finished_at": {
+                                    "type": "string"
+                                  },
+                                  "business_started_at": {
+                                    "type": [
+                                      "null",
+                                      "string"
+                                    ]
+                                  },
+                                  "business_updated_at": {
+                                    "type": "string"
+                                  },
+                                  "done_deliveries": {
+                                    "type": "integer"
+                                  },
+                                  "error_code": {
+                                    "type": "string"
+                                  },
+                                  "evidence": {
+                                    "type": "string"
+                                  },
+                                  "failed_deliveries": {
+                                    "type": "integer"
+                                  },
+                                  "handled": {
+                                    "type": "integer"
+                                  },
+                                  "live_state": {
+                                    "type": "string"
+                                  },
+                                  "next_allowed_at": {
+                                    "type": "string"
+                                  },
+                                  "object": {
+                                    "type": "string"
+                                  },
+                                  "pending_deliveries": {
+                                    "type": "integer"
+                                  },
+                                  "queue_state": {
+                                    "type": "string"
+                                  },
+                                  "required_deliveries_complete": {
+                                    "type": [
+                                      "null",
+                                      "boolean"
+                                    ]
+                                  },
+                                  "retryable": {
+                                    "type": "boolean"
+                                  },
+                                  "scan": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "accepted": {
+                                        "type": "integer"
+                                      },
+                                      "counts_complete": {
+                                        "type": "boolean"
+                                      },
+                                      "discovered": {
+                                        "type": [
+                                          "null",
+                                          "integer"
+                                        ]
+                                      },
+                                      "failed": {
+                                        "type": "integer"
+                                      },
+                                      "skipped": {
+                                        "type": "integer"
+                                      },
+                                      "task_ids": {
+                                        "items": {
+                                          "type": "string"
+                                        },
+                                        "type": [
+                                          "null",
+                                          "array"
+                                        ]
+                                      },
+                                      "task_ids_truncated": {
+                                        "type": "boolean"
+                                      }
+                                    },
+                                    "required": [
+                                      "accepted",
+                                      "skipped",
+                                      "failed",
+                                      "counts_complete",
+                                      "task_ids",
+                                      "task_ids_truncated"
+                                    ],
+                                    "type": [
+                                      "null",
+                                      "object"
+                                    ]
+                                  },
+                                  "state": {
+                                    "type": "string"
+                                  },
+                                  "task_id": {
+                                    "type": "string"
+                                  },
+                                  "task_status": {
+                                    "type": "string"
+                                  },
+                                  "uncertain_deliveries": {
+                                    "type": "integer"
+                                  }
+                                },
+                                "required": [
+                                  "state",
+                                  "retryable"
+                                ],
+                                "type": [
+                                  "null",
+                                  "object"
+                                ]
+                              },
+                              "owner": {
+                                "type": "string"
+                              },
+                              "plan": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "action": {
+                                    "type": "string"
+                                  },
+                                  "changes": {
+                                    "items": {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "after": {
+                                          "type": "string"
+                                        },
+                                        "before": {
+                                          "type": "string"
+                                        },
+                                        "field": {
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": [
+                                        "field",
+                                        "before",
+                                        "after"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    "type": [
+                                      "null",
+                                      "array"
+                                    ]
+                                  },
+                                  "effect": {
+                                    "type": "string"
+                                  },
+                                  "object": {
+                                    "type": "string"
+                                  },
+                                  "policy_version": {
+                                    "type": "string"
+                                  },
+                                  "requires_approval": {
+                                    "type": "boolean"
+                                  },
+                                  "revision": {
+                                    "type": "string"
+                                  },
+                                  "risk": {
+                                    "type": "string"
+                                  },
+                                  "scope": {
+                                    "type": "string"
+                                  },
+                                  "targets": {
+                                    "items": {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "alias": {
+                                          "type": "string"
+                                        },
+                                        "display_name": {
+                                          "type": "string"
+                                        },
+                                        "platform": {
+                                          "type": "string"
+                                        },
+                                        "required": {
+                                          "type": "boolean"
+                                        }
+                                      },
+                                      "required": [
+                                        "alias",
+                                        "platform",
+                                        "required"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    "type": [
+                                      "null",
+                                      "array"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "action",
+                                  "object",
+                                  "scope",
+                                  "risk",
+                                  "revision",
+                                  "changes",
+                                  "targets",
+                                  "effect",
+                                  "requires_approval",
+                                  "policy_version"
+                                ],
+                                "type": "object"
+                              },
+                              "plan_digest": {
+                                "type": "string"
+                              },
+                              "started_at": {
+                                "type": [
+                                  "null",
+                                  "string"
+                                ]
+                              },
+                              "state": {
+                                "type": "string"
+                              },
+                              "updated_at": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "operation_id",
+                              "plan",
+                              "plan_digest",
+                              "state",
+                              "owner",
+                              "node",
+                              "identity",
+                              "accepted_at",
+                              "expires_at",
+                              "updated_at"
+                            ],
+                            "type": "object"
+                          },
+                          "type": [
+                            "null",
+                            "array"
+                          ]
+                        },
+                        "limit": {
+                          "type": "integer"
+                        },
+                        "next_cursor": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "items",
+                        "limit"
+                      ],
+                      "type": [
+                        "null",
+                        "object"
+                      ]
+                    },
+                    "observed_at": {
+                      "type": "string"
+                    },
+                    "freshness": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Fixed safe rejection/error envelope"
+          }
+        },
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "description": "opaque cursor",
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "description": "1-100, default 20",
+              "type": "integer"
+            }
+          }
+        ]
+      }
+    },
+    "/api/mcp/v1/owner/operation": {
+      "get": {
+        "operationId": "owner_get_operation",
+        "description": "Read one operation and re-observe its existing task ledger evidence. Never replays work.",
+        "security": [
+          {
+            "OwnerToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Actual safe operation result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "api_version",
+                    "data",
+                    "observed_at",
+                    "freshness"
+                  ],
+                  "properties": {
+                    "api_version": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "accepted_at": {
+                          "type": "string"
+                        },
+                        "approval_source": {
+                          "type": "string"
+                        },
+                        "approved_at": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "expires_at": {
+                          "type": "string"
+                        },
+                        "finished_at": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "identity": {
+                          "type": "string"
+                        },
+                        "node": {
+                          "type": "string"
+                        },
+                        "operation_id": {
+                          "type": "string"
+                        },
+                        "outcome": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "applied": {
+                              "type": [
+                                "null",
+                                "boolean"
+                              ]
+                            },
+                            "authorization_state": {
+                              "type": "string"
+                            },
+                            "baseline": {
+                              "type": "integer"
+                            },
+                            "business_finished_at": {
+                              "type": "string"
+                            },
+                            "business_started_at": {
+                              "type": [
+                                "null",
+                                "string"
+                              ]
+                            },
+                            "business_updated_at": {
+                              "type": "string"
+                            },
+                            "done_deliveries": {
+                              "type": "integer"
+                            },
+                            "error_code": {
+                              "type": "string"
+                            },
+                            "evidence": {
+                              "type": "string"
+                            },
+                            "failed_deliveries": {
+                              "type": "integer"
+                            },
+                            "handled": {
+                              "type": "integer"
+                            },
+                            "live_state": {
+                              "type": "string"
+                            },
+                            "next_allowed_at": {
+                              "type": "string"
+                            },
+                            "object": {
+                              "type": "string"
+                            },
+                            "pending_deliveries": {
+                              "type": "integer"
+                            },
+                            "queue_state": {
+                              "type": "string"
+                            },
+                            "required_deliveries_complete": {
+                              "type": [
+                                "null",
+                                "boolean"
+                              ]
+                            },
+                            "retryable": {
+                              "type": "boolean"
+                            },
+                            "scan": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "accepted": {
+                                  "type": "integer"
+                                },
+                                "counts_complete": {
+                                  "type": "boolean"
+                                },
+                                "discovered": {
+                                  "type": [
+                                    "null",
+                                    "integer"
+                                  ]
+                                },
+                                "failed": {
+                                  "type": "integer"
+                                },
+                                "skipped": {
+                                  "type": "integer"
+                                },
+                                "task_ids": {
+                                  "items": {
+                                    "type": "string"
+                                  },
+                                  "type": [
+                                    "null",
+                                    "array"
+                                  ]
+                                },
+                                "task_ids_truncated": {
+                                  "type": "boolean"
+                                }
+                              },
+                              "required": [
+                                "accepted",
+                                "skipped",
+                                "failed",
+                                "counts_complete",
+                                "task_ids",
+                                "task_ids_truncated"
+                              ],
+                              "type": [
+                                "null",
+                                "object"
+                              ]
+                            },
+                            "state": {
+                              "type": "string"
+                            },
+                            "task_id": {
+                              "type": "string"
+                            },
+                            "task_status": {
+                              "type": "string"
+                            },
+                            "uncertain_deliveries": {
+                              "type": "integer"
+                            }
+                          },
+                          "required": [
+                            "state",
+                            "retryable"
+                          ],
+                          "type": [
+                            "null",
+                            "object"
+                          ]
+                        },
+                        "owner": {
+                          "type": "string"
+                        },
+                        "plan": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "action": {
+                              "type": "string"
+                            },
+                            "changes": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "after": {
+                                    "type": "string"
+                                  },
+                                  "before": {
+                                    "type": "string"
+                                  },
+                                  "field": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "field",
+                                  "before",
+                                  "after"
+                                ],
+                                "type": "object"
+                              },
+                              "type": [
+                                "null",
+                                "array"
+                              ]
+                            },
+                            "effect": {
+                              "type": "string"
+                            },
+                            "object": {
+                              "type": "string"
+                            },
+                            "policy_version": {
+                              "type": "string"
+                            },
+                            "requires_approval": {
+                              "type": "boolean"
+                            },
+                            "revision": {
+                              "type": "string"
+                            },
+                            "risk": {
+                              "type": "string"
+                            },
+                            "scope": {
+                              "type": "string"
+                            },
+                            "targets": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "alias": {
+                                    "type": "string"
+                                  },
+                                  "display_name": {
+                                    "type": "string"
+                                  },
+                                  "platform": {
+                                    "type": "string"
+                                  },
+                                  "required": {
+                                    "type": "boolean"
+                                  }
+                                },
+                                "required": [
+                                  "alias",
+                                  "platform",
+                                  "required"
+                                ],
+                                "type": "object"
+                              },
+                              "type": [
+                                "null",
+                                "array"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "action",
+                            "object",
+                            "scope",
+                            "risk",
+                            "revision",
+                            "changes",
+                            "targets",
+                            "effect",
+                            "requires_approval",
+                            "policy_version"
+                          ],
+                          "type": "object"
+                        },
+                        "plan_digest": {
+                          "type": "string"
+                        },
+                        "started_at": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "state": {
+                          "type": "string"
+                        },
+                        "updated_at": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "operation_id",
+                        "plan",
+                        "plan_digest",
+                        "state",
+                        "owner",
+                        "node",
+                        "identity",
+                        "accepted_at",
+                        "expires_at",
+                        "updated_at"
+                      ],
+                      "type": [
+                        "null",
+                        "object"
+                      ]
+                    },
+                    "observed_at": {
+                      "type": "string"
+                    },
+                    "freshness": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Fixed safe rejection/error envelope"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/mcp/v1/owner/approve": {
+      "post": {
+        "operationId": "owner_approve",
+        "description": "Trusted local owner only: approve exact persisted plan digest. This endpoint never executes work.",
+        "security": [
+          {
+            "OwnerToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Actual safe operation result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "api_version",
+                    "data",
+                    "observed_at",
+                    "freshness"
+                  ],
+                  "properties": {
+                    "api_version": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "accepted_at": {
+                          "type": "string"
+                        },
+                        "approval_source": {
+                          "type": "string"
+                        },
+                        "approved_at": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "expires_at": {
+                          "type": "string"
+                        },
+                        "finished_at": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "identity": {
+                          "type": "string"
+                        },
+                        "node": {
+                          "type": "string"
+                        },
+                        "operation_id": {
+                          "type": "string"
+                        },
+                        "outcome": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "applied": {
+                              "type": [
+                                "null",
+                                "boolean"
+                              ]
+                            },
+                            "authorization_state": {
+                              "type": "string"
+                            },
+                            "baseline": {
+                              "type": "integer"
+                            },
+                            "business_finished_at": {
+                              "type": "string"
+                            },
+                            "business_started_at": {
+                              "type": [
+                                "null",
+                                "string"
+                              ]
+                            },
+                            "business_updated_at": {
+                              "type": "string"
+                            },
+                            "done_deliveries": {
+                              "type": "integer"
+                            },
+                            "error_code": {
+                              "type": "string"
+                            },
+                            "evidence": {
+                              "type": "string"
+                            },
+                            "failed_deliveries": {
+                              "type": "integer"
+                            },
+                            "handled": {
+                              "type": "integer"
+                            },
+                            "live_state": {
+                              "type": "string"
+                            },
+                            "next_allowed_at": {
+                              "type": "string"
+                            },
+                            "object": {
+                              "type": "string"
+                            },
+                            "pending_deliveries": {
+                              "type": "integer"
+                            },
+                            "queue_state": {
+                              "type": "string"
+                            },
+                            "required_deliveries_complete": {
+                              "type": [
+                                "null",
+                                "boolean"
+                              ]
+                            },
+                            "retryable": {
+                              "type": "boolean"
+                            },
+                            "scan": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "accepted": {
+                                  "type": "integer"
+                                },
+                                "counts_complete": {
+                                  "type": "boolean"
+                                },
+                                "discovered": {
+                                  "type": [
+                                    "null",
+                                    "integer"
+                                  ]
+                                },
+                                "failed": {
+                                  "type": "integer"
+                                },
+                                "skipped": {
+                                  "type": "integer"
+                                },
+                                "task_ids": {
+                                  "items": {
+                                    "type": "string"
+                                  },
+                                  "type": [
+                                    "null",
+                                    "array"
+                                  ]
+                                },
+                                "task_ids_truncated": {
+                                  "type": "boolean"
+                                }
+                              },
+                              "required": [
+                                "accepted",
+                                "skipped",
+                                "failed",
+                                "counts_complete",
+                                "task_ids",
+                                "task_ids_truncated"
+                              ],
+                              "type": [
+                                "null",
+                                "object"
+                              ]
+                            },
+                            "state": {
+                              "type": "string"
+                            },
+                            "task_id": {
+                              "type": "string"
+                            },
+                            "task_status": {
+                              "type": "string"
+                            },
+                            "uncertain_deliveries": {
+                              "type": "integer"
+                            }
+                          },
+                          "required": [
+                            "state",
+                            "retryable"
+                          ],
+                          "type": [
+                            "null",
+                            "object"
+                          ]
+                        },
+                        "owner": {
+                          "type": "string"
+                        },
+                        "plan": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "action": {
+                              "type": "string"
+                            },
+                            "changes": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "after": {
+                                    "type": "string"
+                                  },
+                                  "before": {
+                                    "type": "string"
+                                  },
+                                  "field": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "field",
+                                  "before",
+                                  "after"
+                                ],
+                                "type": "object"
+                              },
+                              "type": [
+                                "null",
+                                "array"
+                              ]
+                            },
+                            "effect": {
+                              "type": "string"
+                            },
+                            "object": {
+                              "type": "string"
+                            },
+                            "policy_version": {
+                              "type": "string"
+                            },
+                            "requires_approval": {
+                              "type": "boolean"
+                            },
+                            "revision": {
+                              "type": "string"
+                            },
+                            "risk": {
+                              "type": "string"
+                            },
+                            "scope": {
+                              "type": "string"
+                            },
+                            "targets": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "alias": {
+                                    "type": "string"
+                                  },
+                                  "display_name": {
+                                    "type": "string"
+                                  },
+                                  "platform": {
+                                    "type": "string"
+                                  },
+                                  "required": {
+                                    "type": "boolean"
+                                  }
+                                },
+                                "required": [
+                                  "alias",
+                                  "platform",
+                                  "required"
+                                ],
+                                "type": "object"
+                              },
+                              "type": [
+                                "null",
+                                "array"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "action",
+                            "object",
+                            "scope",
+                            "risk",
+                            "revision",
+                            "changes",
+                            "targets",
+                            "effect",
+                            "requires_approval",
+                            "policy_version"
+                          ],
+                          "type": "object"
+                        },
+                        "plan_digest": {
+                          "type": "string"
+                        },
+                        "started_at": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "state": {
+                          "type": "string"
+                        },
+                        "updated_at": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "operation_id",
+                        "plan",
+                        "plan_digest",
+                        "state",
+                        "owner",
+                        "node",
+                        "identity",
+                        "accepted_at",
+                        "expires_at",
+                        "updated_at"
+                      ],
+                      "type": [
+                        "null",
+                        "object"
+                      ]
+                    },
+                    "observed_at": {
+                      "type": "string"
+                    },
+                    "freshness": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Fixed safe rejection/error envelope"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "operation_id": {
+                    "type": "string"
+                  },
+                  "plan_digest": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "operation_id",
+                  "plan_digest"
+                ],
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/mcp/v1/owner/reject": {
+      "post": {
+        "operationId": "owner_reject",
+        "description": "Trusted local owner only: reject exact persisted plan digest. This endpoint never executes work.",
+        "security": [
+          {
+            "OwnerToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Actual safe operation result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "api_version",
+                    "data",
+                    "observed_at",
+                    "freshness"
+                  ],
+                  "properties": {
+                    "api_version": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "accepted_at": {
+                          "type": "string"
+                        },
+                        "approval_source": {
+                          "type": "string"
+                        },
+                        "approved_at": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "expires_at": {
+                          "type": "string"
+                        },
+                        "finished_at": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "identity": {
+                          "type": "string"
+                        },
+                        "node": {
+                          "type": "string"
+                        },
+                        "operation_id": {
+                          "type": "string"
+                        },
+                        "outcome": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "applied": {
+                              "type": [
+                                "null",
+                                "boolean"
+                              ]
+                            },
+                            "authorization_state": {
+                              "type": "string"
+                            },
+                            "baseline": {
+                              "type": "integer"
+                            },
+                            "business_finished_at": {
+                              "type": "string"
+                            },
+                            "business_started_at": {
+                              "type": [
+                                "null",
+                                "string"
+                              ]
+                            },
+                            "business_updated_at": {
+                              "type": "string"
+                            },
+                            "done_deliveries": {
+                              "type": "integer"
+                            },
+                            "error_code": {
+                              "type": "string"
+                            },
+                            "evidence": {
+                              "type": "string"
+                            },
+                            "failed_deliveries": {
+                              "type": "integer"
+                            },
+                            "handled": {
+                              "type": "integer"
+                            },
+                            "live_state": {
+                              "type": "string"
+                            },
+                            "next_allowed_at": {
+                              "type": "string"
+                            },
+                            "object": {
+                              "type": "string"
+                            },
+                            "pending_deliveries": {
+                              "type": "integer"
+                            },
+                            "queue_state": {
+                              "type": "string"
+                            },
+                            "required_deliveries_complete": {
+                              "type": [
+                                "null",
+                                "boolean"
+                              ]
+                            },
+                            "retryable": {
+                              "type": "boolean"
+                            },
+                            "scan": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "accepted": {
+                                  "type": "integer"
+                                },
+                                "counts_complete": {
+                                  "type": "boolean"
+                                },
+                                "discovered": {
+                                  "type": [
+                                    "null",
+                                    "integer"
+                                  ]
+                                },
+                                "failed": {
+                                  "type": "integer"
+                                },
+                                "skipped": {
+                                  "type": "integer"
+                                },
+                                "task_ids": {
+                                  "items": {
+                                    "type": "string"
+                                  },
+                                  "type": [
+                                    "null",
+                                    "array"
+                                  ]
+                                },
+                                "task_ids_truncated": {
+                                  "type": "boolean"
+                                }
+                              },
+                              "required": [
+                                "accepted",
+                                "skipped",
+                                "failed",
+                                "counts_complete",
+                                "task_ids",
+                                "task_ids_truncated"
+                              ],
+                              "type": [
+                                "null",
+                                "object"
+                              ]
+                            },
+                            "state": {
+                              "type": "string"
+                            },
+                            "task_id": {
+                              "type": "string"
+                            },
+                            "task_status": {
+                              "type": "string"
+                            },
+                            "uncertain_deliveries": {
+                              "type": "integer"
+                            }
+                          },
+                          "required": [
+                            "state",
+                            "retryable"
+                          ],
+                          "type": [
+                            "null",
+                            "object"
+                          ]
+                        },
+                        "owner": {
+                          "type": "string"
+                        },
+                        "plan": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "action": {
+                              "type": "string"
+                            },
+                            "changes": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "after": {
+                                    "type": "string"
+                                  },
+                                  "before": {
+                                    "type": "string"
+                                  },
+                                  "field": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "field",
+                                  "before",
+                                  "after"
+                                ],
+                                "type": "object"
+                              },
+                              "type": [
+                                "null",
+                                "array"
+                              ]
+                            },
+                            "effect": {
+                              "type": "string"
+                            },
+                            "object": {
+                              "type": "string"
+                            },
+                            "policy_version": {
+                              "type": "string"
+                            },
+                            "requires_approval": {
+                              "type": "boolean"
+                            },
+                            "revision": {
+                              "type": "string"
+                            },
+                            "risk": {
+                              "type": "string"
+                            },
+                            "scope": {
+                              "type": "string"
+                            },
+                            "targets": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "alias": {
+                                    "type": "string"
+                                  },
+                                  "display_name": {
+                                    "type": "string"
+                                  },
+                                  "platform": {
+                                    "type": "string"
+                                  },
+                                  "required": {
+                                    "type": "boolean"
+                                  }
+                                },
+                                "required": [
+                                  "alias",
+                                  "platform",
+                                  "required"
+                                ],
+                                "type": "object"
+                              },
+                              "type": [
+                                "null",
+                                "array"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "action",
+                            "object",
+                            "scope",
+                            "risk",
+                            "revision",
+                            "changes",
+                            "targets",
+                            "effect",
+                            "requires_approval",
+                            "policy_version"
+                          ],
+                          "type": "object"
+                        },
+                        "plan_digest": {
+                          "type": "string"
+                        },
+                        "started_at": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "state": {
+                          "type": "string"
+                        },
+                        "updated_at": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "operation_id",
+                        "plan",
+                        "plan_digest",
+                        "state",
+                        "owner",
+                        "node",
+                        "identity",
+                        "accepted_at",
+                        "expires_at",
+                        "updated_at"
+                      ],
+                      "type": [
+                        "null",
+                        "object"
+                      ]
+                    },
+                    "observed_at": {
+                      "type": "string"
+                    },
+                    "freshness": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Fixed safe rejection/error envelope"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "operation_id": {
+                    "type": "string"
+                  },
+                  "plan_digest": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "operation_id",
+                  "plan_digest"
+                ],
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "WriteToken": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-MCP-Write-Token"
+      },
+      "OwnerToken": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-MCP-Owner-Approval-Token"
+      }
+    }
+  }
+}
