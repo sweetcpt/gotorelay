@@ -169,7 +169,11 @@ func (r StreamlinkRecorder) Record(ctx context.Context, req StreamlinkRequest) (
 	if err != nil {
 		return CompletedRecording{}, fmt.Errorf("reserve recording directory: %w", err)
 	}
-	path := filepath.Join(dir, "recording.ts")
+	stem := "recording"
+	if req.Site == "showroom" {
+		stem = ShowroomRecordingStem(req.Account, time.Now())
+	}
+	path := filepath.Join(dir, stem+".ts")
 	result = CompletedRecording{Site: req.Site, Account: req.Account, ContentID: req.ContentID, Path: path, DeleteAfterDelivery: req.Options.DeleteAfterDelivery}
 	if r.Journal != nil {
 		reserved, reserveErr := r.Journal.ReserveRecording(ctx, result)
@@ -236,7 +240,7 @@ func (r StreamlinkRecorder) Record(ctx context.Context, req StreamlinkRequest) (
 				if exe == "" {
 					exe = "ffmpeg"
 				}
-				dest := filepath.Join(dir, "recording.mp4")
+				dest := filepath.Join(dir, stem+".mp4")
 				_, remuxErr := runner(commandCtx, processrun.Options{ResourceWeight: 60, MaxStdoutBytes: 4096, MaxStderrBytes: 32768}, exe, "-nostdin", "-hide_banner", "-loglevel", "error", "-n", "-i", path, "-map", "0", "-c", "copy", "-movflags", "+faststart", dest)
 				// Match the legacy TS fallback on a failed remux. Never delete the
 				// original or publish partial output after cancellation or low disk.

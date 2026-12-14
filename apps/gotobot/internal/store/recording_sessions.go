@@ -84,7 +84,13 @@ func (s *Store) StageRecording(ctx context.Context, r media.CompletedRecording) 
 	reserved := capturePath(r)
 	if r.OriginalPath != "" {
 		digest, err := hex.DecodeString(r.OriginalSHA256)
-		if err != nil || len(digest) != 32 || r.OriginalSize <= 0 || r.Path != filepath.Join(filepath.Dir(reserved), "recording.mp4") || filepath.Base(reserved) != "recording.ts" {
+		stem := "recording"
+		if r.Site == "showroom" {
+			if at, ok := media.ShowroomRecordingTime(reserved); ok {
+				stem = media.ShowroomRecordingStem(r.Account, at)
+			}
+		}
+		if err != nil || len(digest) != 32 || r.OriginalSize <= 0 || r.Path != filepath.Join(filepath.Dir(reserved), stem+".mp4") || filepath.Base(reserved) != stem+".ts" {
 			return errRecordingConflict
 		}
 	}

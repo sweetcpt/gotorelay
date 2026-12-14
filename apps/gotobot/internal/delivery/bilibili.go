@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -28,6 +29,11 @@ type BiliupUploader struct {
 	DefaultTID     int
 	CommandTimeout time.Duration
 	Credentials    CredentialResolver
+	// Serialize the platform's upload requests and preserve a cooldown across
+	// process restarts. Account aliases must not bypass this protection.
+	CooldownStatePath string
+	uploadMu          sync.Mutex
+	cooldown          biliCooldownState
 	// Tests replace only the subprocess boundary; production uses the real CLI.
 	runUpload        func(context.Context, string, ...string) (string, error)
 	runShow          func(context.Context, string, ...string) (string, error)
@@ -61,6 +67,21 @@ func truncateRunes(value string, limit int) string {
 }
 
 func (u *BiliupUploader) Upload(ctx context.Context, request Request) (Result, error) {
+	u.uploadMu.Lock()
+	defer u.uploadMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
+	nowFn := u.now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	if err := u.loadCooldown(); err != nil {
+		return Result{}, err
+	}
+	if until := u.cooldownUntil(); until.After(nowFn()) {
+		return Result{}, &BilibiliCooldownError{Until: until}
+	}
 	files, err := ValidateRegularFiles(request.Files)
 	if err != nil {
 		return Result{}, err
@@ -82,10 +103,6 @@ func (u *BiliupUploader) Upload(ctx context.Context, request Request) (Result, e
 		}
 		request.CoverPath = covers[0]
 	}
-	nowFn := u.now
-	if nowFn == nil {
-		nowFn = time.Now
-	}
 	args, title, err := BuildBiliupUploadArgs(accountConfig, u.DefaultTID, request, files, nowFn().UTC())
 	if err != nil {
 		return Result{}, err
@@ -105,6 +122,13 @@ func (u *BiliupUploader) Upload(ctx context.Context, request Request) (Result, e
 	}
 	output, err := runUpload(commandCtx, u.Path, args...)
 	if err != nil {
+		if errors.Is(err, errBiliPreuploadLimit) {
+			until, saveErr := u.startCooldown(nowFn())
+			if len(files) == 1 && saveErr == nil {
+				return Result{}, &BilibiliCooldownError{Until: until}
+			}
+			return Result{}, UncertainCommandOutcome("biliup", "rate limit with unverified submission or cooldown state")
+		}
 		return Result{}, UncertainCommandOutcome("biliup", "command failed")
 	}
 	bv, err := parseBiliupSubmit(output)
@@ -130,6 +154,12 @@ func (u *BiliupUploader) Upload(ctx context.Context, request Request) (Result, e
 	}
 	result.RemoteState = strconv.Itoa(state)
 	result.ReceiptVerifiedAt = time.Now().UTC()
+	if u.cooldown.Level != 0 {
+		u.cooldown = biliCooldownState{}
+		// A failed reset cannot authorize another upload: the persisted deadline
+		// has already expired, and a future read retains the safer old level.
+		_ = u.saveCooldown()
+	}
 	if seasonID := strings.TrimSpace(request.SeasonID); seasonID != "" && result.ExternalID != "" {
 		colRes := u.AddToSeasonWithConfig(ctx, accountConfig, result.ExternalID, seasonID)
 		result.CollectionStatus = colRes.Status
@@ -245,7 +275,18 @@ func parseBiliupSubmit(output string) (string, error) {
 }
 
 func runBiliupUpload(ctx context.Context, path string, args ...string) (string, error) {
-	return runCommandWithEnv(ctx, append(os.Environ(), "RUST_LOG=biliup::uploader::bilibili=info"), path, args...)
+	result, err := processrun.RunWithOptions(ctx, processrun.Options{
+		Env:            append(os.Environ(), "RUST_LOG=biliup::uploader::bilibili=info"),
+		CombinedOutput: true, MaxCombinedBytes: maxCommandOutput, ResourceWeight: 50,
+	}, path, args...)
+	if err != nil {
+		var procErr *processrun.Error
+		if errors.As(err, &procErr) && procErr.Kind == processrun.ErrorExit && provenBiliPreuploadLimit(result.Combined) {
+			return "", errBiliPreuploadLimit
+		}
+		return "", errors.New("delivery command failed")
+	}
+	return strings.TrimSpace(result.Combined), nil
 }
 
 func runBiliupShow(ctx context.Context, path string, args ...string) (string, error) {

@@ -217,6 +217,7 @@ func main() {
 	accountCredentials := credentials.AccountMaterializer{Store: accountStore, Resolver: credentialResolver}
 	uploadRegistry := deliveryruntime.NewRegistry()
 	biliupUploader := deliveryruntime.NewBiliupUploaderWithTimeout(cfg.BiliupPath, cfg.BiliupAccountDir, cfg.BiliupDefaultTID, cfg.DeliveryCommandTimeout)
+	biliupUploader.CooldownStatePath = filepath.Join(cfg.StateDir, "bilibili_cooldown.json")
 	biliupUploader.SetCredentialResolver(accountCredentials)
 	uploadRegistry.Register(tasks.PlatformBilibili, biliupUploader)
 	// The native uploader uses the same explicitly selected account credential

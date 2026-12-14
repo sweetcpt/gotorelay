@@ -20,16 +20,16 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"gotobot/internal/config/site"
 	deliveryruntime "gotobot/internal/delivery"
-	"gotobot/internal/media/download"
-	"gotobot/internal/media"
 	"gotobot/internal/delivery/notifyfmt"
+	"gotobot/internal/delivery/telegram"
+	"gotobot/internal/media"
+	"gotobot/internal/media/download"
 	"gotobot/internal/media/processrun"
 	"gotobot/internal/scheduler/queue"
-	"gotobot/internal/config/site"
 	"gotobot/internal/scheduler/taskqueue"
 	"gotobot/internal/scheduler/tasks"
-	"gotobot/internal/delivery/telegram"
 )
 
 type RecentStore interface {
@@ -302,6 +302,9 @@ func (w *Worker) ProcessForward(ctx context.Context, task *tasks.Task) error {
 	}
 	warning, err := w.deliverResult(ctx, task, result, task.MediaPaths, task.Text, "开始转发本地文件", "转发完成", "转发失败")
 	if err != nil {
+		if errors.Is(err, errDeliveryDeferred) {
+			return nil
+		}
 		task.Status = tasks.StatusFailed
 		task.Error = err.Error()
 		task.Warning = warning
@@ -733,10 +736,24 @@ func renderDeliveryTemplate(template string, task tasks.Task, delivery tasks.Del
 	if person == "" {
 		person = source.Account
 	}
+	stamp := time.Now()
+	legacyTitle := ""
+	if source.Site == "showroom" && task.ProducerID == "native-recording" {
+		// New captures carry their JST timestamp in the durable file name.
+		// Older staged captures can only use the original task creation time.
+		stamp = task.CreatedAt.In(time.FixedZone("JST", 9*60*60))
+		if len(task.MediaPaths) == 1 {
+			if at, ok := media.ShowroomRecordingTime(task.MediaPaths[0]); ok {
+				stamp = at
+			}
+		}
+		legacyTitle = stamp.Format("20060102 150405")
+		template = strings.ReplaceAll(template, "{title}", legacyTitle)
+	}
 	pairs := []string{
 		"{person}", person,
-		"{date}", time.Now().Format("2006-01-02"),
-		"{datetime}", time.Now().Format("2006-01-02 15:04:05"),
+		"{date}", stamp.Format("2006-01-02"),
+		"{datetime}", stamp.Format("2006-01-02 15:04:05"),
 		"{site}", source.Site,
 		"{account}", source.Account,
 		"{content_id}", source.ContentID,
@@ -936,7 +953,11 @@ func (w *Worker) deliverResult(ctx context.Context, task *tasks.Task, result dow
 			} else {
 				title := renderDeliveryTemplate(delivery.TitleTemplate, *task, *delivery)
 				if title == "" {
-					title = renderDeliveryTemplate("【{person}】{site} {date}", *task, *delivery)
+					fallback := "【{person}】{site} {date}"
+					if task.RoutingSource().Site == "showroom" && task.ProducerID == "native-recording" {
+						fallback = "【{person}】SHOWROOM {title}"
+					}
+					title = renderDeliveryTemplate(fallback, *task, *delivery)
 				}
 				description := renderDeliveryTemplate(delivery.Description, *task, *delivery)
 				sourceURL := deliverySourceURL(*task, *delivery)
@@ -1013,6 +1034,10 @@ func (w *Worker) deliverResult(ctx context.Context, task *tasks.Task, result dow
 		}
 
 		if deliveryErr != nil {
+			var cooldown *deliveryruntime.BilibiliCooldownError
+			if platform == tasks.PlatformBilibili && errors.As(deliveryErr, &cooldown) && delivery.ExternalID == "" && delivery.ExternalURL == "" && len(delivery.RemotePaths) == 0 && delivery.ReceiptVerifiedAt.IsZero() && w.deferBilibiliForward(ctx, task, index, previousDelivery, cooldown.Until, cooldown.Error()) {
+				return cooldown.Error(), errDeliveryDeferred
+			}
 			delivery.UpdatedAt = time.Now().UTC()
 			if deliveryruntime.IsUncertain(deliveryErr) {
 				// The publish outcome cannot be proven either way (for example
