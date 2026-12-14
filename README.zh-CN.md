@@ -57,10 +57,11 @@ flowchart LR
   RECEIPTS --> RECON["结果对账"]
   RECEIPTS --> JANITOR["保留策略与安全清理"]
 
-  CONTROL["HTTP API 与 WebUI"] -.-> COLLECT
-  CONTROL -.-> LEDGER
+  OPS["共享运维与来源控制"] --> COLLECT
+  OPS --> LEDGER
+  CONTROL["HTTP API 与 WebUI"] -.-> OPS
   MCP["可选 MCP Adapter"] --> MCPAPI["仅本机 MCP API"]
-  MCPAPI -.-> CONTROL
+  MCPAPI -.-> OPS
 ```
 
 ## 为长期运行设计的可靠性机制
@@ -88,12 +89,24 @@ ChatGPT 本地适配器和工作流契约见 [ChatGPT 集成说明](integrations
 
 **环境要求：** Go 1.26.12 或更新版本。部分扩展测试和 WebUI 检查需要 Python 3.11、Node.js。只有启用对应来源或录制功能时，才需要安装 `gallery-dl`、`yt-dlp`、FFmpeg、FFprobe 或 Streamlink。
 
-1. 克隆仓库，将示例配置复制到仓库之外的私有目录。
-2. 填写必需凭据、来源定义和投递规则。不要把 Token、Cookie 或运行时数据提交到 Git。
-3. 在仓库根目录启动 GotoBot：
+1. 克隆仓库：
 
 ```sh
+git clone https://github.com/sweetcpt/gotorelay.git
+cd gotorelay
+```
+
+2. 在仓库之外创建私有配置目录：
+
+```sh
+mkdir -p /path/to/private
 cp configs/examples/go.yaml /path/to/private/config.yaml
+```
+
+3. 根据启用的集成填写所需凭据、来源定义和投递规则。不要把 Token、Cookie 或运行时数据提交到 Git。
+4. 在仓库根目录启动 GotoBot：
+
+```sh
 go -C apps/gotobot run -mod=readonly ./cmd/gotobot -config /path/to/private/config.yaml
 ```
 
