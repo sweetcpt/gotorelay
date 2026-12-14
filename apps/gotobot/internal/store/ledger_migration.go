@@ -89,6 +89,37 @@ func projectionState(ctx context.Context, tx *sql.Tx, kind LegacyKind) (string, 
 	return digest, expected, -1, nil
 }
 
+// Older ledgers allowed a new task after cleanup. Preserve each completed
+// occurrence and its raw evidence. The first ID in projection order reserves
+// the original key, so a retry cannot enqueue a new delivery.
+func legacyHistoryKey(ctx context.Context, tx *sql.Tx, record tasks.Record, key string) (string, error) {
+	if record.Status != tasks.StatusCleaned || record.Queue.State != tasks.QueueCompleted ||
+		record.Task.ProducerID != "" || record.Task.ExternalKey != "" || record.DedupeKey != key ||
+		strings.TrimSpace(record.RequestFingerprint) == "" {
+		return key, nil
+	}
+	var raw string
+	err := tx.QueryRowContext(ctx, `SELECT payload_json FROM tasks WHERE dedupe_key=?`, key).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return key, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	var previous tasks.Record
+	if err = json.Unmarshal([]byte(raw), &previous); err != nil {
+		return "", err
+	}
+	if previous.ID == record.ID || previous.DedupeKey != key || previous.Status != tasks.StatusCleaned ||
+		previous.Queue.State != tasks.QueueCompleted || previous.Task.ProducerID != "" || previous.Task.ExternalKey != "" ||
+		previous.RequestFingerprint != record.RequestFingerprint || previous.Task.RoutingSource() != record.Task.RoutingSource() ||
+		previous.Task.Kind != record.Task.Kind {
+		return "", errors.New("incompatible legacy task identities share a dedupe key")
+	}
+	digest := sha256.Sum256([]byte(record.ID))
+	return "legacy-cleaned:" + hex.EncodeToString(digest[:]), nil
+}
+
 func projectLegacyTaskRecord(ctx context.Context, tx *sql.Tx, key, raw string) error {
 	var record tasks.Record
 	if err := json.Unmarshal([]byte(raw), &record); err != nil {
@@ -152,6 +183,14 @@ func projectLegacyTaskRecord(ctx context.Context, tx *sql.Tx, key, raw string) e
 		}
 	}
 	status := aggregateLegacyTaskStatus(mapped)
+	if status == "delivered" && record.Status == tasks.StatusCleaned {
+		status = "cleaned"
+	}
+	var keyErr error
+	dedupe, keyErr = legacyHistoryKey(ctx, tx, record, dedupe)
+	if keyErr != nil {
+		return keyErr
+	}
 	queueState := record.Queue.State
 	if queueState == "" {
 		queueState = tasks.QueuePending

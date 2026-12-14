@@ -10,7 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"gotobot/internal/collector"
@@ -29,6 +32,8 @@ type Config struct {
 }
 
 type Collector struct {
+	native     bool
+	resolved   atomic.Uint64
 	roomID     string
 	statusPath string
 	client     *restfeed.Client
@@ -41,8 +46,13 @@ func NewCollector(cfg Config) (*Collector, error) {
 	if roomID == "" {
 		return nil, errors.New("Showroom room ID is required")
 	}
-	if strings.TrimSpace(cfg.StatusURL) == "" {
-		return nil, errors.New("Showroom status URL is required")
+	native := strings.TrimSpace(cfg.StatusURL) == ""
+	if native {
+		if cfg.StatusPath != "" || strings.ContainsAny(roomID, "/?#\\") || roomID == "." || roomID == ".." {
+			return nil, errors.New("invalid Showroom room key or missing custom status URL")
+		}
+		cfg.StatusURL = "https://www.showroom-live.com"
+		cfg.TargetURL = cfg.StatusURL + "/r/" + url.PathEscape(roomID)
 	}
 	if cfg.StatusPath == "" {
 		cfg.StatusPath = "/"
@@ -54,7 +64,44 @@ func NewCollector(cfg Config) (*Collector, error) {
 	if err != nil {
 		return nil, fmt.Errorf("Showroom status client: %w", err)
 	}
-	return &Collector{roomID: roomID, statusPath: cfg.StatusPath, client: client, targetURL: strings.TrimSpace(cfg.TargetURL), recorder: cfg.Recorder}, nil
+	return &Collector{native: native, roomID: roomID, statusPath: cfg.StatusPath, client: client, targetURL: strings.TrimSpace(cfg.TargetURL), recorder: cfg.Recorder}, nil
+}
+
+func (c *Collector) status(ctx context.Context) (map[string]json.RawMessage, error) {
+	c.client.BeginRun()
+	path := c.statusPath
+	var query url.Values
+	if c.native {
+		id := c.resolved.Load()
+		if id == 0 {
+			var room map[string]json.RawMessage
+			if err := c.client.GetJSON(ctx, "/api/room/status", url.Values{"room_url_key": {c.roomID}}, &room); err != nil {
+				return nil, err
+			}
+			n, err := strconv.ParseUint(stringValue(room, "room_id"), 10, 64)
+			if err != nil || n == 0 {
+				return nil, errors.New("invalid Showroom room_id")
+			}
+			id = n
+			c.resolved.Store(id)
+		}
+		path = "/api/live/live_info"
+		query = url.Values{"room_id": {strconv.FormatUint(id, 10)}}
+	}
+	var raw map[string]json.RawMessage
+	if err := c.client.GetJSON(ctx, path, query, &raw); err != nil {
+		return nil, err
+	}
+	raw = flattenData(raw)
+	if c.native {
+		switch stringValue(raw, "live_status") {
+		case "1", "2":
+			raw["is_onlive"] = json.RawMessage(strconv.FormatBool(stringValue(raw, "live_status") == "2"))
+		default:
+			return nil, errors.New("unknown Showroom live_status")
+		}
+	}
+	return raw, nil
 }
 
 func (c *Collector) SourceKey() string {
@@ -68,11 +115,10 @@ func (c *Collector) Fetch(ctx context.Context, stored collectors.CollectorState)
 	if c == nil || c.client == nil {
 		return collectors.FetchResult{}, errors.New("Showroom collector is not configured")
 	}
-	var raw map[string]json.RawMessage
-	if err := c.client.GetJSON(ctx, c.statusPath, nil, &raw); err != nil {
+	raw, err := c.status(ctx)
+	if err != nil {
 		return collectors.FetchResult{}, err
 	}
-	raw = flattenData(raw)
 	online, found := boolValue(raw, "is_onlive", "isOnLive", "onlive", "live")
 	if !found {
 		return collectors.FetchResult{}, errors.New("Showroom response did not contain live status")
@@ -100,7 +146,7 @@ func (c *Collector) Fetch(ctx context.Context, stored collectors.CollectorState)
 	state.LiveID = liveID
 	state.WasLive = true
 	recordURL := stringValue(raw, "url", "room_url")
-	if recordURL == "" {
+	if c.native || recordURL == "" {
 		recordURL = c.targetURL
 	}
 	if c.recorder != nil {
