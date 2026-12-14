@@ -74,8 +74,12 @@ jobs:
           test "$GITHUB_REF" = refs/heads/master
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test -z "$(git status --porcelain)"
-          test "$(git rev-list HEAD --max-parents=0 | sort -u)" = 87681c17f538642974da6bf3c4b5be43452094d2
-          python -c 'import json; m=json.load(open("RELEASE_SOURCE.json")); assert m["internal_source_commit"] == "ed12ed5edbfe808a33331c1f5914c3bab2751636"'
+          # The public repository was independently exported on 2026-12-14.
+          # Pin its audited immutable root, not an earlier export's HEAD.
+          root=e064da7011122dc8e2662090834be63e5a9891e9
+          test "$(git rev-list HEAD --max-parents=0 | sort -u)" = "$root"
+          git show "$root:RELEASE_SOURCE.json" | python -c 'import json,sys; m=json.load(sys.stdin); assert m["internal_source_commit"] == "70d888e283c98ad1858824b94bc248bfff5bc7e7" and m["schema_version"] == 1'
+          python -c 'import json,re; m=json.load(open("RELEASE_SOURCE.json")); assert m["schema_version"] == 1 and m["history_policy"] == "independent-single-root-commit" and re.fullmatch(r"[0-9a-f]{40}", m["internal_source_commit"])'
           gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$GITHUB_SHA&event=push&per_page=100" > "$RUNNER_TEMP/checks.json"
           for workflow in .github/workflows/ci.yml .github/workflows/security.yml; do
             jq -e --arg path "$workflow" --arg sha "$GITHUB_SHA" '[.workflow_runs[] | select(.path == $path and .head_sha == $sha and .head_branch == "master" and .event == "push")] | sort_by(.id) | last | .status == "completed" and .conclusion == "success"' "$RUNNER_TEMP/checks.json" > /dev/null
