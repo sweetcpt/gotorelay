@@ -57,10 +57,11 @@ flowchart LR
   RECEIPTS --> RECON["Reconciliation"]
   RECEIPTS --> JANITOR["Retention and safe cleanup"]
 
-  CONTROL["HTTP API and WebUI"] -.-> COLLECT
-  CONTROL -.-> LEDGER
+  OPS["Shared operations and source control"] --> COLLECT
+  OPS --> LEDGER
+  CONTROL["HTTP API and WebUI"] -.-> OPS
   MCP["Optional MCP adapter"] --> MCPAPI["Loopback MCP endpoint"]
-  MCPAPI -.-> CONTROL
+  MCPAPI -.-> OPS
 ```
 
 ## Built for reliable, long-running workflows
@@ -88,12 +89,24 @@ See the [ChatGPT integration](integrations/chatgpt/README.md) for its local adap
 
 **Requirements:** Go 1.26.12 or later. Python 3.11 and Node.js are needed for parts of the extended test and WebUI checks. Install `gallery-dl`, `yt-dlp`, FFmpeg, FFprobe, or Streamlink only when an enabled source or recorder requires them.
 
-1. Clone the repository and copy the example configuration to a private location outside the checkout.
-2. Fill in the required credentials, source definitions, and destination rules. Keep tokens, cookies, and runtime state out of Git.
-3. Start GotoBot from the repository root:
+1. Clone the repository:
 
 ```sh
+git clone https://github.com/sweetcpt/gotorelay.git
+cd gotorelay
+```
+
+2. Create a private configuration outside the checkout:
+
+```sh
+mkdir -p /path/to/private
 cp configs/examples/go.yaml /path/to/private/config.yaml
+```
+
+3. Fill in the credentials, source definitions, and destination rules required by your enabled integrations. Keep tokens, cookies, and runtime state out of Git.
+4. Start GotoBot from the repository root:
+
+```sh
 go -C apps/gotobot run -mod=readonly ./cmd/gotobot -config /path/to/private/config.yaml
 ```
 
