@@ -21,7 +21,7 @@ GotoRelay is a Go-based, self-hosted media automation system. It brings source m
 
 ## Key features
 
-- **Native source collection** — monitor X, Instagram, TikTok, YouTube, ME LINK, and JOY LINK accounts.
+- **Native source collection** — monitor X, Instagram, TikTok, YouTube, and other configured LINK sources.
 - **Live recording** — detect and record SHOWROOM and TikTok LIVE sessions, with optional Streamlink workflows.
 - **Persistent task runtime** — use SQLite for the task ledger, queue state, collector archive, and replay cache.
 - **Per-destination delivery receipts** — track the outcome of each target independently instead of treating a multi-target task as one success or failure.
@@ -35,10 +35,10 @@ GotoRelay is a Go-based, self-hosted media automation system. It brings source m
 | Role | Integrations |
 | --- | --- |
 | Content collection | X · Instagram · TikTok · YouTube |
-| LINK sources | ME LINK · JOY LINK |
+| Additional sources | Other configured LINK sources |
 | Live monitoring and recording | SHOWROOM · TikTok LIVE · Streamlink (optional) |
 | Media delivery and storage | Telegram · Bilibili · AcFun · OpenList |
-| Optional group delivery | QQ LINK for cached ME LINK / JOY LINK posts |
+| Optional group delivery | QQ LINK for cached posts from configured LINK sources |
 
 External tools are only required by the integrations that use them: `yt-dlp`, `gallery-dl`, FFmpeg, FFprobe, and Streamlink.
 
