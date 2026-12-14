@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -69,7 +70,9 @@ wait "$child"
 	stat := filepath.Join("/proc", child, "stat")
 	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); {
 		raw, err := os.ReadFile(stat)
-		if errors.Is(err, os.ErrNotExist) {
+		// Linux can return ESRCH rather than ENOENT when a process exits
+		// during the /proc lookup. Both mean this child no longer exists.
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
 			return
 		}
 		if err != nil {
