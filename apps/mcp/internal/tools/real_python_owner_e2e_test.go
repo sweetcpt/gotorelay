@@ -185,8 +185,12 @@ func TestRealPythonOwnerE2E(t *testing.T) {
 			}
 
 			caps := call("list_action_capabilities", nil, false)
-			if len(caps["actions"].([]any)) != 26 {
-				t.Fatal("baseline actions missing")
+			actions := make(map[string]bool)
+			for _, entry := range caps["actions"].([]any) {
+				actions[entry.(map[string]any)["action"].(string)] = true
+			}
+			if len(actions) != 27 || !actions["run_collector"] || !actions["recover_instagram_pool"] {
+				t.Fatalf("unexpected action capabilities: count=%d", len(actions))
 			}
 			sourcePage := call("list_sources", nil, false)
 			aliases := map[string]string{}
