@@ -1,153 +1,125 @@
 <div align="center">
-  <h1>GotoRelay</h1>
-  <p><strong>从内容发现、直播录制，到可核验的跨平台分发。</strong></p>
-  <p>一套自托管媒体自动化系统，把采集、下载、录制、任务调度和多目标投递组织成可追踪、可恢复的工作流。</p>
-  <p>
-    <a href="README.md">English</a> ·
-    <a href="docs/architecture.md">架构</a> ·
-    <a href="docs/configuration.md">配置</a> ·
-    <a href="docs/deployment.md">部署</a> ·
-    <a href="CHANGELOG.md">更新记录</a>
-  </p>
-  <p>
-    <img alt="Go 1.26.12" src="https://img.shields.io/badge/Go-1.26.12-00ADD8?logo=go&logoColor=white">
-    <img alt="SQLite" src="https://img.shields.io/badge/Storage-SQLite-003B57?logo=sqlite&logoColor=white">
-    <img alt="GPL 3.0" src="https://img.shields.io/badge/License-GPL--3.0-blue.svg">
-  </p>
+
+# GotoRelay
+
+**自托管媒体采集、直播录制与可核验的跨平台分发系统。**
+
+将内容监控、直播录制、媒体处理、任务调度和多目标投递整合为一套可靠的工作流，并保留完整状态与投递证据。
+
+[English](README.md) · [文档](docs/configuration.md) · [架构](docs/architecture.md) · [部署](docs/deployment.md) · [问题反馈](https://github.com/sweetcpt/gotorelay/issues) · [安全政策](SECURITY.md)
+
+[![CI](https://img.shields.io/github/actions/workflow/status/sweetcpt/gotorelay/ci.yml?branch=master&label=CI)](https://github.com/sweetcpt/gotorelay/actions/workflows/ci.yml)
+[![Security checks](https://img.shields.io/github/actions/workflow/status/sweetcpt/gotorelay/security.yml?branch=master&label=Security)](https://github.com/sweetcpt/gotorelay/actions/workflows/security.yml)
+![Go](https://img.shields.io/badge/Go-1.26.12-00ADD8?logo=go&logoColor=white)
+![SQLite](https://img.shields.io/badge/Storage-SQLite-003B57?logo=sqlite&logoColor=white)
+[![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
+[![GitHub stars](https://img.shields.io/github/stars/sweetcpt/gotorelay?style=social)](https://github.com/sweetcpt/gotorelay/stargazers)
+
 </div>
 
-## 它能做什么
+GotoRelay 是一套基于 Go 的自托管媒体自动化系统，将来源监控、直播录制、媒体处理、任务调度和多目标分发整合在一起，并提供持久化状态与可核验的投递结果。
 
-GotoRelay 将分散的采集器、下载器、录制器和上传器整合为一条自托管媒体处理流水线：
+## 主要功能
 
-1. **发现内容**：监控配置好的账号、帖子和直播间。
-2. **采集与录制**：获取媒体，并保留稳定的来源身份和历史记录。
-3. **调度任务**：通过持久化 SQLite 任务账本安排下载与投递。
-4. **分发与核验**：独立跟踪每个目标的结果，对未确认的结果进行对账。
+- **原生内容采集**：监控 X、Instagram、TikTok、YouTube、ME LINK 和 JOY LINK 账号。
+- **直播录制**：检测并录制 SHOWROOM、TikTok LIVE，可选使用 Streamlink 工作流。
+- **持久化任务运行时**：使用 SQLite 保存任务账本、队列状态、采集归档和回放缓存。
+- **逐目标投递回执**：独立跟踪每个投递目标的结果，不把多目标任务简单合并为一个成功或失败状态。
+- **先对账，再重试**：远端结果不确定时保留证据，不盲目重新发送，避免重复发布。
+- **受控媒体清理**：删除托管文件前检查投递回执、文件所有权、指纹和保留策略。
+- **运维控制**：通过 WebUI 和 HTTP API 管理来源、路由、账号、优先级和任务状态。
+- **Agent 集成**：可选向本地 AI 客户端提供 MCP 工具，默认只读。
 
-| 环节 | 可配置的平台与组件 |
+## 支持的集成
+
+| 用途 | 平台与组件 |
 | --- | --- |
-| 内容采集 | X、Instagram、TikTok、YouTube、ME LINK、JOY LINK |
-| 直播监控与录制 | SHOWROOM、TikTok LIVE、可选 Streamlink |
-| 分发与存储 | Telegram、Bilibili、AcFun、OpenList、可选 QQ LINK |
+| 内容采集 | X · Instagram · TikTok · YouTube |
+| LINK 来源 | ME LINK · JOY LINK |
+| 直播监控与录制 | SHOWROOM · TikTok LIVE · Streamlink（可选） |
+| 媒体分发与存储 | Telegram · Bilibili · AcFun · OpenList |
+| 可选群组投递 | 将缓存的 ME LINK / JOY LINK 内容投递到绑定的 QQ 群（QQ LINK） |
 
-根据启用的来源和录制方式，可能需要安装 `gallery-dl`、`yt-dlp`、FFmpeg、FFprobe 或 Streamlink。只需安装实际使用的组件。
+只有启用的工作流需要对应外部工具：`yt-dlp`、`gallery-dl`、FFmpeg、FFprobe 和 Streamlink。
 
 ## 工作流程
 
-```mermaid
-flowchart LR
-  subgraph Sources["内容来源"]
-    SOCIAL["X · Instagram · TikTok · YouTube"]
-    LINK["ME LINK · JOY LINK"]
-    LIVE["SHOWROOM · TikTok LIVE · Streamlink"]
-  end
+<div align="center">
 
-  SOCIAL --> COLLECT["Go 管理的采集器与录制器"]
-  LINK --> COLLECT
-  LIVE --> COLLECT
+**发现内容** → **采集 / 录制** → **持久化** → **调度** → **投递** → **核验与对账**
 
-  COLLECT --> ARCHIVE[("SQLite 归档与回放缓存")]
-  COLLECT --> PLAN["任务规划"]
-  PLAN --> LEDGER[("SQLite 任务账本")]
-  LEDGER --> DISPATCH["有界调度器"]
-  DISPATCH --> WORKER["下载 · 校验 · 处理"]
-  WORKER --> TARGETS["Telegram · Bilibili · AcFun · OpenList · QQ LINK"]
-  TARGETS --> RECEIPTS["逐目标投递回执"]
-  RECEIPTS --> RECON["结果对账"]
-  RECEIPTS --> JANITOR["保留策略与安全清理"]
+<sub>来源身份与投递状态相互独立；每个目标都会单独跟踪。</sub>
 
-  OPS["共享运维与来源控制"] --> COLLECT
-  OPS --> LEDGER
-  CONTROL["HTTP API 与 WebUI"] -.-> OPS
-  MCP["可选 MCP Adapter"] --> MCPAPI["仅本机 MCP API"]
-  MCPAPI -.-> OPS
-```
+</div>
 
-## 为长期运行设计的可靠性机制
-
-- **稳定去重**：使用 `platform / account / content_id` 标识来源内容，不依赖临时下载 URL。
-- **持久化状态**：SQLite 保存任务、队列、归档和回放状态，进程重启后可以恢复。
-- **逐目标跟踪**：每个投递目标都有独立状态和回执，一个目标成功不会掩盖另一个目标失败。
-- **不盲目重试**：远端结果不确定时保留证据并进入对账流程，不自动重复发送。
-- **安全清理**：只有满足必要回执、文件所有权、指纹和保留期限检查后，才允许回收托管媒体。
-- **资源控制**：有界调度、传输优先级、上传限制和磁盘检查，让长期运行更可控。
-
-## 管理界面与 Agent 集成
-
-| 接口 | 默认地址 | 用途 |
-| --- | --- | --- |
-| Producer HTTP API | `127.0.0.1:8765` | 接收已配置生产者提交的任务 |
-| 运维 WebUI | `127.0.0.1:8766` | 管理来源绑定、路由、账号、任务和投递状态 |
-| MCP API | `127.0.0.1:8767` | 可选的本机 Agent 接口，默认关闭 |
-
-独立适配器位于 [`apps/mcp/`](apps/mcp/)，默认提供 **42 个带类型定义的只读工具**。另外六个操作工具必须显式启用，并受到服务端 scope、grant 和独立 Owner 审批约束。MCP 服务端只允许监听 loopback。
-
-ChatGPT 本地适配器和工作流契约见 [ChatGPT 集成说明](integrations/chatgpt/README.md)。
+组件边界、运行时所有权、SQLite 设计和恢复机制见[架构文档](docs/architecture.md)。
 
 ## 快速开始
 
-**环境要求：** Go 1.26.12 或更新版本。部分扩展测试和 WebUI 检查需要 Python 3.11、Node.js。只有启用对应来源或录制功能时，才需要安装 `gallery-dl`、`yt-dlp`、FFmpeg、FFprobe 或 Streamlink。
+**环境要求：** Go 1.26.12 或更新版本。Python 3.11 用于可选辅助工具和部分扩展测试；WebUI 浏览器检查需要 Node.js。
 
-1. 克隆仓库：
+以下示例适用于 Linux、macOS 和 WSL，请在仓库根目录执行。
 
 ```sh
 git clone https://github.com/sweetcpt/gotorelay.git
 cd gotorelay
+
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/gotorelay"
+mkdir -p "$CONFIG_DIR"
+cp configs/examples/go.yaml "$CONFIG_DIR/config.yaml"
 ```
 
-2. 在仓库之外创建私有配置目录：
+编辑私有配置，根据要启用的集成填写凭据、来源定义和投递目标。示例文件只是配置模板，不能直接用于启动。请将凭据和运行时数据保存在仓库之外。
+
+仅在启用的工作流需要时安装 `yt-dlp`、`gallery-dl`、FFmpeg、FFprobe 或 Streamlink。然后启动 GotoBot：
 
 ```sh
-mkdir -p /path/to/private
-cp configs/examples/go.yaml /path/to/private/config.yaml
+go -C apps/gotobot run -mod=readonly ./cmd/gotobot -config "$CONFIG_DIR/config.yaml"
 ```
 
-3. 根据启用的集成填写所需凭据、来源定义和投递规则。不要把 Token、Cookie 或运行时数据提交到 Git。
-4. 在仓库根目录启动 GotoBot：
+Producer API 和运维 WebUI 默认只监听本机回环地址。既有实例在修改路径或升级前，应先阅读[数据目录规范](docs/data-directory.md)、[数据迁移与恢复](docs/data-migration.md)和[部署指南](docs/deployment.md)。
 
-```sh
-go -C apps/gotobot run -mod=readonly ./cmd/gotobot -config /path/to/private/config.yaml
-```
+## 运维与 Agent 接入
 
-启动后，程序会激活配置中启用的集成。API 和 WebUI 默认只监听本机回环地址。设置 `GOTORELAY_DATA_DIR` 可以将配置、状态、缓存、媒体和备份统一放在一个数据根目录；既有部署在显式迁移前仍保留原路径。
+| 接口 | 默认地址 | 用途 |
+| --- | --- | --- |
+| Producer HTTP API | `127.0.0.1:8765` | 接收已配置生产者提交的任务 |
+| 运维 WebUI | `127.0.0.1:8766` | 管理来源、路由、账号、任务和投递状态 |
+| MCP API | `127.0.0.1:8767` | 可选的本地 Agent 接口，默认关闭 |
 
-部署现有实例前，请先阅读[配置说明](docs/configuration.md)、[数据目录规范](docs/data-directory.md)、[数据迁移与恢复](docs/data-migration.md)和[部署指南](docs/deployment.md)。
+独立适配器位于 [`apps/mcp/`](apps/mcp/)，默认提供 **42 个带类型定义的只读工具**。额外的操作模式必须显式启用，使用独立鉴权，并受到服务端 scope、grant 和 Owner 审批约束。MCP 服务端只允许监听 loopback。
 
-## 构建与测试
+本地适配器配置、工具契约和验收测试见 [ChatGPT 集成指南](integrations/chatgpt/README.md)。
 
-在仓库根目录执行核心 Go 检查：
+## 文档
+
+| 文档 | 内容 |
+| --- | --- |
+| [架构](docs/architecture.md) | 组件、运行时边界、存储与恢复机制 |
+| [配置](docs/configuration.md) | 来源、凭据、投递目标和运行时选项 |
+| [部署](docs/deployment.md) | 发布暂存、安装、升级和回滚 |
+| [数据目录](docs/data-directory.md) | 运行时数据布局与路径解析 |
+| [数据迁移与恢复](docs/data-migration.md) | 旧数据迁移、校验和恢复 |
+| [Instagram 安全采集](docs/instagram-safe-collection.md) | 会话所有权与安全采集工作流 |
+| [传输优先级](docs/transfer-priority.md) | 下载与上传调度优先级 |
+| [故障排查](docs/troubleshooting.md) | 常见运维检查 |
+| [开发](docs/development.md) | 测试、验收检查和本地构建 |
+| [发布安全](docs/release-security.md) | 发布来源证明与校验 |
+
+## 开发
+
+在仓库根目录运行核心 Go 检查：
 
 ```sh
 go -C apps/gotobot test -mod=readonly ./...
 go -C apps/gotobot vet -mod=readonly ./...
-
-out="$(mktemp -d)"
-go -C apps/gotobot build -mod=readonly -trimpath -o "$out/gotobot" ./cmd/gotobot
-go -C apps/gotobot build -mod=readonly -trimpath -o "$out/gotorelay-data" ./cmd/gotorelay-data
 go -C apps/mcp test -mod=readonly ./...
-go -C apps/mcp build -mod=readonly -trimpath -o "$out/gotorelay-mcp" ./cmd/gotorelay-mcp
 ```
 
-[开发文档](docs/development.md)包含 Python 测试依赖、SQLite 集成验收、浏览器检查和跨平台构建说明。测试使用 fixture 与临时状态，不需要向真实账号发布内容。
-
-## 仓库结构
-
-| 路径 | 职责 |
-| --- | --- |
-| [`apps/gotobot/`](apps/gotobot/) | Go 运行时、采集器、调度器、SQLite 存储、投递 Worker、HTTP API 和内嵌 WebUI |
-| [`apps/mcp/`](apps/mcp/) | 独立 MCP Adapter |
-| [`services/monitor/`](services/monitor/) | 可选 Python 辅助工具：凭据、受限媒体处理和共享会话工作流 |
-| [`services/showroom/`](services/showroom/) · [`services/streamlink/`](services/streamlink/) | 旧集成与兼容性测试夹具 |
-| [`configs/examples/`](configs/examples/) | 不含凭据的配置模板 |
-| [`deploy/`](deploy/) | 发布包暂存、校验和部署工具 |
-| [`integrations/chatgpt/`](integrations/chatgpt/) | ChatGPT 本地适配器配置、Skills 和验收测试 |
-| [`docs/`](docs/) | 架构、配置、开发、部署和运维文档 |
+完整验收还包括 Python 组件测试、SQLite 集成测试和浏览器检查。依赖及具体命令见[开发文档](docs/development.md)。测试使用 fixture 和临时状态，不会向真实账号发布内容。
 
 ## 贡献与许可
 
-- [贡献指南](CONTRIBUTING.md)
-- [安全政策](SECURITY.md)
-- [更新记录](CHANGELOG.md)
+欢迎提交 Issue 和 Pull Request。提交变更前请阅读[贡献指南](CONTRIBUTING.md)；漏洞报告请使用[安全政策](SECURITY.md)。
 
 GotoRelay 使用 [GNU GPL v3.0](LICENSE) 许可证。第三方组件保留各自适用的授权声明；可选投稿凭据工具的来源说明见[归属声明](apps/gotobot/tools/publisher_auth/NOTICE.md)。
