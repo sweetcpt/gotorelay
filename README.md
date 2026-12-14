@@ -74,7 +74,7 @@ Edit the private configuration and fill in the credentials, source definitions, 
 Install `yt-dlp`, `gallery-dl`, FFmpeg, FFprobe, or Streamlink only when an enabled workflow requires them. Then start GotoBot:
 
 ```sh
-go -C apps/gotobot run -mod=readonly ./cmd/gotobot -config "$CONFIG_DIR/config.yaml"
+go -C apps/gotobot run -mod=readonly ./cmd/gotobot -config "${XDG_CONFIG_HOME:-$HOME/.config}/gotorelay/config.yaml"
 ```
 
 The Producer API and Operations WebUI listen on loopback by default. Existing installations should follow the [data directory](docs/data-directory.md), [migration and recovery](docs/data-migration.md), and [deployment](docs/deployment.md) guides before changing paths or upgrading.
