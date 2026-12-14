@@ -74,7 +74,7 @@ cp configs/examples/go.yaml "$CONFIG_DIR/config.yaml"
 仅在启用的工作流需要时安装 `yt-dlp`、`gallery-dl`、FFmpeg、FFprobe 或 Streamlink。然后启动 GotoBot：
 
 ```sh
-go -C apps/gotobot run -mod=readonly ./cmd/gotobot -config "$CONFIG_DIR/config.yaml"
+go -C apps/gotobot run -mod=readonly ./cmd/gotobot -config "${XDG_CONFIG_HOME:-$HOME/.config}/gotorelay/config.yaml"
 ```
 
 Producer API 和运维 WebUI 默认只监听本机回环地址。既有实例在修改路径或升级前，应先阅读[数据目录规范](docs/data-directory.md)、[数据迁移与恢复](docs/data-migration.md)和[部署指南](docs/deployment.md)。
