@@ -21,7 +21,7 @@ GotoRelay 是一套基于 Go 的自托管媒体自动化系统，将来源监控
 
 ## 主要功能
 
-- **原生内容采集**：监控 X、Instagram、TikTok、YouTube、ME LINK 和 JOY LINK 账号。
+- **原生内容采集**：监控 X、Instagram、TikTok、YouTube，以及其他已配置的 LINK 来源。
 - **直播录制**：检测并录制 SHOWROOM、TikTok LIVE，可选使用 Streamlink 工作流。
 - **持久化任务运行时**：使用 SQLite 保存任务账本、队列状态、采集归档和回放缓存。
 - **逐目标投递回执**：独立跟踪每个投递目标的结果，不把多目标任务简单合并为一个成功或失败状态。
@@ -35,10 +35,10 @@ GotoRelay 是一套基于 Go 的自托管媒体自动化系统，将来源监控
 | 用途 | 平台与组件 |
 | --- | --- |
 | 内容采集 | X · Instagram · TikTok · YouTube |
-| LINK 来源 | ME LINK · JOY LINK |
+| 其他来源 | 其他已配置的 LINK 来源 |
 | 直播监控与录制 | SHOWROOM · TikTok LIVE · Streamlink（可选） |
 | 媒体分发与存储 | Telegram · Bilibili · AcFun · OpenList |
-| 可选群组投递 | 将缓存的 ME LINK / JOY LINK 内容投递到绑定的 QQ 群（QQ LINK） |
+| 可选群组投递 | 将已配置 LINK 来源的缓存内容投递到绑定的 QQ 群（QQ LINK） |
 
 只有启用的工作流需要对应外部工具：`yt-dlp`、`gallery-dl`、FFmpeg、FFprobe 和 Streamlink。
 
