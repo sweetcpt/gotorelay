@@ -1,153 +1,125 @@
 <div align="center">
-  <h1>GotoRelay</h1>
-  <p><strong>Self-hosted media automation — from discovery and recording to verified delivery.</strong></p>
-  <p>Collect posts and live streams, preserve their history, and route media to your own destinations through one durable, observable workflow.</p>
-  <p>
-    <a href="README.zh-CN.md">简体中文</a> ·
-    <a href="docs/architecture.md">Architecture</a> ·
-    <a href="docs/configuration.md">Configuration</a> ·
-    <a href="docs/deployment.md">Deployment</a> ·
-    <a href="CHANGELOG.md">Changelog</a>
-  </p>
-  <p>
-    <img alt="Go 1.26.12" src="https://img.shields.io/badge/Go-1.26.12-00ADD8?logo=go&logoColor=white">
-    <img alt="SQLite" src="https://img.shields.io/badge/Storage-SQLite-003B57?logo=sqlite&logoColor=white">
-    <img alt="GPL 3.0" src="https://img.shields.io/badge/License-GPL--3.0-blue.svg">
-  </p>
+
+# GotoRelay
+
+**Self-hosted media collection, live recording, and verified delivery.**
+
+Collect posts and live streams, preserve their history, and route media to multiple destinations through one reliable workflow.
+
+[简体中文](README.zh-CN.md) · [Documentation](docs/configuration.md) · [Architecture](docs/architecture.md) · [Deployment](docs/deployment.md) · [Issues](https://github.com/sweetcpt/gotorelay/issues) · [Security](SECURITY.md)
+
+[![CI](https://img.shields.io/github/actions/workflow/status/sweetcpt/gotorelay/ci.yml?branch=master&label=CI)](https://github.com/sweetcpt/gotorelay/actions/workflows/ci.yml)
+[![Security checks](https://img.shields.io/github/actions/workflow/status/sweetcpt/gotorelay/security.yml?branch=master&label=Security)](https://github.com/sweetcpt/gotorelay/actions/workflows/security.yml)
+![Go](https://img.shields.io/badge/Go-1.26.12-00ADD8?logo=go&logoColor=white)
+![SQLite](https://img.shields.io/badge/Storage-SQLite-003B57?logo=sqlite&logoColor=white)
+[![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
+[![GitHub stars](https://img.shields.io/github/stars/sweetcpt/gotorelay?style=social)](https://github.com/sweetcpt/gotorelay/stargazers)
+
 </div>
 
-## What it does
+GotoRelay is a Go-based, self-hosted media automation system. It brings source monitoring, live recording, media processing, task scheduling, and multi-destination delivery together — with durable state and verifiable delivery outcomes.
 
-GotoRelay turns independent collectors, downloaders, recorders, and uploaders into a single self-hosted media pipeline:
+## Key features
 
-1. **Discover** configured accounts, posts, and live rooms.
-2. **Collect and record** media while preserving stable source identity and history.
-3. **Plan and dispatch** work through a persistent SQLite task ledger.
-4. **Deliver and verify** each destination independently, then reconcile incomplete outcomes.
+- **Native source collection** — monitor X, Instagram, TikTok, YouTube, ME LINK, and JOY LINK accounts.
+- **Live recording** — detect and record SHOWROOM and TikTok LIVE sessions, with optional Streamlink workflows.
+- **Persistent task runtime** — use SQLite for the task ledger, queue state, collector archive, and replay cache.
+- **Per-destination delivery receipts** — track the outcome of each target independently instead of treating a multi-target task as one success or failure.
+- **Reconciliation before retry** — preserve evidence when a remote result is uncertain; do not blindly resend and risk duplicate publication.
+- **Guarded media cleanup** — check delivery receipts, ownership, fingerprints, and retention rules before removing managed files.
+- **Operational controls** — manage sources, routes, accounts, priorities, and task state through the WebUI and HTTP API.
+- **Agent integration** — optionally expose typed MCP tools to local AI clients, read-only by default.
 
-| Stage | Configurable integrations |
+## Supported integrations
+
+| Role | Integrations |
 | --- | --- |
-| Content discovery | X, Instagram, TikTok, YouTube, ME LINK, JOY LINK |
-| Live monitoring and recording | SHOWROOM, TikTok LIVE, optional Streamlink |
-| Delivery and storage | Telegram, Bilibili, AcFun, OpenList, optional QQ LINK |
+| Content collection | X · Instagram · TikTok · YouTube |
+| LINK sources | ME LINK · JOY LINK |
+| Live monitoring and recording | SHOWROOM · TikTok LIVE · Streamlink (optional) |
+| Media delivery and storage | Telegram · Bilibili · AcFun · OpenList |
+| Optional group delivery | QQ LINK for cached ME LINK / JOY LINK posts |
 
-External tools such as `gallery-dl`, `yt-dlp`, FFmpeg, FFprobe, and Streamlink are used where required by an enabled integration. You only need to install the tools for the workflows you actually use.
+External tools are only required by the integrations that use them: `yt-dlp`, `gallery-dl`, FFmpeg, FFprobe, and Streamlink.
 
-## How it works
+## Workflow
 
-```mermaid
-flowchart LR
-  subgraph Sources
-    SOCIAL["X · Instagram · TikTok · YouTube"]
-    LINK["ME LINK · JOY LINK"]
-    LIVE["SHOWROOM · TikTok LIVE · Streamlink"]
-  end
+<div align="center">
 
-  SOCIAL --> COLLECT["Go-managed collectors and recorders"]
-  LINK --> COLLECT
-  LIVE --> COLLECT
+**Discover** → **Collect / Record** → **Persist** → **Schedule** → **Deliver** → **Verify & Reconcile**
 
-  COLLECT --> ARCHIVE[("SQLite archive and replay cache")]
-  COLLECT --> PLAN["Task planner"]
-  PLAN --> LEDGER[("SQLite task ledger")]
-  LEDGER --> DISPATCH["Bounded dispatcher"]
-  DISPATCH --> WORKER["Download · validate · process"]
-  WORKER --> TARGETS["Telegram · Bilibili · AcFun · OpenList · QQ LINK"]
-  TARGETS --> RECEIPTS["Per-destination receipts"]
-  RECEIPTS --> RECON["Reconciliation"]
-  RECEIPTS --> JANITOR["Retention and safe cleanup"]
+<sub>Source identity and history are kept separate from delivery state. Each destination is tracked independently.</sub>
 
-  OPS["Shared operations and source control"] --> COLLECT
-  OPS --> LEDGER
-  CONTROL["HTTP API and WebUI"] -.-> OPS
-  MCP["Optional MCP adapter"] --> MCPAPI["Loopback MCP endpoint"]
-  MCPAPI -.-> OPS
-```
+</div>
 
-## Built for reliable, long-running workflows
-
-- **Stable deduplication** — source identity is based on `platform / account / content_id`, not a temporary download URL.
-- **Durable task state** — SQLite stores task, queue, archive, and replay state so the runtime can recover after a restart.
-- **Independent delivery results** — every destination has its own state and receipt; one successful target does not hide another target's failure.
-- **No blind retries** — an uncertain remote outcome is preserved for reconciliation instead of being automatically sent again.
-- **Guarded cleanup** — managed media is removed only after the required receipts, ownership, fingerprint, and retention checks pass.
-- **Controlled resource use** — bounded dispatch, transfer priorities, upload limits, and disk checks help keep a long-running instance predictable.
-
-## Operations and agent integration
-
-| Interface | Default address | Purpose |
-| --- | --- | --- |
-| Producer HTTP API | `127.0.0.1:8765` | Accept tasks from configured producers |
-| Operations WebUI | `127.0.0.1:8766` | Manage source bindings, routes, accounts, tasks, and delivery status |
-| MCP API | `127.0.0.1:8767` | Optional local agent access; disabled by default |
-
-The standalone adapter in [`apps/mcp/`](apps/mcp/) exposes **42 typed read-only tools by default**. A separate six-tool operation mode can be enabled explicitly; write actions are constrained by server-side scopes and grants and require independent owner approval. The MCP endpoint is loopback-only.
-
-See the [ChatGPT integration](integrations/chatgpt/README.md) for its local adapter and workflow contracts.
+See [Architecture](docs/architecture.md) for component boundaries, runtime ownership, SQLite design, and recovery behavior.
 
 ## Quick start
 
-**Requirements:** Go 1.26.12 or later. Python 3.11 and Node.js are needed for parts of the extended test and WebUI checks. Install `gallery-dl`, `yt-dlp`, FFmpeg, FFprobe, or Streamlink only when an enabled source or recorder requires them.
+**Requirements:** Go 1.26.12 or later. Python 3.11 is used by optional helpers and parts of the extended test suite; Node.js is required for browser-based WebUI checks.
 
-1. Clone the repository:
+The following example is for Linux, macOS, and WSL. Start from the repository root.
 
 ```sh
 git clone https://github.com/sweetcpt/gotorelay.git
 cd gotorelay
+
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/gotorelay"
+mkdir -p "$CONFIG_DIR"
+cp configs/examples/go.yaml "$CONFIG_DIR/config.yaml"
 ```
 
-2. Create a private configuration outside the checkout:
+Edit the private configuration and fill in the credentials, source definitions, and destinations required by the integrations you want to enable. The example file is a template, not a ready-to-run configuration. Keep credentials and runtime data outside the repository.
+
+Install `yt-dlp`, `gallery-dl`, FFmpeg, FFprobe, or Streamlink only when an enabled workflow requires them. Then start GotoBot:
 
 ```sh
-mkdir -p /path/to/private
-cp configs/examples/go.yaml /path/to/private/config.yaml
+go -C apps/gotobot run -mod=readonly ./cmd/gotobot -config "$CONFIG_DIR/config.yaml"
 ```
 
-3. Fill in the credentials, source definitions, and destination rules required by your enabled integrations. Keep tokens, cookies, and runtime state out of Git.
-4. Start GotoBot from the repository root:
+The Producer API and Operations WebUI listen on loopback by default. Existing installations should follow the [data directory](docs/data-directory.md), [migration and recovery](docs/data-migration.md), and [deployment](docs/deployment.md) guides before changing paths or upgrading.
 
-```sh
-go -C apps/gotobot run -mod=readonly ./cmd/gotobot -config /path/to/private/config.yaml
-```
+## Operations and agent access
 
-Starting a configured instance activates its enabled integrations. The API and WebUI listen on loopback by default. For a unified runtime layout, set `GOTORELAY_DATA_DIR`; existing installations retain their historical paths until an explicit migration.
+| Interface | Default address | Purpose |
+| --- | --- | --- |
+| Producer HTTP API | `127.0.0.1:8765` | Accept tasks from configured producers |
+| Operations WebUI | `127.0.0.1:8766` | Manage sources, routes, accounts, tasks, and delivery status |
+| MCP API | `127.0.0.1:8767` | Optional local agent access; disabled by default |
 
-Before deploying an existing instance, read the [configuration guide](docs/configuration.md), [data directory contract](docs/data-directory.md), [migration and recovery guide](docs/data-migration.md), and [deployment guide](docs/deployment.md).
+The standalone adapter in [`apps/mcp/`](apps/mcp/) provides **42 typed read-only tools by default**. An additional operation mode is opt-in, separately authenticated, and constrained by server-side scopes and grants with independent owner approval. The MCP server only accepts a loopback listener.
 
-## Build and test
+See the [ChatGPT integration guide](integrations/chatgpt/README.md) for local adapter setup, tool contracts, and acceptance tests.
+
+## Documentation
+
+| Guide | Description |
+| --- | --- |
+| [Architecture](docs/architecture.md) | Components, runtime boundaries, storage, and recovery |
+| [Configuration](docs/configuration.md) | Sources, credentials, destinations, and runtime options |
+| [Deployment](docs/deployment.md) | Release staging, installation, upgrades, and rollback |
+| [Data directory](docs/data-directory.md) | Runtime data layout and path resolution |
+| [Migration and recovery](docs/data-migration.md) | Legacy data migration, validation, and recovery |
+| [Instagram safe collection](docs/instagram-safe-collection.md) | Session ownership and safe collection workflows |
+| [Transfer priorities](docs/transfer-priority.md) | Download and upload scheduling priorities |
+| [Troubleshooting](docs/troubleshooting.md) | Common operational checks |
+| [Development](docs/development.md) | Tests, acceptance checks, and local builds |
+| [Release security](docs/release-security.md) | Release provenance and verification |
+
+## Development
 
 Run the core Go checks from the repository root:
 
 ```sh
 go -C apps/gotobot test -mod=readonly ./...
 go -C apps/gotobot vet -mod=readonly ./...
-
-out="$(mktemp -d)"
-go -C apps/gotobot build -mod=readonly -trimpath -o "$out/gotobot" ./cmd/gotobot
-go -C apps/gotobot build -mod=readonly -trimpath -o "$out/gotorelay-data" ./cmd/gotorelay-data
 go -C apps/mcp test -mod=readonly ./...
-go -C apps/mcp build -mod=readonly -trimpath -o "$out/gotorelay-mcp" ./cmd/gotorelay-mcp
 ```
 
-The [development guide](docs/development.md) covers Python dependencies, SQLite acceptance tests, browser checks, and cross-platform builds. Tests use fixtures and temporary state; they do not require publishing to real accounts.
-
-## Repository layout
-
-| Path | Responsibility |
-| --- | --- |
-| [`apps/gotobot/`](apps/gotobot/) | Go runtime, collectors, scheduler, SQLite store, delivery workers, HTTP API, and embedded WebUI |
-| [`apps/mcp/`](apps/mcp/) | Standalone MCP adapter |
-| [`services/monitor/`](services/monitor/) | Optional Python helpers for credentials, scoped media, and shared session workflows |
-| [`services/showroom/`](services/showroom/) · [`services/streamlink/`](services/streamlink/) | Legacy integration and compatibility fixtures |
-| [`configs/examples/`](configs/examples/) | Credential-free configuration templates |
-| [`deploy/`](deploy/) | Release staging, checksums, verification, and deployment tooling |
-| [`integrations/chatgpt/`](integrations/chatgpt/) | Local ChatGPT adapter configuration, Skills, and acceptance tests |
-| [`docs/`](docs/) | Architecture, configuration, development, deployment, and operations guides |
+The full validation workflow also includes Python component tests, SQLite acceptance tests, and browser checks. See the [development guide](docs/development.md) for prerequisites and commands. Tests use fixtures and temporary state; they do not publish to real accounts.
 
 ## Contributing and license
 
-- [Contributing guide](CONTRIBUTING.md)
-- [Security policy](SECURITY.md)
-- [Changelog](CHANGELOG.md)
+Issues and pull requests are welcome. Please read the [contributing guide](CONTRIBUTING.md) before submitting changes, and use the [security policy](SECURITY.md) for vulnerability reports.
 
 GotoRelay is licensed under the [GNU General Public License v3.0](LICENSE). Third-party components retain their respective notices, including the optional publisher credential CLI's [attribution](apps/gotobot/tools/publisher_auth/NOTICE.md).
