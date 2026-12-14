@@ -51,6 +51,13 @@ func (s recordingSink) AcceptRecording(ctx context.Context, r media.CompletedRec
 	if len(task.Deliveries) == 0 {
 		return errors.New("no configured recording destinations")
 	}
+	// Every selected Showroom upload must have a receipt before this
+	// recorder can release its only local copy.
+	if r.Site == "showroom" {
+		for i := range task.Deliveries {
+			task.Deliveries[i].Required = true
+		}
+	}
 	record := tasks.RecordForTask(task, "native-recording", true)
 	now := time.Now().UTC()
 	record.ArtifactPaths = []string{r.Path}

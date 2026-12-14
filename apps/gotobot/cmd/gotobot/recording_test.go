@@ -19,6 +19,12 @@ type fixtureRecordingPlan bool
 func (p fixtureRecordingPlan) Plan(task tasks.Task) (tasks.Task, error) {
 	if p {
 		task.Deliveries = []tasks.Delivery{{TargetID: "telegram:fixture", Platform: tasks.PlatformTelegram, Required: true, Status: tasks.DeliveryPending}}
+		if task.Source.Site == "showroom" {
+			task.Deliveries = []tasks.Delivery{
+				{TargetID: "bilibili:fixture", Platform: tasks.PlatformBilibili, Status: tasks.DeliveryPending},
+				{TargetID: "openlist:fixture", Platform: tasks.PlatformOpenList, Status: tasks.DeliveryPending},
+			}
+		}
 	}
 	return task, nil
 }
@@ -96,8 +102,15 @@ func testRecordingRestart(t *testing.T, site string, allow bool, policy tasks.De
 			if err := (recordingSink{fixtureRecordingPlan(true), dispatcher}).AcceptRecording(t.Context(), bad); err == nil || len(ledger.Records()) != 0 {
 				t.Fatal("mismatch did not roll back")
 			}
-		} else if len(rows) != 1 || len(rows[0].Artifacts) != 1 || rows[0].Artifacts[0].DeletePolicy != policy || rows[0].Artifacts[0].SHA256 != result.SHA256 || len(rows[0].Deliveries) != 1 || rows[0].Queue.State != tasks.QueuePending {
+		} else if len(rows) != 1 || len(rows[0].Artifacts) != 1 || rows[0].Artifacts[0].DeletePolicy != policy || rows[0].Artifacts[0].SHA256 != result.SHA256 || rows[0].Queue.State != tasks.QueuePending {
 			t.Fatal("durable submission missing")
+		} else if site == "showroom" {
+			ds := rows[0].Deliveries
+			if len(ds) != 2 || !ds[0].Required || !ds[1].Required {
+				t.Fatal("Showroom upload receipt requirements lost")
+			}
+		} else if len(rows[0].Deliveries) != 1 {
+			t.Fatal("streamlink destination missing")
 		}
 		if err = db.Close(); err != nil {
 			t.Fatal(err)
