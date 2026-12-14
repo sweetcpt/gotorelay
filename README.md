@@ -1,71 +1,140 @@
-# GotoRelay
+<div align="center">
+  <h1>GotoRelay</h1>
+  <p><strong>Self-hosted media automation — from discovery and recording to verified delivery.</strong></p>
+  <p>Collect posts and live streams, preserve their history, and route media to your own destinations through one durable, observable workflow.</p>
+  <p>
+    <a href="README.zh-CN.md">简体中文</a> ·
+    <a href="docs/architecture.md">Architecture</a> ·
+    <a href="docs/configuration.md">Configuration</a> ·
+    <a href="docs/deployment.md">Deployment</a> ·
+    <a href="CHANGELOG.md">Changelog</a>
+  </p>
+  <p>
+    <img alt="Go 1.26.12" src="https://img.shields.io/badge/Go-1.26.12-00ADD8?logo=go&logoColor=white">
+    <img alt="SQLite" src="https://img.shields.io/badge/Storage-SQLite-003B57?logo=sqlite&logoColor=white">
+    <img alt="GPL 3.0" src="https://img.shields.io/badge/License-GPL--3.0-blue.svg">
+  </p>
+</div>
 
-**Self-hosted media collection, recording, and distribution platform.**
+## What it does
 
-[简体中文](README.zh-CN.md) · [Architecture](docs/architecture.md) · [Configuration](docs/configuration.md) · [Deployment](docs/deployment.md) · [Data directory](docs/data-directory.md) · [Data migration](docs/data-migration.md)
+GotoRelay turns independent collectors, downloaders, recorders, and uploaders into a single self-hosted media pipeline:
 
-GotoBot manages native social discovery, recording, downloads, SQLite queues, delivery, receipts and the WebUI. Enable each source and destination through your own configuration.
+1. **Discover** configured accounts, posts, and live rooms.
+2. **Collect and record** media while preserving stable source identity and history.
+3. **Plan and dispatch** work through a persistent SQLite task ledger.
+4. **Deliver and verify** each destination independently, then reconcile incomplete outcomes.
 
-| Feature | What it covers |
+| Stage | Configurable integrations |
 | --- | --- |
-| Source monitoring | X, Instagram, YouTube, and configured LINK sources |
-| Live recording | SHOWROOM and optional Streamlink recording |
-| Telegram delivery | Route collected posts and recordings to configured chats and channels |
-| Publishing and storage | Bilibili, AcFun, and configured OpenList or WebDAV workflows |
-| Transfer priorities | Order downloads by source and uploads by destination |
-| Instagram sessions | Coordinate multiple authorized accounts across discovery and downloads |
-| WebUI | Manage source bindings, routing, and delivery status |
+| Content discovery | X, Instagram, TikTok, YouTube, ME LINK, JOY LINK |
+| Live monitoring and recording | SHOWROOM, TikTok LIVE, optional Streamlink |
+| Delivery and storage | Telegram, Bilibili, AcFun, OpenList, optional QQ LINK |
 
-## Architecture
+External tools such as `gallery-dl`, `yt-dlp`, FFmpeg, FFprobe, and Streamlink are used where required by an enabled integration. You only need to install the tools for the workflows you actually use.
+
+## How it works
 
 ```mermaid
 flowchart LR
-    M["X, Instagram and YouTube"] -->|native discovery| G["GotoBot · Go core"]
-    S["SHOWROOM and Streamlink"] -->|verified recordings| G
-    L["Native Go collectors"] --> G
-    W["WebUI"] --> G
-    M <-->|discovery session| I["Shared Instagram session state"]
-    G <-->|download session| I
-    G --> Q["Task ledger and queue"]
-    Q --> T["Telegram and configured destinations"]
-    Q -->|retention and ownership checks| J["Janitor"]
-    T --> R["Per-destination receipts"]
+  subgraph Sources
+    SOCIAL["X · Instagram · TikTok · YouTube"]
+    LINK["ME LINK · JOY LINK"]
+    LIVE["SHOWROOM · TikTok LIVE · Streamlink"]
+  end
+
+  SOCIAL --> COLLECT["Go-managed collectors and recorders"]
+  LINK --> COLLECT
+  LIVE --> COLLECT
+
+  COLLECT --> ARCHIVE[("SQLite archive and replay cache")]
+  COLLECT --> PLAN["Task planner"]
+  PLAN --> LEDGER[("SQLite task ledger")]
+  LEDGER --> DISPATCH["Bounded dispatcher"]
+  DISPATCH --> WORKER["Download · validate · process"]
+  WORKER --> TARGETS["Telegram · Bilibili · AcFun · OpenList · QQ LINK"]
+  TARGETS --> RECEIPTS["Per-destination receipts"]
+  RECEIPTS --> RECON["Reconciliation"]
+  RECEIPTS --> JANITOR["Retention and safe cleanup"]
+
+  CONTROL["HTTP API and WebUI"] -.-> COLLECT
+  CONTROL -.-> LEDGER
+  MCP["Optional MCP adapter"] --> MCPAPI["Loopback MCP endpoint"]
+  MCPAPI -.-> CONTROL
 ```
 
-## Build and test locally
+## Built for reliable, long-running workflows
 
-Use Go 1.26.11 or later, Python 3.11, and Node.js for WebUI checks. Run these commands from the repository root. The tests use fixtures and temporary state.
+- **Stable deduplication** — source identity is based on `platform / account / content_id`, not a temporary download URL.
+- **Durable task state** — SQLite stores task, queue, archive, and replay state so the runtime can recover after a restart.
+- **Independent delivery results** — every destination has its own state and receipt; one successful target does not hide another target's failure.
+- **No blind retries** — an uncertain remote outcome is preserved for reconciliation instead of being automatically sent again.
+- **Guarded cleanup** — managed media is removed only after the required receipts, ownership, fingerprint, and retention checks pass.
+- **Controlled resource use** — bounded dispatch, transfer priorities, upload limits, and disk checks help keep a long-running instance predictable.
+
+## Operations and agent integration
+
+| Interface | Default address | Purpose |
+| --- | --- | --- |
+| Producer HTTP API | `127.0.0.1:8765` | Accept tasks from configured producers |
+| Operations WebUI | `127.0.0.1:8766` | Manage source bindings, routes, accounts, tasks, and delivery status |
+| MCP API | `127.0.0.1:8767` | Optional local agent access; disabled by default |
+
+The standalone adapter in [`apps/mcp/`](apps/mcp/) exposes **42 typed read-only tools by default**. A separate six-tool operation mode can be enabled explicitly; write actions are constrained by server-side scopes and grants and require independent owner approval. The MCP endpoint is loopback-only.
+
+See the [ChatGPT integration](integrations/chatgpt/README.md) for its local adapter and workflow contracts.
+
+## Quick start
+
+**Requirements:** Go 1.26.12 or later. Python 3.11 and Node.js are needed for parts of the extended test and WebUI checks. Install `gallery-dl`, `yt-dlp`, FFmpeg, FFprobe, or Streamlink only when an enabled source or recorder requires them.
+
+1. Clone the repository and copy the example configuration to a private location outside the checkout.
+2. Fill in the required credentials, source definitions, and destination rules. Keep tokens, cookies, and runtime state out of Git.
+3. Start GotoBot from the repository root:
+
+```sh
+cp configs/examples/go.yaml /path/to/private/config.yaml
+go -C apps/gotobot run -mod=readonly ./cmd/gotobot -config /path/to/private/config.yaml
+```
+
+Starting a configured instance activates its enabled integrations. The API and WebUI listen on loopback by default. For a unified runtime layout, set `GOTORELAY_DATA_DIR`; existing installations retain their historical paths until an explicit migration.
+
+Before deploying an existing instance, read the [configuration guide](docs/configuration.md), [data directory contract](docs/data-directory.md), [migration and recovery guide](docs/data-migration.md), and [deployment guide](docs/deployment.md).
+
+## Build and test
+
+Run the core Go checks from the repository root:
 
 ```sh
 go -C apps/gotobot test -mod=readonly ./...
 go -C apps/gotobot vet -mod=readonly ./...
+
 out="$(mktemp -d)"
 go -C apps/gotobot build -mod=readonly -trimpath -o "$out/gotobot" ./cmd/gotobot
 go -C apps/gotobot build -mod=readonly -trimpath -o "$out/gotorelay-data" ./cmd/gotorelay-data
+go -C apps/mcp test -mod=readonly ./...
+go -C apps/mcp build -mod=readonly -trimpath -o "$out/gotorelay-mcp" ./cmd/gotorelay-mcp
 ```
 
-See [development](docs/development.md) for Python test dependencies, SQLite integration tests and cross-platform builds.
-
-## Configure and run
-
-1. Start with the [configuration examples](configs/examples/) and save your settings in private files.
-2. Install gallery-dl, yt-dlp, Streamlink, FFmpeg and FFprobe as required by the enabled sources.
-3. Assign one discovery owner per source. Read the [Instagram configuration](docs/configuration.md#instagram) before enabling the shared pool.
-4. Launch the Go binary with `-config /path/to/private/config.yaml`. The API and WebUI default to loopback ports 8765 and 8766. Starting a configured instance activates its enabled integrations. For a portable layout set `GOTORELAY_DATA_DIR`; see the [data directory contract](docs/data-directory.md).
-5. Follow the [deployment guide](docs/deployment.md) for single-owner migration, upgrades and rollback.
+The [development guide](docs/development.md) covers Python dependencies, SQLite acceptance tests, browser checks, and cross-platform builds. Tests use fixtures and temporary state; they do not require publishing to real accounts.
 
 ## Repository layout
 
-| Path | Purpose |
+| Path | Responsibility |
 | --- | --- |
-| [apps/gotobot/](apps/gotobot/) | Go module, API, workers, and embedded WebUI |
-| [services/monitor/](services/monitor/) | Optional credential tools, scoped media helpers and legacy protocol tests |
-| [services/showroom/](services/showroom/) | Legacy recording and delivery contract fixtures |
-| [services/streamlink/](services/streamlink/) | Legacy recorder compatibility tests |
-| [configs/examples/](configs/examples/) | Configuration templates without credentials |
-| [deploy/](deploy/) | Local staging tool and release checksums |
-| [docs/](docs/) | Architecture, configuration, development, and operations |
+| [`apps/gotobot/`](apps/gotobot/) | Go runtime, collectors, scheduler, SQLite store, delivery workers, HTTP API, and embedded WebUI |
+| [`apps/mcp/`](apps/mcp/) | Standalone MCP adapter |
+| [`services/monitor/`](services/monitor/) | Optional Python helpers for credentials, scoped media, and shared session workflows |
+| [`services/showroom/`](services/showroom/) · [`services/streamlink/`](services/streamlink/) | Legacy integration and compatibility fixtures |
+| [`configs/examples/`](configs/examples/) | Credential-free configuration templates |
+| [`deploy/`](deploy/) | Release staging, checksums, verification, and deployment tooling |
+| [`integrations/chatgpt/`](integrations/chatgpt/) | Local ChatGPT adapter configuration, Skills, and acceptance tests |
+| [`docs/`](docs/) | Architecture, configuration, development, deployment, and operations guides |
 
-## Contributing and licensing
+## Contributing and license
 
-See [Contributing](CONTRIBUTING.md), [Security](SECURITY.md), and the [changelog](CHANGELOG.md). GotoRelay uses the [GNU GPL v3](LICENSE). Third-party code retains its applicable notices, including the optional publisher credential CLI's [attribution](apps/gotobot/tools/publisher_auth/NOTICE.md).
+- [Contributing guide](CONTRIBUTING.md)
+- [Security policy](SECURITY.md)
+- [Changelog](CHANGELOG.md)
+
+GotoRelay is licensed under the [GNU General Public License v3.0](LICENSE). Third-party components retain their respective notices, including the optional publisher credential CLI's [attribution](apps/gotobot/tools/publisher_auth/NOTICE.md).
