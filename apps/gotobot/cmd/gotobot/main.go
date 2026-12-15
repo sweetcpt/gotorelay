@@ -144,7 +144,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("init p3 config store: %v", err)
 	}
-	accountStore, err := ops.NewAccountStoreWithCredentials(cfg.OpsAccountsFile, cfg.OpsCredentialsDir)
+	accountStore, err := ops.NewSQLiteAccountStore(runtimeStore, cfg.OpsCredentialsDir)
 	if err != nil {
 		log.Fatalf("init account settings store: %v", err)
 	}
@@ -310,6 +310,7 @@ func main() {
 		InstagramPoolManifest: cfg.InstagramPoolManifest,
 		InstagramPoolScript:   cfg.InstagramPoolScript,
 		InstagramPoolPython:   cfg.InstagramPoolPythonExecutable(),
+		InstagramPoolStore:    runtimeStore,
 		YouTubeCookies:        cfg.YouTubeCookies,
 		TikTokCookies:         cfg.TikTokCookies,
 		LegacyConfigFile:      cfg.IdolMonitorConfigFile,
@@ -486,9 +487,9 @@ func main() {
 		dashboard.SetCollectorRuntime(collectorRuntime)
 		importTalkVaultReplayCaches(cfg, collectorReplayCache)
 		collectorReplay, replayErr = collectors.NewReplayCoordinator(collectors.ReplayConfig{
-			Path:      cfg.CollectorReplayFile,
-			History:   collectorReplayCache,
-			Deliverer: taskWorker,
+			Persistence: runtimeStore,
+			History:     collectorReplayCache,
+			Deliverer:   taskWorker,
 		})
 		if replayErr != nil {
 			log.Fatalf("init collector replay ledger: %v", replayErr)

@@ -17,6 +17,7 @@ func TestReadLegacyRecordsStreamsArrayAndObject(t *testing.T) {
 		{LegacyTaskLedger, `[{"id":"a","status":"uncertain"},{"id":"b","unknown":{"preserve":true}}]`, []string{"a", "b"}},
 		{LegacyArchive, `{"s:a:1":{"status":"legacy_seen"},"s:a:2":{"status":"baseline"}}`, []string{"s:a:1", "s:a:2"}},
 		{LegacyReplayCache, `{"room:1":{"text":"post"}}`, []string{"room:1"}},
+		{LegacyCollectorState, `{"youtube:a":{"source_key":"youtube:a","baseline_ready":true}}`, []string{"youtube:a"}},
 	} {
 		path := filepath.Join(t.TempDir(), "source.json")
 		if err := os.WriteFile(path, []byte(tc.body), 0600); err != nil {
@@ -41,7 +42,7 @@ func TestReadLegacyRecordsRejectsNullTruncationAndMissingIDs(t *testing.T) {
 		kind LegacyKind
 		body string
 	}{
-		{LegacyTaskLedger, `null`}, {LegacyArchive, `null`}, {LegacyReplayCache, `[]`},
+		{LegacyTaskLedger, `null`}, {LegacyArchive, `null`}, {LegacyReplayCache, `[]`}, {LegacyCollectorState, `[]`},
 		{LegacyTaskLedger, `[{"id":"a"}`}, {LegacyTaskLedger, `[{"status":"done"}]`},
 		{LegacyArchive, `{"key":null}`}, {LegacyArchive, `{} {}`},
 	} {

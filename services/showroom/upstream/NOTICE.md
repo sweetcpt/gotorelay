@@ -25,3 +25,8 @@ Preserve original author attribution and the GPL license when distributing
 these files; provide corresponding source for covered distributions.
 Do not treat this notice as clearance of independently contributed or
 vendored code for which ownership or permissions remain unverified.
+The Bilibili SDK dependency is pinned to `biliup==1.2.1`, published from
+https://github.com/ForgQi/bilibiliupload. The production VPS was verified to
+have biliup 1.2.1 installed by pip. The vendored uploader API and regression
+suite are tested against this version; do not downgrade to the older 0.4.85
+pin without a separate compatibility run.

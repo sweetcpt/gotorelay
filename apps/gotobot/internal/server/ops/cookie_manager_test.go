@@ -13,8 +13,9 @@ import (
 	"sync"
 	"testing"
 
-	"gotobot/internal/security/cookiepool"
 	"gotobot/internal/scheduler/tasks"
+	"gotobot/internal/security/cookiepool"
+	"gotobot/internal/store"
 )
 
 const testYouTubeNetscapeCookie = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t4102444800\tSID\ttest-youtube-secret\n"
@@ -543,12 +544,27 @@ func TestCookieManagerListsInstagramSharedPoolAccountsAndReplacesThroughLockedHe
 	if err := os.WriteFile(manifestPath, manifest, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	db, err := store.Open(t.Context(), filepath.Join(root, "gotorelay.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.MigratePlatformSessionRuntime(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.EnsurePlatformSession(t.Context(), "instagram_shared", 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.EnsurePlatformAccount(t.Context(), "instagram_shared", "primary", strings.Repeat("a", 64), 0); err != nil {
+		t.Fatal(err)
+	}
 	runner := &fakeCookieCommandRunner{stdout: `{"status":"valid"}`, inputOutput: `{"backup_file_name":"primary.cookies.bak.1_cookie_update"}`}
 	manager, err := NewCookieManager(CookieManagerConfig{
 		InstagramPoolActive:   true,
 		InstagramPoolManifest: manifestPath,
 		InstagramPoolScript:   "instagram_pool.py",
 		InstagramPoolPython:   "python",
+		InstagramPoolStore:    db,
 		HealthStatePath:       filepath.Join(root, "cookie-health.json"),
 		Runner:                runner,
 	})
@@ -581,7 +597,7 @@ func TestCookieManagerListsInstagramSharedPoolAccountsAndReplacesThroughLockedHe
 	}
 
 	result, err := manager.CheckLogin(t.Context(), "instagram", "primary")
-	if err != nil || result.Status != "valid" || !containsCookieArg(runner.args, "--cookie-admin") || !containsCookieArg(runner.args, "check") {
+	if err != nil || result.Status != "valid" || !containsCookieArg(runner.args, "--cookie-admin") || !containsCookieArg(runner.args, "check-cookie") {
 		t.Fatalf("shared-pool login check = %#v args=%#v err=%v", result, runner.args, err)
 	}
 
@@ -596,6 +612,53 @@ func TestCookieManagerListsInstagramSharedPoolAccountsAndReplacesThroughLockedHe
 	entries, err = manager.List()
 	if err != nil || cookieEntryByID(entries, "instagram:primary").LoginStatus != "unverified" {
 		t.Fatalf("shared-pool replacement retained login health: entries=%#v err=%v", entries, err)
+	}
+}
+
+func TestCookieManagerUsesSQLitePoolPauseBeforeCookieProbe(t *testing.T) {
+	root := t.TempDir()
+	cookieDir := filepath.Join(root, "cookies")
+	if err := os.MkdirAll(cookieDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cookieDir, "a.cookies"), []byte(testInstagramNetscapeCookie), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	statePath := filepath.Join(root, "state", "pool-state.json")
+	manifestPath := filepath.Join(root, "pool.json")
+	manifest, _ := json.Marshal(map[string]any{"cookie_dir": cookieDir, "state_file": statePath, "resume_generation": 1, "accounts": []map[string]any{{"id": "a", "cookie": "a.cookies", "resume_generation": 1}}, "bindings": map[string]string{"profile": "a"}})
+	if err := os.WriteFile(manifestPath, manifest, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Open(t.Context(), filepath.Join(root, "gotorelay.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.MigratePlatformSessionRuntime(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.EnsurePlatformSession(t.Context(), "instagram_shared", 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.EnsurePlatformAccount(t.Context(), "instagram_shared", "a", strings.Repeat("a", 64), 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.PausePlatformSession(t.Context(), "instagram_shared", 1, "rate_limited"); err != nil {
+		t.Fatal(err)
+	}
+	runner := &fakeCookieCommandRunner{stdout: `{"status":"valid"}`}
+	manager, err := NewCookieManager(CookieManagerConfig{InstagramPoolActive: true, InstagramPoolManifest: manifestPath, InstagramPoolScript: "instagram_pool.py", InstagramPoolPython: "python", InstagramPoolStore: db, Runner: runner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := manager.List()
+	if err != nil || cookieEntryByID(entries, "instagram:a").PoolStatus != "paused" {
+		t.Fatalf("SQLite pause not reflected in Cookie UI: entries=%#v err=%v", entries, err)
+	}
+	result, err := manager.CheckLogin(t.Context(), "instagram", "a")
+	if err != nil || result.Status != "pool_paused" || runner.args != nil {
+		t.Fatalf("SQLite pause did not block Cookie probe: result=%#v args=%#v err=%v", result, runner.args, err)
 	}
 }
 

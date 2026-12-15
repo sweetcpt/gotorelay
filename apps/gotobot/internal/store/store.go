@@ -126,6 +126,12 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		{"tasks", "queue_next_dispatch_at", `INTEGER NOT NULL DEFAULT 0`},
 		{"tasks", "queue_last_error", `TEXT NOT NULL DEFAULT ''`},
 		{"tasks", "queue_updated_at", `INTEGER NOT NULL DEFAULT 0`},
+		{"platform_session_accounts", "last_outcome", `TEXT NOT NULL DEFAULT ''`},
+		{"platform_session_accounts", "last_success_at", `INTEGER NOT NULL DEFAULT 0`},
+		{"platform_session_accounts", "last_failure_at", `INTEGER NOT NULL DEFAULT 0`},
+		{"platform_session_accounts", "last_used_at", `INTEGER NOT NULL DEFAULT 0`},
+		{"collector_replay_messages", "record_json", `TEXT NOT NULL DEFAULT '{}'`},
+		{"collector_replay_runs", "record_json", `TEXT NOT NULL DEFAULT '{}'`},
 	} {
 		var exists bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pragma_table_info('`+migration.table+`') WHERE name=?)`, migration.column).Scan(&exists); err != nil {

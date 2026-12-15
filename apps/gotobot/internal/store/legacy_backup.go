@@ -29,7 +29,7 @@ func SnapshotLegacy(ctx context.Context, backupRoot string, sources []LegacySour
 	}
 	seen := map[LegacyKind]bool{}
 	for _, source := range sources {
-		if source.Kind != LegacyTaskLedger && source.Kind != LegacyArchive && source.Kind != LegacyReplayCache && source.Kind != LegacyPlatformSession {
+		if source.Kind != LegacyTaskLedger && source.Kind != LegacyArchive && source.Kind != LegacyReplayCache && source.Kind != LegacyReplayLedger && source.Kind != LegacyOpsAccounts && source.Kind != LegacyInstagramPoolManifest && source.Kind != LegacyInstagramPoolState && source.Kind != LegacyCollectorState && source.Kind != LegacyPlatformSession {
 			return LegacySnapshot{}, errors.New("unsupported legacy source")
 		}
 		if seen[source.Kind] {

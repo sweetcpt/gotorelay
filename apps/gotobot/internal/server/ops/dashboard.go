@@ -1698,7 +1698,7 @@ func (d *Dashboard) integrationViews() []IntegrationView {
 	platforms := []AccountPlatform{PlatformTelegram, PlatformX, PlatformInstagram, PlatformYouTube, PlatformShowroom, PlatformStreamlink, PlatformBilibili, PlatformAcfun}
 	out := make([]IntegrationView, 0, len(platforms))
 	for _, platform := range platforms {
-		value := IntegrationView{Platform: platform, Enabled: d.accounts.PlatformEnabled(platform), Writable: true, PersistedBy: "ops-accounts.json", EnforcedBy: "runtime policy"}
+		value := IntegrationView{Platform: platform, Enabled: d.accounts.PlatformEnabled(platform), Writable: true, PersistedBy: "gotorelay.db (SQLite)", EnforcedBy: "runtime policy"}
 		var source *SourcesXStore
 		switch platform {
 		case PlatformX:
@@ -1730,7 +1730,7 @@ func (d *Dashboard) integrationViews() []IntegrationView {
 				value.Detail = "Showroom config could not be read"
 			} else {
 				value.Enabled = value.Enabled && cfg.Enabled
-				value.PersistedBy = "ops-accounts.json + Showroom config.json"
+				value.PersistedBy = "gotorelay.db + Showroom config.json"
 				value.EnforcedBy = "route policy + Showroom uploader flag"
 				value.UpdatedAt = cfg.UpdatedAt
 				value.Detail = fmt.Sprintf("configured rooms: %d", cfg.RoomCount)
@@ -1745,14 +1745,14 @@ func (d *Dashboard) integrationViews() []IntegrationView {
 				value.Detail = "Streamlink recorder config could not be read"
 			} else {
 				value.Enabled = value.Enabled && cfg.Enabled
-				value.PersistedBy = "ops-accounts.json + streamlink-recorder config.json"
+				value.PersistedBy = "gotorelay.db + streamlink-recorder config.json"
 				value.EnforcedBy = "route policy + streamlink-recorder process gate"
 				value.UpdatedAt = cfg.UpdatedAt
 				value.Detail = fmt.Sprintf("configured targets: %d", len(cfg.Targets))
 			}
 		}
 		if platform == PlatformShowroom {
-			value.PersistedBy = "ops-accounts.json"
+			value.PersistedBy = "gotorelay.db (SQLite)"
 			value.EnforcedBy = "GotoBot Showroom consumers only"
 			value.Detail = "the external recorder master switch is not present in this source snapshot"
 		}

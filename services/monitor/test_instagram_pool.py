@@ -142,6 +142,24 @@ class PoolTest(unittest.TestCase):
         self.assertEqual(result["status"], "pool_paused")
         self.assertEqual(state_path.read_bytes(), before)
 
+    def test_sqlite_owner_cookie_probe_does_not_read_legacy_state_file(self):
+        state_path = self.root / "state"
+        state_path.write_text("{legacy-json-must-not-be-read", encoding="utf-8")
+        calls = []
+
+        def open_request(request, timeout):
+            calls.append((request, timeout))
+            class Response:
+                status = 200
+                def read(self, size):
+                    return b'{"data":{"user":{"username":"fixture"}}}'
+            return Response()
+
+        result = check_cookie_login(self.manifest, "a", "a.cookies", opener=open_request, lock_wait=0.15, state_gate=False)
+        self.assertEqual(result["status"], "valid")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(state_path.read_text(encoding="utf-8"), "{legacy-json-must-not-be-read")
+
     def test_instagram_login_check_honors_account_blocks_and_all_global_gates(self):
         state_path = self.root / "state"
         blocked_cases = [

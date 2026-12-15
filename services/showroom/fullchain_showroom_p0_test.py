@@ -1010,11 +1010,13 @@ class CoordinatorP0Tests(unittest.TestCase):
         self.ns["_has_runnable_delivery"] = mock.Mock(return_value=False)
         self.ns["probe_video"] = mock.Mock(return_value=(True, ""))
 
-        with self.assertLogs(level="INFO"):
+        with self.assertLogs(level="INFO") as captured:
             self.ns["main"]()
 
         self.ns["is_file_stable"].assert_not_called()
         self.ns["probe_video"].assert_not_called()
+        self.assertTrue(any("没有可执行的待处理上传任务" in line for line in captured.output))
+        self.assertFalse(any("没有录制完成的视频" in line for line in captured.output))
 
     def test_projection_needs_both_cloud_receipts(self):
         self.ns.update(PIPELINE_PROGRESS_BASENAME="projection.json",

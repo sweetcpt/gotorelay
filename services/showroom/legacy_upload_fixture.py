@@ -587,6 +587,8 @@ def _uploader_intent_status(video_file, target):
         return "uploading"
     if status == "uncertain" or outcome == "uncertain":
         return "unknown"
+    if status == "blocked" or outcome == "blocked":
+        return "blocked"
     if status in {"pending", "queued"}:
         return "pending"
     return ""
@@ -3967,7 +3969,10 @@ def main():
                 continue
             logging.info(f"跳过正在写入: {f}")
         if target_file is None:
-            logging.info("没有录制完成的视频。")
+            logging.info(
+                "没有可执行的待处理上传任务（候选 %d 个）；请查看上面的录制占用、冷却/退避或人工对账原因。",
+                len(pending),
+            )
             return
         logging.info(f"正在处理: {target_file}")
 

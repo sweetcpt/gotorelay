@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "build": {
+    "go_version": "go1.26.12",
+    "goos": "linux",
+    "goarch": "amd64",
+    "cgo_enabled": "0",
+    "vcs_revision": "bf348649bc35f20a9398ce036e92407d662b3b0f",
+    "vcs_time": "2026-12-12T07:57:39Z",
+    "vcs_modified": "false"
+  },
+  "components": {
+    "opt/tg-bot-go/tgbot": "bf227fe5153967f170dc5c058cf14fdb723fa94016278cdebc3726859b47bd2a",
+    "opt/tg-bot-go/gotorelay-mcp": "1f6ee9d28b3d2571eaf1abbd6d01c1208b3f0e84e1259f27035de6a32cde3621",
+    "opt/tg-bot-go/gotorelay-data": "a8f5721c0acba3df410ce14a30c6b8e2d2fb273f3e2749516f1063bb3919b3d9",
+    "opt/idol-monitor/instagram_pool.py": "a9ed034396cfc2035e4d59e34f12e666e961e17d2b3b0d0daf7b3fe5c322364c",
+    "opt/idol-monitor/control.py": "ddb3a2c7eb34854a60c514d581e57da51c89a83b3929557f127574e0042c3e55",
+    "opt/idol-monitor/scoped_media.py": "2055d0b2cd6e518e18059ea5931e36d1e7a1a52ec8158719ffedbd0dacaf9916",
+    "opt/idol-monitor/scoped_media_guest.py": "9fe668a8fcc2b22bb5ffbc80808563087b814c80115cd1b252d13665c7774e8c"
+  }
+}

@@ -13,10 +13,15 @@ import (
 type LegacyKind string
 
 const (
-	LegacyTaskLedger      LegacyKind = "task-ledger"
-	LegacyArchive         LegacyKind = "archive"
-	LegacyReplayCache     LegacyKind = "replay-cache"
-	LegacyPlatformSession LegacyKind = "platform-session"
+	LegacyTaskLedger            LegacyKind = "task-ledger"
+	LegacyArchive               LegacyKind = "archive"
+	LegacyReplayCache           LegacyKind = "replay-cache"
+	LegacyReplayLedger          LegacyKind = "replay-ledger"
+	LegacyOpsAccounts           LegacyKind = "ops-accounts"
+	LegacyInstagramPoolManifest LegacyKind = "instagram-pool-manifest"
+	LegacyInstagramPoolState    LegacyKind = "instagram-pool-state"
+	LegacyCollectorState        LegacyKind = "collector-state"
+	LegacyPlatformSession       LegacyKind = "platform-session"
 )
 
 // ReadLegacyRecords streams one raw JSON record at a time. Visitors must use
@@ -31,7 +36,7 @@ func ReadLegacyRecords(path string, kind LegacyKind, visit func(string, json.Raw
 	switch kind {
 	case LegacyTaskLedger:
 		expected = '['
-	case LegacyArchive, LegacyReplayCache, LegacyPlatformSession:
+	case LegacyArchive, LegacyReplayCache, LegacyReplayLedger, LegacyOpsAccounts, LegacyInstagramPoolManifest, LegacyInstagramPoolState, LegacyCollectorState, LegacyPlatformSession:
 		expected = '{'
 	default:
 		return errors.New("unsupported legacy record type")
@@ -62,6 +67,26 @@ func ReadLegacyRecords(path string, kind LegacyKind, visit func(string, json.Raw
 		}
 		if err := visit(identity.SessionID, raw); err != nil {
 			return fmt.Errorf("visit %s record: %w", kind, err)
+		}
+		if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+			if err == nil {
+				return fmt.Errorf("trailing data after %s", kind)
+			}
+			return fmt.Errorf("read %s trailing data: %w", kind, err)
+		}
+		return nil
+	}
+	if kind == LegacyOpsAccounts || kind == LegacyInstagramPoolManifest || kind == LegacyInstagramPoolState {
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			return fmt.Errorf("decode %s document: %w", kind, err)
+		}
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) == 0 || trimmed[0] != '{' {
+			return fmt.Errorf("invalid %s document", kind)
+		}
+		if err := visit("root", raw); err != nil {
+			return fmt.Errorf("visit %s document: %w", kind, err)
 		}
 		if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 			if err == nil {

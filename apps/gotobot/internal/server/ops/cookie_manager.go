@@ -18,9 +18,10 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
-	"gotobot/internal/security/cookiepool"
-	"gotobot/internal/media/processrun"
 	"gotobot/internal/config/site"
+	"gotobot/internal/media/processrun"
+	"gotobot/internal/security/cookiepool"
+	storepkg "gotobot/internal/store"
 )
 
 // CookieManagerConfig describes every cookie path that the integrated worker
@@ -34,6 +35,7 @@ type CookieManagerConfig struct {
 	InstagramPoolManifest string
 	InstagramPoolScript   string
 	InstagramPoolPython   string
+	InstagramPoolStore    *storepkg.Store
 	YouTubeCookies        string
 	TikTokCookies         string
 	LegacyConfigFile      string
@@ -131,6 +133,7 @@ type CookieManager struct {
 	instagramPoolManifest string
 	instagramPoolScript   string
 	instagramPoolPython   string
+	instagramPoolStore    *storepkg.Store
 	health                *cookieHealthStore
 	loginHTTP             *http.Client
 }
@@ -226,6 +229,7 @@ func NewCookieManager(cfg CookieManagerConfig) (*CookieManager, error) {
 		instagramPoolManifest: poolManifest,
 		instagramPoolScript:   strings.TrimSpace(cfg.InstagramPoolScript),
 		instagramPoolPython:   strings.TrimSpace(cfg.InstagramPoolPython),
+		instagramPoolStore:    cfg.InstagramPoolStore,
 		loginHTTP: &http.Client{
 			Timeout: 15 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error {

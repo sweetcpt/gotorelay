@@ -7,6 +7,7 @@ establish a separate, race-free admission and worker drain protocol.
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 
@@ -64,19 +65,33 @@ def _is_historical_failed_get(record: dict, queue: dict, deliveries: list[dict],
     return True
 
 
-def check_records(records: object) -> dict[str, int]:
+def check_records(records: object, *, sqlite_cutover: bool = False) -> dict[str, int]:
     entries = ledger_records(records)
     uncertain = 0
     pending_or_waiting = 0
     historical_pending = 0
     blocked = 0
     for record in entries:
-        if not isinstance(record, dict) or record.get("status") not in {"done", "cleaned", "failed", "canceled"}:
+        allowed = {"done", "cleaned", "failed", "canceled"}
+        if sqlite_cutover:
+            allowed.add("cleanup_pending")
+        if not isinstance(record, dict) or record.get("status") not in allowed:
             raise LedgerUnsafe("unsettled or malformed task")
         queue = record.get("queue", {})
         if not isinstance(queue, dict) or queue.get("state", "") not in {"", "completed", "blocked"}:
             raise LedgerUnsafe("unsettled or malformed queue")
         blocked += queue.get("state") == "blocked"
+        if sqlite_cutover:
+            lease = queue.get("lease_until")
+            if lease:
+                try:
+                    expiry = datetime.fromisoformat(lease.replace("Z", "+00:00"))
+                    if expiry.tzinfo is None or expiry > datetime.now(timezone.utc):
+                        raise LedgerUnsafe("active queue lease")
+                except (TypeError, AttributeError, ValueError) as exc:
+                    raise LedgerUnsafe("invalid or active queue lease") from exc
+        if record.get("status") == "cleanup_pending" and queue.get("state") != "completed":
+            raise LedgerUnsafe("cleanup task still owns a queue")
         task = record.get("task", {})
         if "kind" in task and not isinstance(task["kind"], str):
             raise LedgerUnsafe("malformed task kind")
@@ -120,6 +135,11 @@ def check_records(records: object) -> dict[str, int]:
         "historical_pending": historical_pending,
         "blocked": blocked,
     }
+
+
+def require_cutover_safe(records: object) -> dict[str, int]:
+    """Only quiescent historical work; never authorize a producer stop alone."""
+    return check_records(records, sqlite_cutover=True)
 
 
 def require_drained(records: object) -> dict[str, int]:

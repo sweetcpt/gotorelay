@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from contextlib import contextmanager
 from dataclasses import dataclass
 from itertools import count
-from math import ceil
+from math import ceil, isfinite
 from pathlib import Path
 from queue import Empty, PriorityQueue
 
@@ -1153,9 +1153,8 @@ class UploadTaskLog:
         return source_path, target
 
     def build_entry(self, uploader):
-        if isinstance(uploader, UploaderBili) and uploader.backend == "gotobot":
-            source_fingerprint = uploader.expected_source_fingerprint
-        else:
+        source_fingerprint = str(getattr(uploader, "expected_source_fingerprint", "") or "")
+        if not source_fingerprint:
             source_fingerprint = uploader.source_fingerprint()
         return {
             "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -1170,6 +1169,8 @@ class UploadTaskLog:
             "expected_targets": list(uploader.expected_targets),
             "retry_cycle": int(getattr(uploader, "retry_cycle", 0) or 0),
             "next_retry_at": float(getattr(uploader, "next_retry_at", 0) or 0),
+            "rate_limited": bool(getattr(uploader, "rate_limited", False)),
+            "bili_cooldown_marker": getattr(uploader, "bili_cooldown_marker", None),
             **uploader.metadata(),
         }
 
@@ -1209,6 +1210,8 @@ class UploadTaskLog:
 
     def _read_entries_unlocked(self):
         if not self.path.exists():
+            if self.path.with_name(self.path.name + ".corrupt").exists():
+                raise RuntimeError("upload ledger is quarantined; explicit repair required")
             return []
 
         entries = []
@@ -1218,7 +1221,10 @@ class UploadTaskLog:
                     line = line.strip()
                     if not line:
                         continue
-                    entries.append(json.loads(line))
+                    entry = json.loads(line)
+                    if not isinstance(entry, dict):
+                        raise ValueError("upload ledger entry must be an object")
+                    entries.append(entry)
         except (OSError, ValueError, json.JSONDecodeError) as exc:
             corrupt = self.path.with_name(self.path.name + ".corrupt")
             try:
@@ -1300,8 +1306,7 @@ class UploadTaskLog:
                 delay_seconds=entry.get("delay_seconds"),
             )
             uploader.gotobot_task_id = str(entry.get("gotobot_task_id") or "")
-            if uploader.backend == "gotobot":
-                uploader.expected_source_fingerprint = str(entry.get("source_fingerprint") or "")
+            uploader.expected_source_fingerprint = str(entry.get("source_fingerprint") or "")
             return self._restore_retry_state(uploader, entry)
 
         if uploader_type == "UploaderAcfun":
@@ -1361,10 +1366,18 @@ class UploadTaskLog:
         retried_keys = {self.entry_key(entry) for entry in entries}
 
         for entry in entries:
-            if entry.get("status") == "uncertain" or entry.get("outcome") == "uncertain":
+            if (entry.get("status") in {"uncertain", "blocked"}
+                    or entry.get("outcome") in {"uncertain", "blocked"}):
                 skipped += 1
                 remaining_entries.append(entry)
-                logging.error("skipping uncertain remote outcome; reconcile before retry")
+                logging.error("skipping %s upload intent; explicit reconciliation is required before retry",
+                              entry.get("outcome") or entry.get("status"))
+                continue
+            if (entry.get("target") == "bilibili" and entry.get("backend", "legacy") == "legacy"
+                    and queue._bili_cooldown_unavailable):
+                skipped += 1
+                remaining_entries.append(entry)
+                logging.error("skipping Bilibili retry because cooldown state is unavailable")
                 continue
             uploader = self.build_uploader(entry, webdav_config=webdav_config)
             if uploader is None:
@@ -1372,6 +1385,23 @@ class UploadTaskLog:
                 remaining_entries.append(entry)
                 logging.warning("skipping unsupported failure entry: %s", entry.get("uploader"))
                 continue
+
+            expected_fingerprint = str(entry.get("source_fingerprint") or "")
+            current_fingerprint = uploader.source_fingerprint()
+            if not expected_fingerprint or not current_fingerprint or current_fingerprint != expected_fingerprint:
+                delegated = (entry.get("uploader") == "UploaderBili"
+                             and entry.get("backend") == "gotobot"
+                             and bool(entry.get("gotobot_task_id")))
+                blocked = dict(entry)
+                blocked["status"] = "uncertain" if delegated else "blocked"
+                blocked["outcome"] = blocked["status"]
+                blocked["error"] = "source fingerprint is missing or changed before manual retry"
+                blocked["timestamp"] = datetime.now(timezone.utc).isoformat()
+                skipped += 1
+                remaining_entries.append(blocked)
+                logging.error("skipping retry because the source fingerprint is missing or changed")
+                continue
+            uploader.expected_source_fingerprint = expected_fingerprint
 
             retried += 1
             success = queue._upload_with_retries(uploader, record_failure=False)
@@ -1431,6 +1461,7 @@ class UploaderQueue:
         self.last_error = ""
         self._bili_cooldown_path = os.path.join(
             os.path.dirname(os.path.abspath(str(intent_log_path))), "bilibili_cooldown.json")
+        self._bili_cooldown_unavailable = False
 
     def start(self):
         if self._thread and self._thread.is_alive():
@@ -1462,14 +1493,33 @@ class UploaderQueue:
         try:
             entries = self.intent_log.read_entries()
         except RuntimeError:
+            self._bili_cooldown_unavailable = True
+            self.health = "degraded"
+            self.last_error = "upload intent ledger unavailable"
             logging.error("uploader intent ledger unavailable; queue remains fail-closed")
             return
+        try:
+            self._recover_bili_cooldown(entries)
+        except RuntimeError as exc:
+            self._bili_cooldown_unavailable = True
+            self.health = "degraded"
+            self.last_error = "Bilibili cooldown state is unavailable; uploads are fail-closed"
+            logging.error("Bilibili cooldown state unavailable; Bilibili queue remains blocked: %s", exc)
         for entry in entries:
             key = self.intent_log.entry_key(entry)
             if key in self._restored_intents:
                 continue
             outcome = entry.get("outcome")
             status = entry.get("status")
+            if status == "blocked" or outcome == "blocked":
+                self.health = "degraded"
+                self.last_error = "a blocked upload intent requires explicit reconciliation"
+                self._restored_intents.add(key)
+                continue
+            if (entry.get("target") == "bilibili" and entry.get("backend", "legacy") == "legacy"
+                    and self._bili_cooldown_unavailable):
+                self._restored_intents.add(key)
+                continue
             known_delegation = (entry.get("uploader") == "UploaderBili"
                                 and entry.get("backend") == "gotobot"
                                 and bool(entry.get("gotobot_task_id")))
@@ -1488,6 +1538,26 @@ class UploaderQueue:
                     self.health = "degraded"
                     self.last_error = "Bilibili retry schedule is missing"
                     logging.error("Bilibili retry schedule missing; intent retained for manual recovery")
+                    self._restored_intents.add(key)
+                    continue
+                uploader = self.intent_log.build_uploader(entry, webdav_config=self.webdav_config)
+                expected_fingerprint = str(entry.get("source_fingerprint") or "")
+                current_fingerprint = uploader.source_fingerprint() if uploader is not None else ""
+                if (uploader is None or not expected_fingerprint or not current_fingerprint
+                        or current_fingerprint != expected_fingerprint):
+                    blocked = dict(entry)
+                    blocked["status"] = "uncertain" if known_delegation else "blocked"
+                    blocked["outcome"] = blocked["status"]
+                    blocked["error"] = "source fingerprint is missing or changed before scheduled retry"
+                    try:
+                        self.intent_log.upsert_entry(blocked)
+                        self.failure_log.upsert_entry(blocked)
+                    except (OSError, RuntimeError) as exc:
+                        self.health = "degraded"
+                        self.last_error = "scheduled retry source mismatch could not be frozen durably"
+                        logging.error("scheduled retry remains blocked but its mismatch record could not be saved: %s", exc)
+                    self.health = "degraded"
+                    self.last_error = "scheduled Bilibili retry source fingerprint changed"
                     self._restored_intents.add(key)
                     continue
                 with self._retry_lock:
@@ -1528,11 +1598,12 @@ class UploaderQueue:
                 continue
             if uploader is not None:
                 expected_fingerprint = str(entry.get("source_fingerprint") or "")
-                if ((known_delegation and not expected_fingerprint)
-                        or (expected_fingerprint and uploader.source_fingerprint() != expected_fingerprint)):
-                    entry["status"] = "uncertain" if known_delegation else "failed"
+                current_fingerprint = uploader.source_fingerprint()
+                if (not expected_fingerprint or not current_fingerprint
+                        or current_fingerprint != expected_fingerprint):
+                    entry["status"] = "uncertain" if known_delegation else "blocked"
                     entry["outcome"] = entry["status"]
-                    entry["error"] = "source fingerprint changed before retry"
+                    entry["error"] = "source fingerprint is missing or changed before retry"
                     try:
                         self.intent_log.upsert_entry(entry)
                         self.failure_log.upsert_entry(entry)
@@ -1606,31 +1677,116 @@ class UploaderQueue:
         try:
             with open(self._bili_cooldown_path, "r", encoding="utf-8") as handle:
                 data = json.load(handle)
-            return {"until": float(data.get("until") or 0), "level": int(data.get("level") or 0),
-                    "last": float(data.get("last") or 0)}
-        except (OSError, ValueError, TypeError, AttributeError):
+        except FileNotFoundError:
             return {"until": 0.0, "level": 0, "last": 0.0}
+        except (OSError, ValueError) as exc:
+            raise RuntimeError("Bilibili cooldown state cannot be read") from exc
+        return self._validate_bili_cooldown(data)
+
+    @staticmethod
+    def _validate_bili_cooldown(data):
+        if not isinstance(data, dict):
+            raise RuntimeError("Bilibili cooldown state must be an object")
+        until = data.get("until", 0)
+        level = data.get("level", 0)
+        last = data.get("last", 0)
+        if (isinstance(until, bool) or not isinstance(until, (int, float))
+                or not isfinite(float(until)) or until < 0):
+            raise RuntimeError("Bilibili cooldown expiry is invalid")
+        if type(level) is not int or level < 0:
+            raise RuntimeError("Bilibili cooldown level is invalid")
+        if (isinstance(last, bool) or not isinstance(last, (int, float))
+                or not isfinite(float(last)) or last < 0):
+            raise RuntimeError("Bilibili cooldown timestamp is invalid")
+        return {"until": float(until), "level": level, "last": float(last)}
+
+    def _recover_bili_cooldown(self, entries):
+        """Recover an active account cooldown from durable 601 evidence."""
+        state = self._bili_cooldown_state()
+        recovered = state
+        for entry in entries:
+            if (entry.get("target") != "bilibili"
+                    or entry.get("backend", "legacy") != "legacy"
+                    or entry.get("rate_limited") is not True):
+                continue
+            marker = entry.get("bili_cooldown_marker")
+            if not isinstance(marker, dict) or not {"until", "level", "last"}.issubset(marker):
+                raise RuntimeError("Bilibili 601 evidence lacks a complete cooldown marker")
+            candidate = self._validate_bili_cooldown(marker)
+            if candidate["level"] < 1 or not 0 < candidate["last"] < candidate["until"]:
+                raise RuntimeError("Bilibili 601 cooldown marker is invalid")
+            if candidate["until"] > time.time() and candidate["until"] > recovered["until"]:
+                recovered = candidate
+        if recovered != state:
+            self._write_bili_cooldown(recovered)
+        return recovered
 
     def _write_bili_cooldown(self, state):
-        tmp = f"{self._bili_cooldown_path}.tmp"
+        directory = os.path.dirname(os.path.abspath(self._bili_cooldown_path)) or "."
+        fd = None
+        tmp = None
         try:
-            with open(tmp, "w", encoding="utf-8") as handle:
+            fd, tmp = tempfile.mkstemp(prefix=".bilibili-cooldown-", suffix=".tmp", dir=directory)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                fd = None
                 json.dump(state, handle)
+                handle.write("\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.chmod(tmp, 0o600)
             os.replace(tmp, self._bili_cooldown_path)
+            tmp = None
+            if os.name != "nt":
+                dir_fd = os.open(directory, os.O_RDONLY)
+                try:
+                    os.fsync(dir_fd)
+                finally:
+                    os.close(dir_fd)
         except OSError as exc:
-            logging.error("Bilibili cooldown state could not be persisted: %s", exc)
+            raise RuntimeError("Bilibili cooldown state could not be persisted") from exc
+        finally:
+            if fd is not None:
+                os.close(fd)
+            if tmp and os.path.exists(tmp):
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
 
     def _bili_cooldown_until(self):
-        until = self._bili_cooldown_state()["until"]
+        try:
+            until = self._recover_bili_cooldown(self.intent_log.read_entries())["until"]
+        except RuntimeError:
+            self._bili_cooldown_unavailable = True
+            self.health = "degraded"
+            self.last_error = "Bilibili cooldown state is unavailable; uploads are fail-closed"
+            raise
         return until if until > time.time() else 0.0
 
-    def _start_bili_cooldown(self):
-        state = self._bili_cooldown_state()
+    def _start_bili_cooldown(self, uploader):
+        try:
+            state = self._bili_cooldown_state()
+        except RuntimeError:
+            self._bili_cooldown_unavailable = True
+            self.health = "degraded"
+            self.last_error = "Bilibili cooldown state is unavailable; uploads are fail-closed"
+            raise
         now = time.time()
         level = state["level"] if now - state["last"] < BILI_RATE_LIMIT_LEVEL_RESET_SECONDS else 0
         delay = BILI_RATE_LIMIT_COOLDOWN_SECONDS[min(level, len(BILI_RATE_LIMIT_COOLDOWN_SECONDS) - 1)]
-        until = now + delay
-        self._write_bili_cooldown({"until": until, "level": level + 1, "last": now})
+        until = max(state["until"], now + delay)
+        try:
+            marker = {"until": until, "level": level + 1, "last": now}
+            # Commit the evidence before writing the separate cooldown file.
+            uploader.bili_cooldown_marker = marker
+            self.intent_log.record(uploader)
+            self._write_bili_cooldown(marker)
+        except (OSError, RuntimeError) as exc:
+            self._bili_cooldown_unavailable = True
+            self.health = "degraded"
+            self.last_error = "Bilibili cooldown could not be persisted; uploads are fail-closed"
+            raise RuntimeError("Bilibili cooldown evidence could not be persisted") from exc
+        self._bili_cooldown_unavailable = False
         self.health = "degraded"
         self.last_error = "Bilibili upload rate limited (code 601); cooling down"
         logging.error("Bilibili code 601: all Bilibili uploads paused for %s seconds (level %s)", delay, level + 1)
@@ -1640,6 +1796,7 @@ class UploaderQueue:
         state = self._bili_cooldown_state()
         if state["level"] or state["until"]:
             self._write_bili_cooldown({"until": 0, "level": 0, "last": 0})
+        self._bili_cooldown_unavailable = False
 
     def _defer_bili_until(self, uploader, until):
         """Park a Bilibili upload without any remote call until the cooldown ends."""
@@ -1658,6 +1815,21 @@ class UploaderQueue:
             self._scheduled_retries[self.intent_log.entry_key(entry)] = entry
         return True
 
+    def _block_bili_uploader(self, uploader, reason):
+        """Persist a local safety block; never convert it into an automatic retry."""
+        uploader.status = "blocked"
+        uploader.outcome = "blocked"
+        uploader.last_error = str(reason)
+        self.health = "degraded"
+        self.last_error = "Bilibili upload is blocked pending cooldown-state repair"
+        try:
+            self.intent_log.record(uploader)
+            self.failure_log.record(uploader)
+        except (OSError, RuntimeError) as exc:
+            logging.error("Bilibili safety block could not be persisted: %s", exc)
+        logging.error("Bilibili upload blocked; no remote request will be sent: %s", reason)
+        return False
+
     def _enqueue_due_retries(self):
         now = time.time()
         with self._retry_lock:
@@ -1666,12 +1838,62 @@ class UploaderQueue:
                 if float(entry.get("next_retry_at") or 0) <= now
             ]
         for key, entry in due:
+            if entry.get("target") == "bilibili" and entry.get("backend", "legacy") == "legacy":
+                if self._bili_cooldown_unavailable:
+                    continue
+                try:
+                    cooldown_until = self._bili_cooldown_state()["until"]
+                except RuntimeError as exc:
+                    self._bili_cooldown_unavailable = True
+                    self.health = "degraded"
+                    self.last_error = "Bilibili cooldown state is unavailable; uploads are fail-closed"
+                    logging.error("Bilibili retry remains parked because cooldown state is unavailable: %s", exc)
+                    continue
+                if cooldown_until > now:
+                    deferred = dict(entry)
+                    deferred["next_retry_at"] = max(float(entry.get("next_retry_at") or 0), cooldown_until)
+                    try:
+                        self.intent_log.upsert_entry(deferred)
+                    except (OSError, RuntimeError) as exc:
+                        self.health = "degraded"
+                        self.last_error = "Bilibili cooldown retry could not be persisted"
+                        logging.error("Bilibili retry remains parked because its cooldown intent could not be saved: %s", exc)
+                        continue
+                    with self._retry_lock:
+                        self._scheduled_retries[key] = deferred
+                    continue
             uploader = self.intent_log.build_uploader(entry, webdav_config=self.webdav_config)
             if uploader is None:
                 self.health = "degraded"
                 self.last_error = "scheduled upload configuration unavailable"
                 logging.error("scheduled upload intent is retained until its runtime configuration is available")
                 continue
+            expected_fingerprint = str(entry.get("source_fingerprint") or "")
+            current_fingerprint = uploader.source_fingerprint()
+            if not expected_fingerprint or not current_fingerprint or current_fingerprint != expected_fingerprint:
+                delegated = (entry.get("uploader") == "UploaderBili"
+                             and entry.get("backend") == "gotobot"
+                             and bool(entry.get("gotobot_task_id")))
+                blocked = dict(entry)
+                blocked["status"] = "uncertain" if delegated else "blocked"
+                blocked["outcome"] = blocked["status"]
+                blocked["error"] = "source fingerprint is missing or changed before scheduled retry"
+                blocked["timestamp"] = datetime.now(timezone.utc).isoformat()
+                try:
+                    self.intent_log.upsert_entry(blocked)
+                    self.failure_log.upsert_entry(blocked)
+                except (OSError, RuntimeError) as exc:
+                    self.health = "degraded"
+                    self.last_error = "changed-source retry could not be frozen durably"
+                    logging.error("scheduled retry remains parked because source mismatch could not be recorded: %s", exc)
+                    continue
+                with self._retry_lock:
+                    self._scheduled_retries.pop(key, None)
+                self.health = "degraded"
+                self.last_error = "scheduled upload source fingerprint changed"
+                logging.error("scheduled upload blocked because its source fingerprint changed: %s", uploader.describe())
+                continue
+            uploader.expected_source_fingerprint = expected_fingerprint
             uploader.status = "pending"
             uploader.outcome = "pending"
             uploader.next_retry_at = 0.0
@@ -1691,7 +1913,14 @@ class UploaderQueue:
         if isinstance(uploader, UploaderBili) and uploader.backend == "gotobot":
             uploader.persist_intent = self.intent_log.record
         if isinstance(uploader, UploaderBili) and uploader.backend == "legacy":
-            cooldown_until = self._bili_cooldown_until()
+            if self._bili_cooldown_unavailable:
+                self._block_bili_uploader(uploader, "Bilibili cooldown state is unavailable; manual repair required")
+                return False
+            try:
+                cooldown_until = self._bili_cooldown_until()
+            except RuntimeError:
+                self._block_bili_uploader(uploader, "Bilibili cooldown state is unavailable; manual repair required")
+                return False
             if cooldown_until:
                 logging.info("Bilibili cooldown active until %s; deferring %s",
                              time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(cooldown_until)),
@@ -1731,21 +1960,27 @@ class UploaderQueue:
                         logging.error("uncertain upload receipt could not be persisted: %s", ledger_exc)
                     logging.error("upload outcome uncertain; refusing blind retry: %s", uploader.describe())
                     return False
+                if getattr(uploader, "rate_limited", False) and uploader.outcome == "failed":
+                    # Never retry immediately and never try the next file: rest the account.
+                    self.failure_count += 1
+                    try:
+                        until = self._start_bili_cooldown(uploader)
+                    except RuntimeError:
+                        self._block_bili_uploader(
+                            uploader, "Bilibili code 601 was received but cooldown persistence failed; manual repair required"
+                        )
+                        return False
+                    if record_failure:
+                        self.success_log.remove_entry(uploader)
+                        self.failure_log.record(uploader)
+                    self._defer_bili_until(uploader, until)
+                    return False
                 try:
                     self.intent_log.record(uploader)
                 except (OSError, RuntimeError) as ledger_exc:
                     self.health = "degraded"
                     self.last_error = "failed attempt could not be persisted"
                     logging.error("failed attempt could not be persisted; refusing further retries: %s", ledger_exc)
-                    return False
-                if getattr(uploader, "rate_limited", False) and uploader.outcome == "failed":
-                    # Never retry immediately and never try the next file: rest the account.
-                    until = self._start_bili_cooldown()
-                    self.failure_count += 1
-                    if record_failure:
-                        self.success_log.remove_entry(uploader)
-                        self.failure_log.record(uploader)
-                    self._defer_bili_until(uploader, until)
                     return False
                 verification_required = isinstance(exc, AcFunVerificationRequired)
                 if verification_required:
@@ -1785,8 +2020,6 @@ class UploaderQueue:
                 uploader.describe(),
             )
             self.success_count += 1
-            if isinstance(uploader, UploaderBili):
-                self._clear_bili_cooldown()
             try:
                 # The intent becomes a durable receipt before the success index
                 # is updated. Startup can reconcile this record without upload.
@@ -1799,6 +2032,14 @@ class UploaderQueue:
                 self.last_error = "verified receipt persistence is incomplete"
                 logging.error("upload succeeded remotely but receipt reconciliation is pending: %s", exc)
                 return False
+            if isinstance(uploader, UploaderBili) and uploader.backend == "legacy":
+                try:
+                    self._clear_bili_cooldown()
+                except RuntimeError as exc:
+                    self._bili_cooldown_unavailable = True
+                    self.health = "degraded"
+                    self.last_error = "verified receipt saved but Bilibili cooldown could not be cleared"
+                    logging.error("verified Bilibili receipt is durable; cooldown remains fail-closed: %s", exc)
             deleted_count = self._cleanup_uploaded_videos()
             if deleted_count:
                 self.deleted_count += deleted_count

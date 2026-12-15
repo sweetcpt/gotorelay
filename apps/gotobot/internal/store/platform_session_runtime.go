@@ -22,6 +22,13 @@ type PlatformSessionClaim struct {
 	PoolGeneration, AccountGeneration int64
 }
 
+type PlatformSessionRuntimeState struct {
+	PoolName, Token, AccountID, OperationKey string
+	PoolGeneration, AccountGeneration        int64
+	NextRequestAt, StartedAt                 int64
+	Interrupted                              bool
+}
+
 // MigratePlatformSessionRuntime adds independent durable execution and discovery
 // tables without changing the shared base schema. Repeat calls are safe.
 func (s *Store) MigratePlatformSessionRuntime(ctx context.Context) error {
@@ -43,6 +50,24 @@ CREATE TABLE IF NOT EXISTS platform_session_discoveries (
  PRIMARY KEY (pool_name,operation_key)
 ); `)
 	return err
+}
+
+func (s *Store) GetPlatformSessionRuntime(ctx context.Context, pool string) (PlatformSessionRuntimeState, error) {
+	if !validPlatformSessionKey(pool) {
+		return PlatformSessionRuntimeState{}, errors.New("invalid platform pool name")
+	}
+	if err := s.MigratePlatformSessionRuntime(ctx); err != nil {
+		return PlatformSessionRuntimeState{}, err
+	}
+	var state PlatformSessionRuntimeState
+	var interrupted int
+	err := s.read.QueryRowContext(ctx, `SELECT pool_name,token,account_id,operation_key,pool_generation,account_generation,next_request_at,interrupted,started_at FROM platform_session_runtime WHERE pool_name=?`, pool).Scan(
+		&state.PoolName, &state.Token, &state.AccountID, &state.OperationKey, &state.PoolGeneration, &state.AccountGeneration, &state.NextRequestAt, &interrupted, &state.StartedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return PlatformSessionRuntimeState{PoolName: pool}, nil
+	}
+	state.Interrupted = interrupted != 0
+	return state, err
 }
 
 // ClaimPlatformSession atomically compares both generation tokens, checks

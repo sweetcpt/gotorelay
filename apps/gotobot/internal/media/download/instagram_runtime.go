@@ -55,6 +55,9 @@ func NewInstagramPoolRuntime(database *store.Store, manifest string) (*Instagram
 	if database == nil || !filepath.IsAbs(manifest) {
 		return nil, errors.New("Instagram SQLite pool and absolute manifest path required")
 	}
+	if err := database.MigratePlatformSessionRuntime(context.Background()); err != nil {
+		return nil, fmt.Errorf("initialize SQLite Instagram runtime: %w", err)
+	}
 	return &InstagramPoolRuntime{store: database, manifestPath: filepath.Clean(manifest), runner: runInstagramCommand, minDelay: 30 * time.Second, maxDelay: 60 * time.Second}, nil
 }
 
@@ -206,38 +209,6 @@ func (p *InstagramPoolRuntime) RunInstagram(ctx context.Context, source, operati
 	return out.Stdout, nil
 }
 
-// Fail closed on an old Python pool's durable pause or unfinished operation.
-// Python uses the same lockfile; we inspect its state while owning that lock.
-func verifyLegacyPoolState(path string, generation int64, account string, accountGeneration int64) error {
-	raw, err := media.ReadBoundedFile(path, 1024*1024)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return errors.New("Instagram legacy pool state unavailable")
-	}
-	var state struct {
-		Version    int             `json:"version"`
-		Generation int64           `json:"generation"`
-		Pause      string          `json:"pause"`
-		InFlight   json.RawMessage `json:"in_flight"`
-		Accounts   map[string]struct {
-			Generation int64 `json:"generation"`
-			Blocked    bool  `json:"blocked"`
-		} `json:"accounts"`
-	}
-	if err = json.Unmarshal(raw, &state); err != nil || state.Version != 1 || state.Generation != generation || state.Accounts == nil {
-		return errors.New("Instagram legacy pool generation or state is incompatible")
-	}
-	if state.Pause != "" || (len(state.InFlight) > 0 && string(state.InFlight) != "null") {
-		return errors.New("Instagram legacy pool remains paused or interrupted")
-	}
-	if saved, ok := state.Accounts[account]; ok && (saved.Blocked || saved.Generation != accountGeneration) {
-		return errors.New("Instagram legacy account remains blocked or stale")
-	}
-	return nil
-}
-
 // Run applies SQLite admission, stable Cookie binding, and a persistent claim
 // to an actual short-lived gallery-dl command. Result is bounded and sanitized.
 // Failure classifications are fixed code values; raw stderr is never returned.
@@ -271,9 +242,6 @@ func (p *InstagramPoolRuntime) Run(ctx context.Context, req InstagramPoolRequest
 	if err = p.verifyLockedBinding(req.Source, manifest, account); err != nil {
 		return ExecResult{}, err
 	}
-	if err = verifyLegacyPoolState(manifest.StateFile, manifest.ResumeGeneration, account.id, account.generation); err != nil {
-		return ExecResult{}, err
-	}
 	const pool = "instagram_shared"
 	state, err := p.store.EnsurePlatformSession(ctx, pool, manifest.ResumeGeneration)
 	if err != nil {
@@ -289,21 +257,8 @@ func (p *InstagramPoolRuntime) Run(ctx context.Context, req InstagramPoolRequest
 	if err = p.store.CheckPlatformAccount(ctx, pool, account.id, account.fingerprint, manifest.ResumeGeneration, account.generation); err != nil {
 		return ExecResult{}, err
 	}
-	originalState, err := loadInstagramLegacyBridge(manifest.StateFile, manifest.ResumeGeneration)
-	if err != nil {
-		return ExecResult{}, err
-	}
-	legacyState, err := beginInstagramLegacyBridge(manifest.StateFile, manifest.ResumeGeneration, account.id, req.Operation)
-	if err != nil {
-		return ExecResult{}, err
-	}
 	claim, err := p.store.ClaimPlatformSession(ctx, pool, account.id, account.fingerprint, manifest.ResumeGeneration, account.generation, req.Operation, req.DiscoveryInterval)
 	if err != nil {
-		// No external command was started; restore the pre-claim state while
-		// still holding the Python-compatible pool lock.
-		if restoreErr := persistInstagramLegacyBridge(manifest.StateFile, originalState); restoreErr != nil {
-			return ExecResult{}, restoreErr
-		}
 		return ExecResult{}, err
 	}
 	completed := false
@@ -341,8 +296,8 @@ func (p *InstagramPoolRuntime) Run(ctx context.Context, req InstagramPoolRequest
 	if outcome != "" && outcome != "auth_expired" {
 		err = p.store.PausePlatformSession(context.Background(), pool, manifest.ResumeGeneration, outcome)
 	}
-	// On a failed pause write leave the legacy in-flight marker in place.
-	// The deferred completion quarantines the lease instead of releasing it.
+	// On a failed pause write, the deferred completion quarantines the lease
+	// in SQLite instead of releasing it.
 	if err != nil {
 		return ExecResult{}, fmt.Errorf("persist Instagram pause: %w", err)
 	}
@@ -356,9 +311,6 @@ func (p *InstagramPoolRuntime) Run(ctx context.Context, req InstagramPoolRequest
 		return ExecResult{}, e
 	}
 	completed = true
-	if err = finishInstagramLegacyBridge(manifest.StateFile, legacyState, account.id, account.generation, outcome, unconfirmed, time.Now().Add(delay)); err != nil {
-		return ExecResult{}, err
-	}
 	if runErr != nil || strings.Contains(strings.ToLower(result.Stderr), "[error]") {
 		if outcome != "" {
 			return ExecResult{}, &InstagramPoolOutcomeError{Code: outcome}

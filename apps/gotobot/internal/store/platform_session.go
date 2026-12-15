@@ -33,14 +33,18 @@ type PlatformSession struct {
 // PlatformAccount is an independently gated account belonging to a pool.
 // Fingerprint is a stable SHA-256 login identity digest, never a Cookie/token.
 type PlatformAccount struct {
-	PoolName    string
-	AccountID   string
-	Fingerprint string
-	Status      string // active | paused
-	Generation  int64
-	PauseReason string
-	PausedAt    int64
-	ResumedAt   int64
+	PoolName      string
+	AccountID     string
+	Fingerprint   string
+	Status        string // active | paused
+	Generation    int64
+	PauseReason   string
+	PausedAt      int64
+	ResumedAt     int64
+	LastOutcome   string
+	LastSuccessAt int64
+	LastFailureAt int64
+	LastUsedAt    int64
 }
 
 func validPlatformSessionKey(key string) bool {
@@ -240,10 +244,10 @@ func (s *Store) GetPlatformAccount(ctx context.Context, pool, account string) (P
 		return PlatformAccount{}, errors.New("invalid platform account identity")
 	}
 	var result PlatformAccount
-	err := s.read.QueryRowContext(ctx, `SELECT pool_name,account_id,fingerprint,status,generation,pause_reason,paused_at,resumed_at
+	err := s.read.QueryRowContext(ctx, `SELECT pool_name,account_id,fingerprint,status,generation,pause_reason,paused_at,resumed_at,last_outcome,last_success_at,last_failure_at,last_used_at
  FROM platform_session_accounts WHERE pool_name=? AND account_id=?`, pool, account).Scan(
 		&result.PoolName, &result.AccountID, &result.Fingerprint, &result.Status, &result.Generation,
-		&result.PauseReason, &result.PausedAt, &result.ResumedAt)
+		&result.PauseReason, &result.PausedAt, &result.ResumedAt, &result.LastOutcome, &result.LastSuccessAt, &result.LastFailureAt, &result.LastUsedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return PlatformAccount{}, ErrPlatformSessionNotFound
 	}

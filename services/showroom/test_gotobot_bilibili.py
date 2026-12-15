@@ -342,6 +342,206 @@ class LegacyBilibiliSchedulingTests(unittest.TestCase):
     def _write_yaml(self, content):
         (self.root / "biliup_config.yaml").write_text(content, encoding="utf-8")
 
+    def _new_queue(self):
+        return UploaderQueue(
+            intent_log_path=self.root / "intents.jsonl",
+            failure_log_path=self.root / "failures.jsonl",
+            success_log_path=self.root / "successes.jsonl",
+        )
+
+    def _enqueue_legacy(self, queue, video=None):
+        video = video or self.video
+        with patch.object(UploaderBili, "_load_bili_room_rule", return_value={}):
+            uploader = UploaderBili(
+                str(video), "room", "Fixture", "20261125_080000", backend="legacy"
+            )
+            queue.put(uploader)
+        return uploader
+
+    def test_biliup_sdk_pin_matches_the_verified_production_version(self):
+        from importlib.metadata import version
+        self.assertEqual(version("biliup"), "1.2.1")
+
+    def test_missing_cooldown_file_means_no_prior_cooldown(self):
+        queue = self._new_queue()
+        self.assertEqual(queue._bili_cooldown_state(), {"until": 0.0, "level": 0, "last": 0.0})
+
+    def test_corrupt_cooldown_state_fails_closed_across_restart(self):
+        queue = self._new_queue()
+        uploader = self._enqueue_legacy(queue)
+        Path(queue._bili_cooldown_path).write_text("{broken", encoding="utf-8")
+
+        recovered = self._new_queue()
+        recovered._restore_intents()
+        self.assertTrue(recovered._bili_cooldown_unavailable)
+        self.assertTrue(recovered.uploader_queue.empty())
+        with patch.object(UploaderBili, "upload", autospec=True) as upload:
+            self.assertFalse(recovered._upload_with_retries(uploader))
+            upload.assert_not_called()
+
+        [saved] = recovered.intent_log.read_entries()
+        self.assertEqual(saved["status"], "blocked")
+        self.assertEqual(saved["outcome"], "blocked")
+        self.assertTrue(self.video.is_file())
+
+    def test_cooldown_write_failure_blocks_current_and_following_uploads(self):
+        from showroom_recorder.services.uploading import BiliRateLimited
+
+        queue = self._new_queue()
+        first = self._enqueue_legacy(queue)
+        second_video = self.root / "second_20261125_080001.mp4"
+        second_video.write_bytes(b"second-video")
+        second = self._enqueue_legacy(queue, second_video)
+
+        def limited(uploader):
+            uploader.rate_limited = True
+            raise BiliRateLimited("code=601")
+
+        with patch.object(UploaderBili, "upload", autospec=True, side_effect=limited) as upload, \
+                patch.object(queue, "_write_bili_cooldown", side_effect=RuntimeError("disk write failed")):
+            self.assertFalse(queue._upload_with_retries(first))
+            self.assertFalse(queue._upload_with_retries(second))
+
+        self.assertEqual(upload.call_count, 1)
+        self.assertEqual(first.attempt_count, 1)
+        self.assertEqual(second.attempt_count, 0)
+        self.assertEqual(len(queue.intent_log.read_entries()), 2)
+        self.assertEqual({entry["status"] for entry in queue.intent_log.read_entries()}, {"blocked"})
+        self.assertTrue(self.video.is_file())
+
+    def test_601_marker_recovers_cooldown_after_restart(self):
+        from showroom_recorder.services.uploading import BiliRateLimited
+
+        queue = self._new_queue()
+        first = self._enqueue_legacy(queue)
+        second_video = self.root / "second_20261125_080001.mp4"
+        second_video.write_bytes(b"second-video")
+        second = self._enqueue_legacy(queue, second_video)
+
+        def limited(uploader):
+            uploader.rate_limited = True
+            raise BiliRateLimited("code=601")
+
+        with patch.object(UploaderBili, "upload", autospec=True, side_effect=limited), \
+                patch.object(queue, "_write_bili_cooldown", side_effect=RuntimeError("disk write failed")):
+            self.assertFalse(queue._upload_with_retries(first))
+        marker = next(e["bili_cooldown_marker"] for e in queue.intent_log.read_entries() if e["rate_limited"])
+        self.assertFalse(Path(queue._bili_cooldown_path).exists())
+
+        recovered = self._new_queue()
+        recovered._restore_intents()
+        self.assertFalse(recovered._bili_cooldown_unavailable)
+        self.assertEqual(recovered._bili_cooldown_state(), marker)
+        with patch.object(UploaderBili, "upload", autospec=True) as upload:
+            self.assertFalse(recovered._upload_with_retries(second))
+            upload.assert_not_called()
+        self.assertEqual(second.status, "retry_wait")
+        self.assertEqual(second.next_retry_at, marker["until"])
+
+    def test_incomplete_601_marker_blocks_legacy_queue(self):
+        queue = self._new_queue()
+        uploader = self._enqueue_legacy(queue)
+        entry = queue.intent_log.build_entry(uploader)
+        entry["rate_limited"] = True
+        queue.intent_log.upsert_entry(entry)
+        recovered = self._new_queue()
+        recovered._restore_intents()
+        self.assertTrue(recovered._bili_cooldown_unavailable)
+        self.assertTrue(recovered.uploader_queue.empty())
+        with patch.object(UploaderBili, "upload", autospec=True) as upload:
+            self.assertFalse(recovered._upload_with_retries(uploader))
+            upload.assert_not_called()
+
+    def test_quarantined_ledger_remains_unreadable(self):
+        queue = self._new_queue()
+        queue.intent_log.path.write_text("{broken", encoding="utf-8")
+        for _ in range(2):
+            with self.assertRaises(RuntimeError):
+                queue.intent_log.read_entries()
+        self.assertTrue(queue.intent_log.path.with_name(queue.intent_log.path.name + ".corrupt").exists())
+
+    def test_gotobot_receipt_does_not_clear_legacy_cooldown(self):
+        queue = self._new_queue()
+        with patch.object(UploaderBili, "_load_bili_room_rule", return_value={}):
+            uploader = UploaderBili(str(self.video), "room", "Fixture", "20261125_080000", backend="gotobot")
+            queue.put(uploader)
+        uploader.remote_receipt = "BV1234567890"
+        state = {"until": 2000000000, "level": 3, "last": 1900000000}
+        queue._write_bili_cooldown(state)
+        with patch.object(UploaderBili, "upload", autospec=True, return_value=None):
+            self.assertTrue(queue._upload_with_retries(uploader))
+        self.assertEqual(queue._bili_cooldown_state(), state)
+
+    def test_due_retry_checks_original_source_fingerprint_before_requeue(self):
+        queue = self._new_queue()
+        uploader = self._enqueue_legacy(queue)
+        original_fingerprint = uploader.expected_source_fingerprint
+        uploader.status = "retry_wait"
+        uploader.outcome = "failed"
+        uploader.next_retry_at = 1
+        queue.intent_log.record(uploader)
+
+        recovered = self._new_queue()
+        recovered._restore_intents()
+        self.assertEqual(len(recovered._scheduled_retries), 1)
+        self.video.write_bytes(b"a different recording")
+        with patch("showroom_recorder.services.uploading.time.time", return_value=2):
+            recovered._enqueue_due_retries()
+
+        self.assertTrue(recovered.uploader_queue.empty())
+        [saved] = recovered.intent_log.read_entries()
+        self.assertEqual(saved["status"], "blocked")
+        self.assertEqual(saved["outcome"], "blocked")
+        self.assertEqual(saved["source_fingerprint"], original_fingerprint)
+        self.assertEqual(recovered.failure_log.read_entries()[0]["status"], "blocked")
+
+    def test_missing_fingerprint_is_not_retried_after_restart(self):
+        queue = self._new_queue()
+        uploader = self._enqueue_legacy(queue)
+        entry = queue.intent_log.build_entry(uploader)
+        entry.pop("source_fingerprint", None)
+        entry["status"] = "retry_wait"
+        entry["outcome"] = "failed"
+        entry["next_retry_at"] = 10
+        queue.intent_log.upsert_entry(entry)
+
+        recovered = self._new_queue()
+        recovered._restore_intents()
+        self.assertTrue(recovered.uploader_queue.empty())
+        [saved] = recovered.intent_log.read_entries()
+        self.assertEqual(saved["status"], "blocked")
+        self.assertEqual(saved["outcome"], "blocked")
+
+    def test_uncertain_intent_is_never_requeued_after_restart(self):
+        queue = self._new_queue()
+        uploader = self._enqueue_legacy(queue)
+        uploader.status = "uncertain"
+        uploader.outcome = "uncertain"
+        queue.intent_log.record(uploader)
+
+        recovered = self._new_queue()
+        recovered._restore_intents()
+        self.assertTrue(recovered.uploader_queue.empty())
+        [saved] = recovered.intent_log.read_entries()
+        self.assertEqual(saved["status"], "uncertain")
+        self.assertEqual(saved["outcome"], "uncertain")
+
+    def test_success_receipt_is_durable_before_cooldown_clear(self):
+        queue = self._new_queue()
+        uploader = self._enqueue_legacy(queue)
+        uploader.remote_receipt = "BV1234567890"
+
+        def assert_receipt_precedes_clear():
+            [receipt] = queue.success_log.read_entries()
+            self.assertEqual(receipt["remote_receipt"], "BV1234567890")
+            self.assertEqual(receipt["outcome"], "verified")
+
+        with patch.object(UploaderBili, "upload", autospec=True, return_value=None), \
+                patch.object(queue, "_clear_bili_cooldown", side_effect=assert_receipt_precedes_clear):
+            self.assertTrue(queue._upload_with_retries(uploader))
+
+        self.assertEqual(queue.intent_log.read_entries(), [])
+
     def test_upos_missing_chunk_size_uses_sdk_default(self):
         import asyncio
         from showroom_recorder.services.uploading import (

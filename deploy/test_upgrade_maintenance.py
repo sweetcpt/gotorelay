@@ -73,6 +73,90 @@ class MaintenanceTest(unittest.TestCase):
         with mock.patch.object(upgrade, "verify", return_value={"commit": "a" * 40}):
             return upgrade.deploy(self.release, self.root, self.services, self.expected)
 
+    def test_sqlite_cutover_keeps_legacy_and_blocks_downgrade(self):
+        data = self.ledger.parent.parent
+        records = [{"id": "cleanup", "status": "cleanup_pending", "queue": {"state": "completed"},
+                    "deliveries": [{"status": "done", "external_id": "BVfixture"}],
+                    "artifacts": [{"state": "retained"}]},
+                   {"id": "unknown", "status": "failed", "queue": {"state": "completed"},
+                    "deliveries": [{"status": "uncertain"}]},
+                   {"id": "historical", "status": "failed", "queue": {"state": "completed"},
+                    "task": {"kind": "get", "url": "https://example.test"},
+                    "deliveries": [{"status": "pending"}]}]
+        self.ledger.write_text(json.dumps(records))
+        old_bytes = self.ledger.read_bytes()
+        (self.ledger.parent / "collector-archive.json").write_text("{}")
+        cooldown = self.root / "opt/showroom-recorder/config/bilibili_cooldown.json"
+        cooldown.parent.mkdir(parents=True)
+        cooldown_state = {"until": 4070908800.0, "level": 2, "last": 4070905200.0}
+        cooldown.write_text(json.dumps(cooldown_state))
+        (self.release / "go/gotorelay-data").write_bytes(b"migration fixture")
+        def migrate(cmd, **kwargs):
+            self.assertFalse(self.services.active("tgbot.service"))
+            self.assertFalse(any(self.services.active(n) for n in upgrade.PRODUCERS))
+            self.assertEqual(cmd[1], "migrate-sqlite")
+            (self.ledger.parent / "gotorelay.db").write_bytes(b"fake migration output")
+        with (mock.patch.object(upgrade, "verify"), mock.patch.object(upgrade, "verify_cutover_baseline"),
+              mock.patch.dict(upgrade.REVIEWED_BASELINE["components"], {upgrade.FILES["go/gotobot"]: self.expected}),
+              mock.patch.object(upgrade.subprocess, "run", side_effect=migrate)):
+            backup = upgrade.deploy(self.release, self.root, self.services, self.expected, cutover=True)
+        self.assertEqual(self.ledger.read_bytes(), old_bytes)
+        self.assertEqual((backup / "state/task-ledger.json").read_bytes(), old_bytes)
+        self.assertEqual((backup / "post-migration/state/gotorelay.db").read_bytes(), b"fake migration output")
+        self.assertEqual((data / "state/bilibili_cooldown.json").read_bytes(), cooldown.read_bytes())
+        self.assertEqual(json.loads((data / "state/bilibili_cooldown.json").read_text()), cooldown_state)
+        self.assertTrue((backup / "state/collector-archive.json").is_file())
+        with self.assertRaisesRegex(upgrade.UpgradeError, "reconciliation"):
+            upgrade.rollback(self.root, self.services, backup)
+        self.assertTrue(self.services.active("tgbot.service"))
+
+    def test_cooldown_source_rejects_malformed_state_and_conflicting_files(self):
+        old = self.root / "opt/showroom-recorder/config/bilibili_cooldown.json"
+        new = self.root / "opt/tg-bot-go/state/bilibili_cooldown.json"
+        old.parent.mkdir(parents=True)
+        new.parent.mkdir(parents=True, exist_ok=True)
+        old.write_text('{"level":6,"deadline":"2099-01-01T00:00:00Z"}')
+        with self.assertRaisesRegex(upgrade.UpgradeError, "invalid until/level/last"):
+            upgrade.cooldown_source(self.root, "opt/tg-bot-go")
+        old.write_text(json.dumps({"until": 4070908800.0, "level": 2, "last": 4070905200.0}))
+        new.write_text(json.dumps({"until": 4070908800.0, "level": 3, "last": 4070905200.0}))
+        with self.assertRaisesRegex(upgrade.UpgradeError, "conflicting Bilibili cooldown"):
+            upgrade.cooldown_source(self.root, "opt/tg-bot-go")
+
+    def test_reviewed_baseline_checks_every_component_provenance_and_running_exe(self):
+        baseline = upgrade.REVIEWED_BASELINE
+        for rel, sha in baseline["components"].items():
+            path = self.root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"fixture:" + rel.encode())
+        self.services.running_hash = lambda: baseline["components"][upgrade.FILES["go/gotobot"]]
+        version_output = "go version go1.26.12 linux/amd64"
+        info_output = "path command-line-arguments\n" + "\n".join(
+            "build\t" + item for item in (
+                "GOOS=linux", "GOARCH=amd64", "CGO_ENABLED=0",
+                "vcs.modified=false", "vcs.revision=" + baseline["build"]["vcs_revision"],
+                "vcs.time=" + baseline["build"]["vcs_time"]))
+        def go_run(cmd, **kwargs):
+            return subprocess.CompletedProcess(cmd, 0,
+                stdout=version_output if cmd[1] == "version" and "-m" not in cmd else info_output,
+                stderr="")
+        actual_hashes = dict(baseline["components"])
+        digest_mock = lambda path: actual_hashes[path.relative_to(self.root).as_posix()]
+        with mock.patch.object(upgrade.subprocess, "run", side_effect=go_run), mock.patch.object(upgrade, "digest", side_effect=digest_mock):
+            upgrade.verify_cutover_baseline(self.root, self.services)
+        self.services.running_hash = lambda: "0" * 64
+        with mock.patch.object(upgrade.subprocess, "run", side_effect=go_run), mock.patch.object(upgrade, "digest", side_effect=digest_mock):
+            with self.assertRaisesRegex(upgrade.UpgradeError, "running executable"):
+                upgrade.verify_cutover_baseline(self.root, self.services)
+        self.services.running_hash = lambda: baseline["components"][upgrade.FILES["go/gotobot"]]
+        rel = upgrade.FILES["go/gotorelay-mcp"]
+        (self.root / rel).write_bytes(b"host changed")
+        actual_hashes[rel] = "0" * 64
+        with mock.patch.object(upgrade.subprocess, "run", side_effect=go_run), mock.patch.object(upgrade, "digest", side_effect=digest_mock):
+            with self.assertRaisesRegex(upgrade.UpgradeError, "reviewed baseline mismatch"):
+                upgrade.verify_cutover_baseline(self.root, self.services)
+
+
     def test_active_producer_blocks_before_stopping_go(self):
         self.services.states["showroom-upload.service"] = True
         with self.assertRaises(upgrade.UpgradeError):
@@ -146,6 +230,7 @@ class MaintenanceTest(unittest.TestCase):
             "deploy/release_idle.py",
             "deploy/verify_release.py",
             "deploy/release_common.py",
+            "deploy/reviewed_production_baseline.json",
             "monitor/requirements.txt",
             "monitor/requirements-scoped-media.txt",
             "docs/deployment.md",

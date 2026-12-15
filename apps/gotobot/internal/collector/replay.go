@@ -15,8 +15,8 @@ import (
 
 	"gotobot/internal/delivery"
 	"gotobot/internal/media"
-	"gotobot/internal/store/state"
 	"gotobot/internal/scheduler/tasks"
+	"gotobot/internal/store/state"
 )
 
 // ReplayDeliverer is deliberately small so replay uses the same Telegram
@@ -34,6 +34,14 @@ type ReplayHistory interface {
 
 type ReplayTimestampRefresher interface {
 	RefreshPublishedAt([]CollectedPost) (updated, missing int, err error)
+}
+
+// ReplayPersistence stores the per-target replay ledger in the authoritative
+// runtime database. The JSON payload is one replay record only; the store
+// projects its run and message fields into separate SQLite rows.
+type ReplayPersistence interface {
+	LoadReplayRecords() ([][]byte, error)
+	SaveReplayRecord(id string, recordJSON []byte) error
 }
 
 var ErrReplayCacheEmpty = errors.New("no cached source messages are available for replay")
@@ -100,10 +108,11 @@ func cloneReplayRecord(value ReplayRecord) ReplayRecord {
 }
 
 type ReplayConfig struct {
-	Path      string
-	History   ReplayHistory
-	Deliverer ReplayDeliverer
-	Now       func() time.Time
+	Path        string
+	Persistence ReplayPersistence
+	History     ReplayHistory
+	Deliverer   ReplayDeliverer
+	Now         func() time.Time
 }
 
 // ReplayFormatView is the sanitized presentation contract exposed to the
@@ -125,10 +134,11 @@ func CurrentReplayFormat() ReplayFormatView {
 }
 
 type ReplayCoordinator struct {
-	path      string
-	history   ReplayHistory
-	deliverer ReplayDeliverer
-	now       func() time.Time
+	path        string
+	persistence ReplayPersistence
+	history     ReplayHistory
+	deliverer   ReplayDeliverer
+	now         func() time.Time
 
 	mu      sync.RWMutex
 	records map[string]ReplayRecord
@@ -136,7 +146,7 @@ type ReplayCoordinator struct {
 }
 
 func NewReplayCoordinator(cfg ReplayConfig) (*ReplayCoordinator, error) {
-	if strings.TrimSpace(cfg.Path) == "" || !filepath.IsAbs(cfg.Path) {
+	if cfg.Persistence == nil && (strings.TrimSpace(cfg.Path) == "" || !filepath.IsAbs(cfg.Path)) {
 		return nil, errors.New("collector replay path must be absolute")
 	}
 	if cfg.History == nil || cfg.Deliverer == nil {
@@ -145,7 +155,7 @@ func NewReplayCoordinator(cfg ReplayConfig) (*ReplayCoordinator, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	coordinator := &ReplayCoordinator{path: filepath.Clean(cfg.Path), history: cfg.History, deliverer: cfg.Deliverer, now: cfg.Now, records: map[string]ReplayRecord{}, running: map[string]struct{}{}}
+	coordinator := &ReplayCoordinator{path: filepath.Clean(cfg.Path), persistence: cfg.Persistence, history: cfg.History, deliverer: cfg.Deliverer, now: cfg.Now, records: map[string]ReplayRecord{}, running: map[string]struct{}{}}
 	if err := coordinator.load(); err != nil {
 		return nil, err
 	}
@@ -191,13 +201,18 @@ func (c *ReplayCoordinator) Start(ctx context.Context, targetID string, target t
 			record.Target = target
 			record.UpdatedAt = c.now().UTC()
 			c.records[id] = record
-			if err := c.saveLocked(); err != nil {
+			if err := c.saveRecordLocked(id); err != nil {
 				return ReplayRecord{}, err
 			}
 		}
 		return cloneReplayRecord(record), nil
 	}
 	if force {
+		for _, message := range record.Messages {
+			if message.Status == ReplayMessageSending {
+				return cloneReplayRecord(record), errors.New("a previous delivery is uncertain; resolve it before resetting")
+			}
+		}
 		record = ReplayRecord{ID: id, TargetID: targetID, Target: target, SourceKey: sourceKey, RoomID: roomID, Messages: map[string]ReplayMessage{}}
 	} else if !exists {
 		record = ReplayRecord{ID: id, TargetID: targetID, Target: target, SourceKey: sourceKey, RoomID: roomID, Messages: map[string]ReplayMessage{}}
@@ -213,7 +228,7 @@ func (c *ReplayCoordinator) Start(ctx context.Context, targetID string, target t
 			record.LastError = "uncertain_delivery"
 			record.UpdatedAt = c.now().UTC()
 			c.records[id] = record
-			_ = c.saveLocked()
+			_ = c.saveRecordLocked(id)
 			return cloneReplayRecord(record), errors.New("a previous delivery is uncertain; resolve it before resuming")
 		}
 	}
@@ -225,7 +240,7 @@ func (c *ReplayCoordinator) Start(ctx context.Context, targetID string, target t
 	}
 	record.UpdatedAt = now
 	c.records[id] = record
-	if err := c.saveLocked(); err != nil {
+	if err := c.saveRecordLocked(id); err != nil {
 		return ReplayRecord{}, err
 	}
 	c.running[id] = struct{}{}
@@ -391,7 +406,7 @@ func (c *ReplayCoordinator) runIncremental(ctx context.Context, id string, targe
 			record.LastError = "uncertain_delivery"
 			record.UpdatedAt = c.now().UTC()
 			c.records[id] = record
-			_ = c.saveLocked()
+			_ = c.saveRecordLocked(id)
 			c.mu.Unlock()
 			return errors.New("a previous delivery is uncertain; resolve it before resuming")
 		}
@@ -400,7 +415,7 @@ func (c *ReplayCoordinator) runIncremental(ctx context.Context, id string, targe
 	record.LastError = ""
 	record.UpdatedAt = c.now().UTC()
 	c.records[id] = record
-	if err := c.saveLocked(); err != nil {
+	if err := c.saveRecordLocked(id); err != nil {
 		c.records[id] = previous
 		c.mu.Unlock()
 		return err
@@ -424,7 +439,7 @@ func (c *ReplayCoordinator) markDelivering(id string) error {
 	record.LastError = ""
 	record.UpdatedAt = c.now().UTC()
 	c.records[id] = record
-	return c.saveLocked()
+	return c.saveRecordLocked(id)
 }
 
 func (c *ReplayCoordinator) shouldSkipOrStop(id, key string) (bool, error) {
@@ -440,7 +455,7 @@ func (c *ReplayCoordinator) shouldSkipOrStop(id, key string) (bool, error) {
 		record.LastError = "uncertain_delivery"
 		record.UpdatedAt = c.now().UTC()
 		c.records[id] = record
-		_ = c.saveLocked()
+		_ = c.saveRecordLocked(id)
 		return false, errors.New("a previous delivery is uncertain")
 	}
 	return false, nil
@@ -459,7 +474,7 @@ func (c *ReplayCoordinator) markSending(id, key string) error {
 	record.LastExternalKey = key
 	record.UpdatedAt = now
 	c.records[id] = record
-	if err := c.saveLocked(); err != nil {
+	if err := c.saveRecordLocked(id); err != nil {
 		c.records[id] = previous
 		return err
 	}
@@ -476,7 +491,7 @@ func (c *ReplayCoordinator) markPending(id, key string, cause error) error {
 	record.LastError = replayFailureCode(cause)
 	record.UpdatedAt = now
 	c.records[id] = record
-	return c.saveLocked()
+	return c.saveRecordLocked(id)
 }
 
 func (c *ReplayCoordinator) markCompleted(id, key string) error {
@@ -490,7 +505,7 @@ func (c *ReplayCoordinator) markCompleted(id, key string) error {
 	record.LastExternalKey = key
 	record.UpdatedAt = now
 	c.records[id] = record
-	if err := c.saveLocked(); err != nil {
+	if err := c.saveRecordLocked(id); err != nil {
 		c.records[id] = previous
 		return err
 	}
@@ -517,7 +532,7 @@ func (c *ReplayCoordinator) noteQueuedCache(id string) (bool, error) {
 	record.QueuedRevision++
 	record.UpdatedAt = c.now().UTC()
 	c.records[id] = record
-	if err := c.saveLocked(); err != nil {
+	if err := c.saveRecordLocked(id); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -540,7 +555,7 @@ func (c *ReplayCoordinator) completeIfCacheStable(id string, revision uint64) (b
 	record.CompletedAt = c.now().UTC()
 	record.UpdatedAt = record.CompletedAt
 	c.records[id] = record
-	if err := c.saveLocked(); err != nil {
+	if err := c.saveRecordLocked(id); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -560,7 +575,7 @@ func (c *ReplayCoordinator) setStatus(id string, status ReplayStatus, code strin
 		record.CompletedAt = record.UpdatedAt
 	}
 	c.records[id] = record
-	_ = c.saveLocked()
+	_ = c.saveRecordLocked(id)
 }
 
 func (c *ReplayCoordinator) Get(targetID, sourceKey, roomID string) (ReplayRecord, bool) {
@@ -611,17 +626,36 @@ func (c *ReplayCoordinator) RefreshCachedTimestamps(posts []CollectedPost) (upda
 }
 
 func (c *ReplayCoordinator) load() error {
-	file, err := os.Open(c.path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
+	var records map[string]ReplayRecord
+	if c.persistence != nil {
+		rawRecords, err := c.persistence.LoadReplayRecords()
+		if err != nil {
+			return fmt.Errorf("read SQLite collector replay ledger: %w", err)
 		}
-		return fmt.Errorf("read collector replay ledger: %w", err)
-	}
-	records, err := media.ReadJSONObject[ReplayRecord](file)
-	_ = file.Close()
-	if err != nil {
-		return fmt.Errorf("decode collector replay ledger: %w", err)
+		records = make(map[string]ReplayRecord, len(rawRecords))
+		for _, raw := range rawRecords {
+			var record ReplayRecord
+			if err := json.Unmarshal(raw, &record); err != nil {
+				return errors.New("decode SQLite collector replay record")
+			}
+			if strings.TrimSpace(record.ID) == "" || records[record.ID].ID != "" {
+				return errors.New("SQLite collector replay ledger has a missing or duplicate identity")
+			}
+			records[record.ID] = record
+		}
+	} else {
+		file, err := os.Open(c.path)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return fmt.Errorf("read collector replay ledger: %w", err)
+		}
+		records, err = media.ReadJSONObject[ReplayRecord](file)
+		_ = file.Close()
+		if err != nil {
+			return fmt.Errorf("decode collector replay ledger: %w", err)
+		}
 	}
 	changed := false
 	for id, record := range records {
@@ -643,7 +677,30 @@ func (c *ReplayCoordinator) load() error {
 	return nil
 }
 
+func (c *ReplayCoordinator) saveRecordLocked(id string) error {
+	if c.persistence == nil {
+		return c.saveLocked()
+	}
+	record, ok := c.records[id]
+	if !ok {
+		return fmt.Errorf("collector replay record %q is missing", id)
+	}
+	raw, err := json.Marshal(record)
+	if err != nil {
+		return err
+	}
+	return c.persistence.SaveReplayRecord(id, raw)
+}
+
 func (c *ReplayCoordinator) saveLocked() error {
+	if c.persistence != nil {
+		for id := range c.records {
+			if err := c.saveRecordLocked(id); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	data, err := json.MarshalIndent(c.records, "", "  ")
 	if err != nil {
 		return err

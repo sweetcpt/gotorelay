@@ -276,8 +276,12 @@ def _readonly_pool_state(state_path, generation, account_id, account_generation)
     return "ready"
 
 
-def check_cookie_login(manifest, account_id, expected_filename, opener=None, lock_wait=15):
-    """Run one explicit Instagram probe under the same pool lock as collection."""
+def check_cookie_login(manifest, account_id, expected_filename, opener=None, lock_wait=15, state_gate=True):
+    """Run one explicit Instagram probe under the same pool lock as collection.
+
+    state_gate=False is reserved for the Go SQLite owner, which performs the
+    authoritative pause/generation check before invoking this Cookie-only probe.
+    """
     pool = InstagramPool(manifest, spacing=(0, 0), lock_wait=lock_wait)
     with _locked(pool.lock, pool.lock_wait):
         state_path, generation, accounts, _ = _load_manifest(pool.manifest)
@@ -287,9 +291,10 @@ def check_cookie_login(manifest, account_id, expected_filename, opener=None, loc
         if selected is None or selected[0].name != expected_filename:
             return {"status": "unknown"}
         cookie, account_generation, _, unexpired = selected
-        gate = _readonly_pool_state(state_path, generation, account_id, account_generation)
-        if gate != "ready":
-            return {"status": gate}
+        if state_gate:
+            gate = _readonly_pool_state(state_path, generation, account_id, account_generation)
+            if gate != "ready":
+                return {"status": gate}
         if not unexpired:
             return {"status": "invalid"}
         status, data = _request_instagram_login(cookie, opener)
@@ -535,15 +540,15 @@ MAX_DISCOVERY_BYTES = 8 * 1024 * 1024
 
 def _cookie_admin_main(argv):
     parser = argparse.ArgumentParser(add_help=True)
-    parser.add_argument("operation", choices=("check", "replace", "rollback"))
+    parser.add_argument("operation", choices=("check", "check-cookie", "replace", "rollback"))
     parser.add_argument("manifest")
     parser.add_argument("account_id")
     parser.add_argument("expected_filename")
     parser.add_argument("backup_name", nargs="?")
     args = parser.parse_args(argv)
     try:
-        if args.operation == "check":
-            result = check_cookie_login(args.manifest, args.account_id, args.expected_filename)
+        if args.operation in {"check", "check-cookie"}:
+            result = check_cookie_login(args.manifest, args.account_id, args.expected_filename, state_gate=args.operation == "check")
             print(json.dumps({"status": result["status"]}, separators=(",", ":")))
             return 0
         if args.operation == "replace":
@@ -559,13 +564,13 @@ def _cookie_admin_main(argv):
         print("{}")
         return 0
     except PoolBlocked as exc:
-        if args.operation == "check":
+        if args.operation in {"check", "check-cookie"}:
             status = "pool_busy" if str(exc) == "busy" else "pool_paused"
             print(json.dumps({"status": status}, separators=(",", ":")))
             return 0
         parser.exit(1, "Instagram shared-pool operation is unavailable\n")
     except (OSError, ValueError, KeyError, TypeError):
-        if args.operation == "check":
+        if args.operation in {"check", "check-cookie"}:
             print('{"status":"unknown"}')
             return 0
         parser.exit(1, "Instagram shared-pool operation was rejected\n")

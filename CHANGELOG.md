@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Showroom 原生录制沿用日本时间命名与旧投稿标题占位符；Bilibili 明确的预上传 601 限流进入持久冷却和安全延迟队列，不确定回执不重发。离线回归覆盖 JSON/SQLite 调度和重启恢复。
+
+- **SQLite 运行时收口**：`ReplayCoordinator` 的任务状态、逐消息状态及扩展字段改由 `gotorelay.db` 持久化；旧 `collector-replay.json` 通过哈希与记录数校验迁移，原文件保留为审计来源。
+- **账号与投递规则迁移**：Ops AccountStore 改为 SQLite 规范化表，覆盖账号元数据、Telegram/OpenList 目标、房间规则、通知规则、集成开关及失败历史；`ops-accounts.json` 仅作为一次性迁移源，凭据仍保存在独立受限目录。
+- **Instagram Shared Pool 单一状态源**：迁移 Manifest/Cookie 登录指纹、pool/account generation、暂停、in-flight、请求冷却与 discovery claim 到 SQLite；Go 不再读写旧 JSON 状态桥，保留共享互斥锁；Cookie 探测与变更先检查 SQLite 风险门禁。
+- **迁移安全**：重复或过期 generation、未完成外部操作、账号身份变化及 SQLite 已有运行时状态均 fail closed；迁移不删除旧 JSON、Cookie 或媒体文件。
+
 ## v0.2.3 (2026-11-27)
 
 - **运行工作台与执行步骤证据（WebUI Workbench）**：新增运行工作台指标面板（运行中、已排队、待处理、失败、今日完成、Showroom 录制中）、子进程执行步骤可折叠追踪（`execution_steps`、`processrun/evidence`、`worker/execution`），支持任务列表/详情刷新中断时只读降级保留并锁定写按钮，以及并发重试防误触保护。

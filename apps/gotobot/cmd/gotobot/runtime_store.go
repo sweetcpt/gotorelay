@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -9,9 +10,9 @@ import (
 	"strings"
 
 	"gotobot/internal/config"
-	"gotobot/internal/store"
 	"gotobot/internal/scheduler/taskqueue"
 	"gotobot/internal/scheduler/tasks"
+	"gotobot/internal/store"
 )
 
 func newTaskRuntime(cfg config.Config, db *store.Store) (*tasks.Ledger, *taskqueue.Dispatcher, *taskqueue.LocalBackend, error) {
@@ -43,18 +44,31 @@ func openRuntimeStore(cfg config.Config) (*store.Store, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("inspect SQLite database: %w", err)
 	}
+	poolStatePath, err := legacyInstagramPoolStatePath(cfg.InstagramPoolManifest)
+	if err != nil {
+		return nil, err
+	}
 	candidates := []store.LegacySource{
 		{Kind: store.LegacyTaskLedger, Path: taskLedgerStatePath(cfg)},
 		{Kind: store.LegacyTaskLedger, Path: filepath.Join(filepath.Dir(stateDir), "task-ledger.json")},
 		{Kind: store.LegacyArchive, Path: cfg.CollectorArchiveFile},
 		{Kind: store.LegacyReplayCache, Path: cfg.CollectorReplayCacheFile},
+		{Kind: store.LegacyReplayLedger, Path: cfg.CollectorReplayFile},
+		{Kind: store.LegacyOpsAccounts, Path: cfg.OpsAccountsFile},
+		{Kind: store.LegacyCollectorState, Path: cfg.CollectorStateFile},
 		{Kind: store.LegacyArchive, Path: filepath.Join(stateDir, "collector-archive.json")},
 		{Kind: store.LegacyReplayCache, Path: filepath.Join(stateDir, "collector-replay-cache.json")},
 		{Kind: store.LegacyArchive, Path: filepath.Join(stateDir, "archive.json")},
 		{Kind: store.LegacyReplayCache, Path: filepath.Join(stateDir, "replay-cache.json")},
+		{Kind: store.LegacyReplayLedger, Path: filepath.Join(stateDir, "collector-replay.json")},
+		{Kind: store.LegacyOpsAccounts, Path: filepath.Join(stateDir, "ops-accounts.json")},
 		{Kind: store.LegacyArchive, Path: filepath.Join(filepath.Dir(stateDir), "archive.json")},
 		{Kind: store.LegacyReplayCache, Path: filepath.Join(filepath.Dir(stateDir), "replay-cache.json")},
+		{Kind: store.LegacyReplayLedger, Path: filepath.Join(filepath.Dir(stateDir), "collector-replay.json")},
+		{Kind: store.LegacyOpsAccounts, Path: filepath.Join(filepath.Dir(stateDir), "ops-accounts.json")},
 		{Kind: store.LegacyPlatformSession, Path: cfg.InstagramSessionStateFile},
+		{Kind: store.LegacyInstagramPoolManifest, Path: cfg.InstagramPoolManifest},
+		{Kind: store.LegacyInstagramPoolState, Path: poolStatePath},
 	}
 	seen := make(map[string]struct{}, len(candidates))
 	var sources []store.LegacySource
@@ -77,6 +91,9 @@ func openRuntimeStore(cfg config.Config) (*store.Store, error) {
 		if !info.Mode().IsRegular() {
 			return nil, fmt.Errorf("legacy state is not a regular file: %s", path)
 		}
+		if source.Kind == store.LegacyInstagramPoolState && info.Size() > 1<<20 {
+			return nil, fmt.Errorf("legacy Instagram pool state exceeds size limit: %s", path)
+		}
 		if existing {
 			sources = append(sources, store.LegacySource{Kind: source.Kind, Path: path})
 			continue
@@ -94,4 +111,33 @@ func openRuntimeStore(cfg config.Config) (*store.Store, error) {
 		}
 	}
 	return db, nil
+}
+
+func legacyInstagramPoolStatePath(manifestPath string) (string, error) {
+	manifestPath = strings.TrimSpace(manifestPath)
+	if manifestPath == "" {
+		return "", nil
+	}
+	info, err := os.Lstat(manifestPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Size() > 1<<20 {
+		return "", errors.New("Instagram pool manifest is unavailable or unsafe")
+	}
+	raw, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return "", err
+	}
+	var manifest struct {
+		StateFile string `json:"state_file"`
+	}
+	if err := json.Unmarshal(raw, &manifest); err != nil || strings.TrimSpace(manifest.StateFile) == "" || !filepath.IsAbs(manifest.StateFile) {
+		return "", errors.New("Instagram pool manifest state_file is invalid")
+	}
+	statePath := filepath.Clean(manifest.StateFile)
+	if statePath == filepath.Clean(manifestPath) {
+		return "", errors.New("Instagram pool state_file cannot overwrite its manifest")
+	}
+	return statePath, nil
 }

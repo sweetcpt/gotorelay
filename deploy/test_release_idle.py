@@ -7,10 +7,33 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from deploy.release_idle import LedgerUnsafe, check_records, require_drained, require_rollback_compatible
+from deploy.release_idle import LedgerUnsafe, check_records, require_drained, require_cutover_safe, require_rollback_compatible
 
 
 class LedgerGateTest(unittest.TestCase):
+    def test_cutover_preserves_production_shaped_unresolved_records(self):
+        records = [
+            {"id": "cleanup", "status": "cleanup_pending", "queue": {"state": "completed"},
+             "deliveries": [{"status": "done", "external_id": "BVfixture", "external_url": "https://example.test/video"}],
+             "artifacts": [{"state": "retained"}]},
+            {"id": "historical", "status": "failed", "queue": {"state": "completed"},
+             "task": {"kind": "get", "url": "https://example.test/video"},
+             "deliveries": [{"status": "pending", "attempts": 0}]},
+            {"id": "unknown", "status": "failed", "queue": {"state": "blocked"},
+             "deliveries": [{"status": "uncertain"}], "artifacts": [{"state": "ready"}]},
+        ]
+        original = json.dumps(records)
+        counts = require_cutover_safe(records)
+        self.assertEqual(counts["uncertain"], 1)
+        self.assertEqual(counts["historical_pending"], 1)
+        self.assertEqual(json.dumps(records), original)
+        for queue in ({"state": "running"}, {"state": "enqueued"},
+                      {"state": "completed", "lease_until": "9999-01-01T00:00:00Z"}):
+            with self.assertRaises(LedgerUnsafe):
+                require_cutover_safe([{**records[0], "queue": queue}])
+        with self.assertRaises(LedgerUnsafe):
+            require_cutover_safe([{**records[0], "artifacts": [{"state": "deleting"}]}])
+
     def test_settled_and_uncertain_are_not_mutated(self):
         records = {"one": {"status": "done", "queue": {"state": "completed"},
                            "deliveries": [{"status": "uncertain"}]}}

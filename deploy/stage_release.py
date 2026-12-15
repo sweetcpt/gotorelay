@@ -36,6 +36,7 @@ SOURCES = {
     "deploy/release_idle.py": "deploy/release_idle.py",
     "deploy/verify_release.py": "deploy/verify_release.py",
     "deploy/release_common.py": "deploy/release_common.py",
+    "deploy/reviewed_production_baseline.json": "deploy/reviewed_production_baseline.json",
     "services/monitor/instagram_pool.py": "monitor/instagram_pool.py",
     "services/monitor/control.py": "monitor/control.py",
     "services/monitor/requirements.txt": "monitor/requirements.txt",

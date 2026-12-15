@@ -14,9 +14,10 @@ import (
 	"sync"
 	"time"
 
-	"gotobot/internal/security/credentials"
 	"gotobot/internal/delivery"
 	"gotobot/internal/scheduler/tasks"
+	"gotobot/internal/security/credentials"
+	storepkg "gotobot/internal/store"
 )
 
 const accountStoreSchemaVersion = 4
@@ -222,6 +223,7 @@ type accountStoreFile struct {
 type AccountStore struct {
 	path          string
 	credentialDir string
+	database      *storepkg.Store
 	mu            sync.RWMutex
 	data          accountStoreFile
 }
@@ -246,6 +248,33 @@ func NewAccountStoreWithCredentials(path, credentialDir string) (*AccountStore, 
 	}
 	store.normalize()
 	return store, nil
+}
+
+// NewSQLiteAccountStore makes the normalized SQLite tables authoritative for
+// account metadata, notification targets, routing rules and failure history.
+// Credential material remains in the separately permissioned credential dir.
+func NewSQLiteAccountStore(database *storepkg.Store, credentialDir string) (*AccountStore, error) {
+	if database == nil {
+		return nil, fmt.Errorf("SQLite account database is required")
+	}
+	result := &AccountStore{database: database, credentialDir: strings.TrimSpace(credentialDir), data: accountStoreFile{SchemaVersion: accountStoreSchemaVersion, Accounts: map[string]storedAccount{}, TelegramTargets: map[string]TelegramTarget{}, OpenListTargets: map[string]OpenListTarget{}, RoomRules: map[string]RoomDeliveryRule{}, NotificationRules: map[string]NotificationRule{}, Integrations: map[string]IntegrationSetting{}, Failures: []DeliveryFailure{}}}
+	if result.credentialDir != "" {
+		if err := ensureCredentialDir(result.credentialDir); err != nil {
+			return nil, err
+		}
+	}
+	state, err := database.LoadOpsAccountState()
+	if err != nil {
+		return nil, fmt.Errorf("load SQLite account state: %w", err)
+	}
+	result.data = accountFileFromSQLiteState(state)
+	result.normalize()
+	if state.SchemaVersion == 0 {
+		if err := result.saveLocked(); err != nil {
+			return nil, fmt.Errorf("initialize SQLite account state: %w", err)
+		}
+	}
+	return result, nil
 }
 
 // CredentialReference returns an opaque internal reference for runtime use.
@@ -1401,6 +1430,9 @@ func (s *AccountStore) validateFixedUploadAccountLocked(id string, platform Acco
 
 func (s *AccountStore) saveLocked() error {
 	s.data.SchemaVersion = accountStoreSchemaVersion
+	if s.database != nil {
+		return s.database.ReplaceOpsAccountState(sqliteStateFromAccountFile(s.data))
+	}
 	return saveJSON(s.path, s.data)
 }
 

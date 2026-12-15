@@ -39,6 +39,21 @@ func TestOpenRuntimeStoreRequiresLegacyMigration(t *testing.T) {
 	}
 }
 
+func TestOpenRuntimeStoreRequiresCollectorStateMigration(t *testing.T) {
+	stateDir := t.TempDir()
+	legacy := filepath.Join(stateDir, "collector-state.json")
+	if err := os.WriteFile(legacy, []byte(`{"youtube:a":{"source_key":"youtube:a","baseline_ready":true}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := openRuntimeStore(config.Config{StateDir: stateDir, CollectorStateFile: legacy})
+	if err == nil || !strings.Contains(err.Error(), "migrate-sqlite") {
+		t.Fatalf("error=%v, want offline collector-state migration instruction", err)
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, "gotorelay.db")); !os.IsNotExist(err) {
+		t.Fatalf("startup created an empty database over legacy collector state: %v", err)
+	}
+}
+
 func TestOpenRuntimeStoreAllowsCompletedMigrationWithLegacySourcesRetained(t *testing.T) {
 	stateDir := t.TempDir()
 	dbPath := filepath.Join(stateDir, "gotorelay.db")

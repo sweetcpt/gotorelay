@@ -30,6 +30,7 @@ RUNTIME_FILES = {
     "deploy/release_idle.py": "# synthetic idle checker\n",
     "deploy/verify_release.py": "# synthetic verifier\n",
     "deploy/release_common.py": "# synthetic release support\n",
+    "deploy/reviewed_production_baseline.json": "{}\n",
     "services/monitor/monitor.py": "print('monitor')\n",
     "services/monitor/instagram_pool.py": "POOL = True\n",
     "services/monitor/control.py": "CONTROL = True\n",
@@ -137,7 +138,7 @@ class ReleaseOfflineTest(unittest.TestCase):
             provenance = json.loads((release / "PROVENANCE.json").read_text(encoding="utf-8"))
             self.assertFalse(provenance["publishable"], "local build must not self-authorize publication")
             self.assertTrue(provenance["independent_source"])
-            for name in ("upgrade_maintenance.py", "release_idle.py", "verify_release.py", "release_common.py"):
+            for name in ("upgrade_maintenance.py", "release_idle.py", "verify_release.py", "release_common.py", "reviewed_production_baseline.json"):
                 self.assertTrue((release / "deploy" / name).is_file(), name)
             verified = verify_release.verify(release, mapping["public_export_commit"])
             self.assertEqual(verified["commit"], mapping["public_export_commit"])

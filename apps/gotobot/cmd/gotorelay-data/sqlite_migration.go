@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -15,8 +16,8 @@ import (
 	"strings"
 
 	gotobotconfig "gotobot/internal/config"
-	"gotobot/internal/store/datadir"
 	"gotobot/internal/store"
+	"gotobot/internal/store/datadir"
 )
 
 type sqliteMigrationReport struct {
@@ -117,6 +118,16 @@ func migrateSQLiteSnapshot(ctx context.Context, stateDir, dbPath string, snapsho
 			projected, err = db.ProjectLegacyArchive(ctx)
 		case store.LegacyReplayCache:
 			projected, err = db.ProjectLegacyReplay(ctx)
+		case store.LegacyReplayLedger:
+			projected, err = db.ProjectLegacyReplayLedger(ctx)
+		case store.LegacyOpsAccounts:
+			projected, err = db.ProjectLegacyOpsAccounts(ctx)
+		case store.LegacyInstagramPoolManifest:
+			projected, err = db.ProjectLegacyInstagramPoolManifest(ctx)
+		case store.LegacyInstagramPoolState:
+			projected, err = db.ProjectLegacyInstagramPoolState(ctx)
+		case store.LegacyCollectorState:
+			projected, err = db.ProjectLegacyCollectorState(ctx)
 		case store.LegacyPlatformSession:
 			projected, err = db.ProjectLegacyPlatformSession(ctx)
 		default:
@@ -217,6 +228,75 @@ func sqliteMigrationSources(root, explicitConfig string) ([]store.LegacySource, 
 			sources = append(sources, store.LegacySource{Kind: spec.kind, Path: path})
 		}
 	}
+	replayLedgerPath, err := configuredCollectorReplayLedger(root, explicitConfig)
+	if err != nil {
+		return nil, err
+	}
+	if replayLedgerPath != "" {
+		info, statErr := os.Lstat(replayLedgerPath)
+		if statErr == nil {
+			if !info.Mode().IsRegular() {
+				return nil, errors.New("collector replay ledger source is not a regular file")
+			}
+			sources = append(sources, store.LegacySource{Kind: store.LegacyReplayLedger, Path: replayLedgerPath})
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			return nil, statErr
+		}
+	}
+	opsAccountsPath, err := configuredOpsAccountsFile(root, explicitConfig)
+	if err != nil {
+		return nil, err
+	}
+	if opsAccountsPath != "" {
+		info, statErr := os.Lstat(opsAccountsPath)
+		if statErr == nil {
+			if !info.Mode().IsRegular() {
+				return nil, errors.New("ops accounts source is not a regular file")
+			}
+			sources = append(sources, store.LegacySource{Kind: store.LegacyOpsAccounts, Path: opsAccountsPath})
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			return nil, statErr
+		}
+	}
+	poolManifestPath, poolStatePath, err := configuredInstagramPoolPaths(root, explicitConfig)
+	if err != nil {
+		return nil, err
+	}
+	if poolManifestPath != "" {
+		if info, statErr := os.Lstat(poolManifestPath); statErr == nil {
+			if !info.Mode().IsRegular() {
+				return nil, errors.New("Instagram pool manifest is not a regular file")
+			}
+			sources = append(sources, store.LegacySource{Kind: store.LegacyInstagramPoolManifest, Path: poolManifestPath})
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			return nil, statErr
+		}
+	}
+	if poolStatePath != "" {
+		if info, statErr := os.Lstat(poolStatePath); statErr == nil {
+			if !info.Mode().IsRegular() || info.Size() > 1<<20 {
+				return nil, errors.New("Instagram pool state is not a regular file")
+			}
+			sources = append(sources, store.LegacySource{Kind: store.LegacyInstagramPoolState, Path: poolStatePath})
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			return nil, statErr
+		}
+	}
+	collectorStatePath, err := configuredCollectorState(root, explicitConfig)
+	if err != nil {
+		return nil, err
+	}
+	if collectorStatePath != "" {
+		info, statErr := os.Lstat(collectorStatePath)
+		if statErr == nil {
+			if !info.Mode().IsRegular() {
+				return nil, errors.New("collector state source is not a regular file")
+			}
+			sources = append(sources, store.LegacySource{Kind: store.LegacyCollectorState, Path: collectorStatePath})
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			return nil, statErr
+		}
+	}
 	sessionPath, err := configuredSessionState(root, explicitConfig)
 	if err != nil {
 		return nil, err
@@ -229,6 +309,132 @@ func sqliteMigrationSources(root, explicitConfig string) ([]store.LegacySource, 
 		}
 	}
 	return sources, nil
+}
+
+func configuredInstagramPoolPaths(root, explicitConfig string) (string, string, error) {
+	configPath := strings.TrimSpace(explicitConfig)
+	if configPath == "" {
+		configPath = filepath.Join(root, "config", "config.yaml")
+	}
+	manifestPath := ""
+	if _, err := os.Stat(configPath); err == nil {
+		cfg, err := gotobotconfig.LoadWithOptions(configPath, gotobotconfig.LoadOptions{DataDir: root})
+		if err != nil {
+			return "", "", fmt.Errorf("load config for Instagram pool migration: %w", err)
+		}
+		manifestPath = strings.TrimSpace(cfg.InstagramPoolManifest)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", "", err
+	}
+	if manifestPath == "" {
+		fallback := filepath.Join(root, "config", "instagram-pool-manifest.json")
+		if _, err := os.Stat(fallback); err == nil {
+			manifestPath = fallback
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", "", err
+		}
+	}
+	if manifestPath == "" {
+		return "", "", nil
+	}
+	manifestPath = filepath.Clean(manifestPath)
+	info, err := os.Lstat(manifestPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return manifestPath, "", nil
+	}
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
+		return "", "", errors.New("Instagram pool manifest unavailable or unsafe")
+	}
+	raw, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return "", "", err
+	}
+	var manifest struct {
+		StateFile string `json:"state_file"`
+	}
+	if err := json.Unmarshal(raw, &manifest); err != nil || strings.TrimSpace(manifest.StateFile) == "" || !filepath.IsAbs(manifest.StateFile) {
+		return "", "", errors.New("Instagram pool manifest state_file is invalid")
+	}
+	statePath := filepath.Clean(manifest.StateFile)
+	if statePath == manifestPath {
+		return "", "", errors.New("Instagram pool state_file cannot overwrite its manifest")
+	}
+	return manifestPath, statePath, nil
+}
+
+func configuredOpsAccountsFile(root, explicitConfig string) (string, error) {
+	configPath := strings.TrimSpace(explicitConfig)
+	if configPath == "" {
+		configPath = filepath.Join(root, "config", "config.yaml")
+	}
+	if _, err := os.Stat(configPath); err == nil {
+		cfg, err := gotobotconfig.LoadWithOptions(configPath, gotobotconfig.LoadOptions{DataDir: root})
+		if err != nil {
+			return "", fmt.Errorf("load config for ops account migration: %w", err)
+		}
+		if strings.TrimSpace(cfg.OpsAccountsFile) != "" {
+			return filepath.Clean(cfg.OpsAccountsFile), nil
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	fallback := filepath.Join(root, "state", "ops-accounts.json")
+	if _, err := os.Stat(fallback); err == nil {
+		return fallback, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	return "", nil
+}
+
+func configuredCollectorReplayLedger(root, explicitConfig string) (string, error) {
+	configPath := strings.TrimSpace(explicitConfig)
+	if configPath == "" {
+		configPath = filepath.Join(root, "config", "config.yaml")
+	}
+	if _, err := os.Stat(configPath); err == nil {
+		cfg, err := gotobotconfig.LoadWithOptions(configPath, gotobotconfig.LoadOptions{DataDir: root})
+		if err != nil {
+			return "", fmt.Errorf("load config for collector replay migration: %w", err)
+		}
+		if strings.TrimSpace(cfg.CollectorReplayFile) != "" {
+			return filepath.Clean(cfg.CollectorReplayFile), nil
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	fallback := filepath.Join(root, "state", "collector-replay.json")
+	if _, err := os.Stat(fallback); err == nil {
+		return fallback, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	return "", nil
+}
+
+func configuredCollectorState(root, explicitConfig string) (string, error) {
+	configPath := strings.TrimSpace(explicitConfig)
+	if configPath == "" {
+		configPath = filepath.Join(root, "config", "config.yaml")
+	}
+	if _, err := os.Stat(configPath); err == nil {
+		cfg, err := gotobotconfig.LoadWithOptions(configPath, gotobotconfig.LoadOptions{DataDir: root})
+		if err != nil {
+			return "", fmt.Errorf("load config for collector state migration: %w", err)
+		}
+		if strings.TrimSpace(cfg.CollectorStateFile) != "" {
+			return filepath.Clean(cfg.CollectorStateFile), nil
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	fallback := filepath.Join(root, "state", "collector-state.json")
+	if _, err := os.Stat(fallback); err == nil {
+		return fallback, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	return "", nil
 }
 
 func uniqueExistingFile(kind store.LegacyKind, candidates []string) (string, error) {
