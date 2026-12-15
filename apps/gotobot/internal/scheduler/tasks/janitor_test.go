@@ -1,6 +1,8 @@
 package tasks
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -48,6 +50,107 @@ func TestJanitorCleansExpiredManagedArtifactsOfBothOutcomes(t *testing.T) {
 	}
 	if failedRecord, ok := ledger.Get("failed-expired"); !ok || failedRecord.Status != StatusCleaned {
 		t.Fatalf("failed-expired ledger record = %#v", failedRecord)
+	}
+}
+
+func TestJanitorCleansArtifactsAcrossExplicitRoots(t *testing.T) {
+	base := t.TempDir()
+	tempRoot := filepath.Join(base, "tmp")
+	collectorRoot := filepath.Join(base, "downloads", "collector-media")
+	for _, root := range []string{tempRoot, collectorRoot} {
+		if err := os.MkdirAll(root, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ledger, err := NewLedger(filepath.Join(base, "task-ledger.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	tempArtifact := makeCleanupRecord(t, ledger, tempRoot, "temp-artifact", true, StatusDone, now.Add(-time.Minute))
+	collectorArtifact := makeCleanupRecord(t, ledger, collectorRoot, "collector-artifact", true, StatusDone, now.Add(-time.Minute))
+
+	janitor := NewJanitorWithRoots(ledger, []string{tempRoot, collectorRoot}, time.Minute)
+	if err := janitor.CleanExpired(now); err != nil {
+		t.Fatal(err)
+	}
+	assertMissing(t, tempArtifact)
+	assertMissing(t, collectorArtifact)
+	for _, id := range []string{"temp-artifact", "collector-artifact"} {
+		record, ok := ledger.Get(id)
+		if !ok || record.Status != StatusCleaned {
+			t.Fatalf("record %s = %#v, want cleaned", id, record)
+		}
+	}
+}
+
+func TestJanitorMultipleRootsStillRejectsUnlistedArtifactPath(t *testing.T) {
+	base := t.TempDir()
+	allowedRoot := filepath.Join(base, "allowed")
+	unlistedRoot := filepath.Join(base, "unlisted")
+	for _, root := range []string{allowedRoot, unlistedRoot} {
+		if err := os.MkdirAll(root, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ledger, err := NewLedger(filepath.Join(base, "task-ledger.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	artifact := makeCleanupRecord(t, ledger, unlistedRoot, "unlisted-artifact", true, StatusDone, now.Add(-time.Minute))
+	janitor := NewJanitorWithRoots(ledger, []string{allowedRoot}, time.Minute)
+	if err := janitor.CleanExpired(now); err == nil {
+		t.Fatal("artifact outside every configured cleanup root was accepted")
+	}
+	assertExists(t, artifact)
+	record, ok := ledger.Get("unlisted-artifact")
+	if !ok || record.Status != StatusCleanupPending {
+		t.Fatalf("unlisted artifact record = %#v, want cleanup_pending", record)
+	}
+}
+
+func TestJanitorWakesOnlyFingerprintVerifiedUnsafeRootRetries(t *testing.T) {
+	base := t.TempDir()
+	collectorRoot := filepath.Join(base, "downloads", "collector-media")
+	if err := os.MkdirAll(collectorRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ledger, err := NewLedger(filepath.Join(base, "task-ledger.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	artifact := makeCleanupRecord(t, ledger, collectorRoot, "retry-after-root-fix", true, StatusDone, now.Add(-time.Hour))
+	digest := sha256.Sum256([]byte("video"))
+	if _, err := ledger.Update("retry-after-root-fix", func(record *Record) {
+		record.Status = StatusCleanupPending
+		record.Error = `cleanup failed: unsafe artifact path: "` + artifact + `"`
+		record.NextCleanupAt = now.Add(time.Hour)
+		record.Artifacts = []ArtifactRef{{
+			Path: artifact, Owner: SourceOwnedByTGBot, State: ArtifactRetained,
+			DeletePolicy: DeleteAfterRetention, SHA256: hex.EncodeToString(digest[:]),
+		}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	janitor := NewJanitorWithRoots(ledger, []string{filepath.Join(base, "tmp"), collectorRoot}, time.Minute)
+	woken, err := janitor.WakeUnsafeRootRetries(now)
+	if err != nil || woken != 1 {
+		t.Fatalf("woken=%d err=%v, want one fingerprint-verified retry", woken, err)
+	}
+	record, _ := ledger.Get("retry-after-root-fix")
+	if !record.NextCleanupAt.Equal(now) {
+		t.Fatalf("next cleanup = %s, want %s", record.NextCleanupAt, now)
+	}
+	if err := janitor.CleanExpired(now); err != nil {
+		t.Fatal(err)
+	}
+	assertMissing(t, artifact)
+	record, _ = ledger.Get("retry-after-root-fix")
+	if record.Status != StatusCleaned {
+		t.Fatalf("record status = %s, want cleaned", record.Status)
 	}
 }
 
@@ -506,8 +609,8 @@ func TestJanitorCleanupBackoffIsBoundedAndNeverTerminal(t *testing.T) {
 }
 
 // TestJanitorRetryStillRefusesArtifactOutsideConfiguredTempRoot makes sure the
-// new retry path cannot be used to weaken the cleanup-root check: every
-// attempt has to pass the same validation.
+// retry path cannot be used to weaken the cleanup-root check: every attempt is
+// rejected before the filesystem removal seam is invoked.
 func TestJanitorRetryStillRefusesArtifactOutsideConfiguredTempRoot(t *testing.T) {
 	root := t.TempDir()
 	ledger, err := NewLedger(filepath.Join(root, "task-ledger.json"))
@@ -553,8 +656,8 @@ func TestJanitorRetryStillRefusesArtifactOutsideConfiguredTempRoot(t *testing.T)
 		}
 		at = record.NextCleanupAt
 	}
-	if calls != 3 {
-		t.Fatalf("remove calls = %d, want 3", calls)
+	if calls != 0 {
+		t.Fatalf("remove calls = %d, want 0 for an unlisted path", calls)
 	}
 	assertExists(t, outside)
 }
@@ -647,9 +750,8 @@ func TestJanitorCleanupPendingIsNotADeliveryRetry(t *testing.T) {
 	assertExists(t, artifact)
 }
 
-// makeCleanupRecord places every artifact under one shared root so the janitor
-// can be pointed at a single cleanup root, the way it is configured in
-// production (cfg.TempDir).
+// makeCleanupRecord places one artifact under the supplied root. Production
+// janitors may allow several explicit roots for separate managed media trees.
 func makeCleanupRecord(t *testing.T, ledger *Ledger, root, id string, managed bool, status Status, cleanupAfter time.Time) string {
 	t.Helper()
 	artifact := filepath.Join(root, id+".mp4")

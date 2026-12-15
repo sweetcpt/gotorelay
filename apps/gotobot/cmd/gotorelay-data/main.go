@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"gotobot/internal/scheduler/tasks"
 	"gotobot/internal/store/datadir"
 )
 
@@ -33,6 +34,8 @@ func main() {
 		err = runMigrate(os.Args[2:])
 	case "migrate-sqlite":
 		err = runMigrateSQLite(os.Args[2:])
+	case "cleanup":
+		err = runCleanup(os.Args[2:])
 	case "backup":
 		err = runBackup(os.Args[2:])
 	case "verify":
@@ -65,6 +68,7 @@ commands:
   init        create the unified directory tree
   migrate     plan or apply a legacy-directory migration (dry-run by default)
   migrate-sqlite  back up and atomically import legacy JSON state into SQLite
+  cleanup     run the guarded legacy task-artifact janitor during maintenance
   backup      create a slim or full verified snapshot
   verify      verify a backup manifest and every stored file
   restore     restore a snapshot, merging the task ledger
@@ -72,6 +76,84 @@ commands:
   lifecycle   expire old cache/log (and optional tmp) files
 
 Run "gotorelay-data <command> -h" for command flags.`)
+}
+
+func runCleanup(args []string) error {
+	fs := flag.NewFlagSet("cleanup", flag.ContinueOnError)
+	ledgerPath := fs.String("ledger", "", "legacy JSON task-ledger.json path (must be authoritative and offline)")
+	var roots []string
+	fs.Func("root", "explicit bot-managed cleanup root (repeat for each allowed directory)", func(value string) error {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			return errors.New("cleanup root cannot be empty")
+		}
+		roots = append(roots, value)
+		return nil
+	})
+	offlineConfirmed := fs.Bool("offline-confirmed", false, "confirm GotoBot, collectors, recorders and upload timers are stopped")
+	resumeUnsafeRoot := fs.Bool("resume-unsafe-root", false, "wake only fingerprint-verified cleanup retries blocked by a previous root allowlist")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*ledgerPath) == "" || len(roots) == 0 {
+		return errors.New("cleanup requires --ledger and at least one --root")
+	}
+	if !*offlineConfirmed {
+		return errors.New("cleanup requires --offline-confirmed after stopping GotoBot, collectors, recorders and upload timers")
+	}
+	for _, root := range roots {
+		if !filepath.IsAbs(root) {
+			return errors.New("cleanup roots must be absolute paths")
+		}
+		info, err := os.Lstat(root)
+		if err != nil {
+			return fmt.Errorf("inspect cleanup root: %w", err)
+		}
+		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return errors.New("cleanup roots must be existing non-symlink directories")
+		}
+	}
+	ledgerInfo, err := os.Lstat(*ledgerPath)
+	if err != nil {
+		return fmt.Errorf("inspect task ledger: %w", err)
+	}
+	if !ledgerInfo.Mode().IsRegular() || ledgerInfo.Mode()&os.ModeSymlink != 0 {
+		return errors.New("cleanup task ledger must be a regular non-symlink file")
+	}
+	if _, err := os.Lstat(filepath.Join(filepath.Dir(*ledgerPath), "gotorelay.db")); err == nil {
+		return errors.New("refusing legacy JSON cleanup because a SQLite runtime database exists")
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("inspect SQLite runtime database: %w", err)
+	}
+	ledger, err := tasks.NewLedger(*ledgerPath)
+	if err != nil {
+		return fmt.Errorf("open legacy task ledger: %w", err)
+	}
+	janitor := tasks.NewJanitorWithRoots(ledger, roots, time.Minute)
+	now := time.Now().UTC()
+	woken := 0
+	if *resumeUnsafeRoot {
+		woken, err = janitor.WakeUnsafeRootRetries(now)
+		if err != nil {
+			return fmt.Errorf("wake verified cleanup retries: %w", err)
+		}
+	}
+	cleanupErr := janitor.CleanExpired(now)
+	state := "complete"
+	if cleanupErr != nil {
+		state = "partial"
+	}
+	counts := map[string]int{}
+	for _, record := range ledger.Records() {
+		counts[string(record.Status)]++
+	}
+	if err := writeJSON(map[string]any{
+		"state": state, "woken_unsafe_root_retries": woken,
+		"task_status_counts": counts,
+	}); err != nil {
+		return err
+	}
+	return cleanupErr
 }
 
 func writeJSON(value any) error {

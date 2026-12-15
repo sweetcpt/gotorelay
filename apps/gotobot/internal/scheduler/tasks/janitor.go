@@ -17,20 +17,44 @@ import (
 
 // Janitor is an in-process cleanup loop; it does not add another service.
 type Janitor struct {
-	ledger      *Ledger
-	cleanupRoot string
-	every       time.Duration
-	prune       PrunePolicy
-	// remove is a test seam. Production always uses removeArtifacts; a test
-	// substitute must delegate to it so the path-safety check stays in force.
+	ledger       *Ledger
+	cleanupRoots []string
+	every        time.Duration
+	prune        PrunePolicy
+	// remove is a test seam. Production always uses the fingerprinted,
+	// descriptor-relative remover; a test substitute must delegate to it.
 	remove func(cleanupRoot string, paths []string, protected []string) error
 }
 
 func NewJanitor(ledger *Ledger, cleanupRoot string, every time.Duration) *Janitor {
+	return NewJanitorWithRoots(ledger, []string{cleanupRoot}, every)
+}
+
+// NewJanitorWithRoots allows cleanup only inside the explicitly listed
+// bot-managed directories. The most specific containing root is selected for
+// each artifact; a common parent is never inferred or widened automatically.
+func NewJanitorWithRoots(ledger *Ledger, cleanupRoots []string, every time.Duration) *Janitor {
 	if every <= 0 {
 		every = 5 * time.Minute
 	}
-	return &Janitor{ledger: ledger, cleanupRoot: cleanupRoot, every: every}
+	roots := make([]string, 0, len(cleanupRoots))
+	seen := make(map[string]struct{}, len(cleanupRoots))
+	for _, root := range cleanupRoots {
+		root = strings.TrimSpace(root)
+		if root == "" {
+			continue
+		}
+		clean, err := filepath.Abs(filepath.Clean(root))
+		if err != nil {
+			continue
+		}
+		if _, ok := seen[clean]; ok {
+			continue
+		}
+		seen[clean] = struct{}{}
+		roots = append(roots, clean)
+	}
+	return &Janitor{ledger: ledger, cleanupRoots: roots, every: every}
 }
 
 // SetPrunePolicy bounds how much terminal task history the janitor keeps. A zero
@@ -193,10 +217,6 @@ func (j *Janitor) CleanExpired(now time.Time) error {
 }
 
 func (j *Janitor) cleanPage(now time.Time, records []Record) []error {
-	remove := j.remove
-	if remove == nil {
-		remove = removeArtifacts
-	}
 	var failures []error
 	for _, record := range records {
 		if !eligibleForCleanup(record, now) {
@@ -246,16 +266,9 @@ func (j *Janitor) cleanPage(now time.Time, records []Record) []error {
 		var removeErr error
 		if protectionErr != nil {
 			removeErr = protectionErr
-		} else if j.remove != nil {
-			if fpErr := verifyArtifactFingerprints(record.Artifacts); fpErr != nil {
-				j.quarantineOnFingerprintMismatch(record, attempt, now, fpErr)
-				failures = append(failures, fpErr)
-				continue
-			}
-			removeErr = remove(j.cleanupRoot, record.ArtifactPaths, protected)
 		} else {
 			var fpErr error
-			removeErr, fpErr = removeArtifactsWithFingerprints(j.cleanupRoot, record.ArtifactPaths, protected, record.Artifacts)
+			removeErr, fpErr = j.removeRecordArtifacts(record, protected)
 			if fpErr != nil {
 				j.quarantineOnFingerprintMismatch(record, attempt, now, fpErr)
 				failures = append(failures, fpErr)
@@ -309,6 +322,137 @@ func (j *Janitor) cleanPage(now time.Time, records []Record) []error {
 		}
 	}
 	return failures
+}
+
+// removeRecordArtifacts validates every artifact against an explicit root
+// before deleting anything, then removes each root group with the existing
+// descriptor-relative and fingerprint checks. This supports separate temp and
+// collector-media trees without widening cleanup to their common parent.
+func (j *Janitor) removeRecordArtifacts(record Record, protected []string) (error, error) {
+	type cleanupGroup struct {
+		root  string
+		paths []string
+	}
+	groups := make([]cleanupGroup, 0, len(j.cleanupRoots))
+	groupIndex := make(map[string]int, len(j.cleanupRoots))
+	for _, path := range record.ArtifactPaths {
+		root, err := j.cleanupRootForPath(path)
+		if err != nil {
+			return err, nil
+		}
+		index, ok := groupIndex[root]
+		if !ok {
+			index = len(groups)
+			groupIndex[root] = index
+			groups = append(groups, cleanupGroup{root: root})
+		}
+		groups[index].paths = append(groups[index].paths, path)
+	}
+	for _, group := range groups {
+		if j.remove != nil {
+			if err := verifyArtifactFingerprints(record.Artifacts); err != nil {
+				return nil, err
+			}
+			if err := j.remove(group.root, group.paths, protected); err != nil {
+				return err, nil
+			}
+			continue
+		}
+		removeErr, fpErr := removeArtifactsWithFingerprints(group.root, group.paths, protected, record.Artifacts)
+		if fpErr != nil {
+			return nil, fpErr
+		}
+		if removeErr != nil {
+			return removeErr, nil
+		}
+	}
+	return nil, nil
+}
+
+func (j *Janitor) cleanupRootForPath(path string) (string, error) {
+	bestRoot := ""
+	bestLength := -1
+	var lastErr error
+	for _, root := range j.cleanupRoots {
+		if err := validateArtifactPath(root, path); err != nil {
+			lastErr = err
+			continue
+		}
+		abs, err := filepath.Abs(root)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if len(abs) > bestLength {
+			bestRoot, bestLength = root, len(abs)
+		}
+	}
+	if bestRoot != "" {
+		return bestRoot, nil
+	}
+	if lastErr != nil {
+		return "", lastErr
+	}
+	return "", errors.New("no configured cleanup root contains the artifact")
+}
+
+// WakeUnsafeRootRetries resets only cleanup backoff entries that failed because
+// the previous allowlist did not include their artifact directory. Every path
+// must now resolve under an explicit root, carry a SHA-256 fingerprint that
+// still matches, and remain eligible under the normal delivery/ownership gates.
+// It does not remove files; CleanExpired performs the ordinary guarded cleanup.
+func (j *Janitor) WakeUnsafeRootRetries(now time.Time) (int, error) {
+	if j == nil || j.ledger == nil {
+		return 0, nil
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	const unsafeRootErrorPrefix = "cleanup failed: unsafe artifact path:"
+	woken := 0
+	for _, record := range j.ledger.Records() {
+		eligibilityRecord := record
+		eligibilityRecord.NextCleanupAt = time.Time{}
+		if record.Status != StatusCleanupPending || record.NextCleanupAt.IsZero() || !record.NextCleanupAt.After(now) ||
+			!strings.HasPrefix(record.Error, unsafeRootErrorPrefix) || !eligibleForCleanup(eligibilityRecord, now) {
+			continue
+		}
+		verified := len(record.ArtifactPaths) > 0
+		for _, path := range record.ArtifactPaths {
+			if _, err := j.cleanupRootForPath(path); err != nil || !hasArtifactSHA256(record.Artifacts, path) {
+				verified = false
+				break
+			}
+		}
+		if !verified || j.sharedArtifact(record) != "" || verifyArtifactFingerprints(record.Artifacts) != nil {
+			continue
+		}
+		changed := false
+		if _, err := j.ledger.Update(record.ID, func(current *Record) {
+			if current.Status != StatusCleanupPending || !strings.HasPrefix(current.Error, unsafeRootErrorPrefix) {
+				return
+			}
+			current.NextCleanupAt = now
+			current.Error = "cleanup retry resumed after explicit cleanup-root configuration update"
+			changed = true
+		}); err != nil {
+			return woken, err
+		}
+		if changed {
+			woken++
+		}
+	}
+	return woken, nil
+}
+
+func hasArtifactSHA256(artifacts []ArtifactRef, path string) bool {
+	path = filepath.Clean(strings.TrimSpace(path))
+	for _, artifact := range artifacts {
+		if filepath.Clean(strings.TrimSpace(artifact.Path)) == path && strings.TrimSpace(artifact.SHA256) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func (j *Janitor) quarantineOnFingerprintMismatch(record Record, attempt int, now time.Time, fpErr error) {

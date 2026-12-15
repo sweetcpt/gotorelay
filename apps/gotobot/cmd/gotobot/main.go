@@ -572,7 +572,7 @@ func main() {
 	defer control.Close()
 	fatalControlPlane := control.Serve()
 
-	taskJanitor := tasks.NewJanitor(taskLedger, cfg.TempDir, 5*time.Minute)
+	taskJanitor := tasks.NewJanitorWithRoots(taskLedger, []string{cfg.TempDir, cfg.CollectorMediaDir}, 5*time.Minute)
 	taskJanitor.SetPrunePolicy(tasks.PrunePolicy{Retention: cfg.TaskLedgerRetention, MaxRecords: cfg.TaskLedgerMaxRecords})
 	go taskJanitor.Run(ctx)
 
