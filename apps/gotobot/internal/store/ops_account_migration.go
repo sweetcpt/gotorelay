@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 )
 
 type legacyOpsAccountFile struct {
@@ -91,12 +92,29 @@ func (s *Store) ProjectLegacyOpsAccounts(ctx context.Context) (int, error) {
 		state.OpenListTargets = append(state.OpenListTargets, row)
 	}
 	for key, row := range legacy.RoomRules {
-		if row.RoomKey == "" {
-			row.RoomKey = key
+		platform := strings.ToLower(strings.TrimSpace(row.SourcePlatform))
+		if platform == "" {
+			platform = "showroom"
 		}
-		if row.RoomKey != key {
+		roomKey := strings.TrimSpace(row.RoomKey)
+		if roomKey == "" {
+			roomKey = key
+			if platform != "showroom" {
+				prefix := platform + ":"
+				if strings.HasPrefix(strings.ToLower(roomKey), prefix) {
+					roomKey = roomKey[len(prefix):]
+				}
+			}
+		}
+		storageKey := roomKey
+		if platform != "showroom" {
+			storageKey = platform + ":" + strings.ToLower(roomKey)
+		}
+		if storageKey != key {
 			return 0, fmt.Errorf("legacy room rule identity mismatch for %q", key)
 		}
+		row.RoomKey = roomKey
+		row.SourcePlatform = platform
 		state.RoomRules = append(state.RoomRules, row)
 	}
 	for key, row := range legacy.NotificationRules {

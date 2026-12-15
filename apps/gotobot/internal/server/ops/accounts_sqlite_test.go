@@ -36,6 +36,9 @@ func TestSQLiteAccountStorePersistsNormalizedRulesAndFailureState(t *testing.T) 
 	if err := accounts.UpsertRoomRule(RoomDeliveryRule{RoomKey: "room-1", SourcePlatform: PlatformShowroom, TelegramEnabled: true, TelegramTargetIDs: []string{"tg-main"}, OpenListTargetIDs: []string{"open-main"}, Tags: []string{"地下偶像", "live"}}); err != nil {
 		t.Fatal(err)
 	}
+	if err := accounts.UpsertRoomRule(RoomDeliveryRule{RoomKey: "creator", SourcePlatform: PlatformInstagram}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := accounts.SetPlatformEnabled(PlatformTelegram, false); err != nil {
 		t.Fatal(err)
 	}
@@ -53,8 +56,21 @@ func TestSQLiteAccountStorePersistsNormalizedRulesAndFailureState(t *testing.T) 
 	if targets := reloaded.TelegramTargets(); len(targets) != 1 || targets[0].Verification != TargetVerified {
 		t.Fatalf("Telegram targets not restored: %#v", targets)
 	}
-	if rules := reloaded.RoomRules(); len(rules) != 1 || len(rules[0].TelegramTargetIDs) != 1 || len(rules[0].OpenListTargetIDs) != 1 || len(rules[0].Tags) != 2 {
+	rules := reloaded.RoomRules()
+	if len(rules) != 2 {
+		t.Fatalf("normalized room rules not restored: %#v", rules)
+	}
+	var showroomRule *RoomDeliveryRule
+	for i := range rules {
+		if rules[i].SourcePlatform == PlatformShowroom {
+			showroomRule = &rules[i]
+		}
+	}
+	if showroomRule == nil || len(showroomRule.TelegramTargetIDs) != 1 || len(showroomRule.OpenListTargetIDs) != 1 || len(showroomRule.Tags) != 2 {
 		t.Fatalf("normalized room rule children not restored: %#v", rules)
+	}
+	if rule, ok := reloaded.DeliveryRule(PlatformInstagram, "creator"); !ok || rule.RoomKey != "creator" {
+		t.Fatalf("namespaced source rule lookup failed: %#v %v", rule, ok)
 	}
 	if rules := reloaded.NotificationRules(); len(rules) != 1 || len(rules[0].EventTypes) != 1 || len(rules[0].TargetIDs) != 1 {
 		t.Fatalf("notification rule children not restored: %#v", rules)

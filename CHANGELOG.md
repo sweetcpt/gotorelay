@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **SQLite Ops 迁移兼容性**：保留跨平台规则的规范化存储键与原始来源账号 ID，避免 Instagram/X/YouTube 规则在 JSON→SQLite 投影时因命名空间键与记录 ID 不同而中断；SQLite 重载按平台和来源 ID 恢复原路由键。
+
 - Showroom 原生录制沿用日本时间命名与旧投稿标题占位符；Bilibili 明确的预上传 601 限流进入持久冷却和安全延迟队列，不确定回执不重发。离线回归覆盖 JSON/SQLite 调度和重启恢复。
 
 - **SQLite 运行时收口**：`ReplayCoordinator` 的任务状态、逐消息状态及扩展字段改由 `gotorelay.db` 持久化；旧 `collector-replay.json` 通过哈希与记录数校验迁移，原文件保留为审计来源。
