@@ -72,6 +72,7 @@ type Worker struct {
 	scheduler               taskqueue.Scheduler
 	lastDiskWarn            time.Time
 	lastDiskProbeWarn       time.Time
+	diskNotice              func(context.Context, string) error
 	cancelMu                sync.Mutex
 	cancels                 map[string]context.CancelFunc
 	collectionMu            sync.Mutex
@@ -81,6 +82,20 @@ type Worker struct {
 
 func (w *Worker) SetEventDispatcher(dispatcher EventDispatcher) {
 	w.events = dispatcher
+}
+
+// SetDiskNotice routes disk alerts to the configured management chat.
+func (w *Worker) SetDiskNotice(notice func(context.Context, string) error) {
+	w.diskNotice = notice
+}
+
+func (w *Worker) sendDiskNotice(ctx context.Context, message string) {
+	if w.diskNotice == nil {
+		return
+	}
+	if err := w.diskNotice(ctx, message); err != nil {
+		log.Printf("dispatch disk notification failed: %v", err)
+	}
 }
 
 func (w *Worker) SetPersonResolver(resolve func(platform, accountID string) string) {

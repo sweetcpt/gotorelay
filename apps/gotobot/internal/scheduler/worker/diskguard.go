@@ -15,7 +15,7 @@ import (
 // Disk thresholds from the product decisions. They are expressed as absolute
 // free space, not as a fraction, because the host disk is fixed at 40 GB.
 const (
-	diskWarnThreshold     = int64(20) << 30 // 20 GiB: low-space reminder
+	diskWarnThreshold     = int64(10) << 30 // 10 GiB: management-group reminder
 	diskCriticalThreshold = int64(1) << 30  // 1 GiB: only safe housekeeping
 	diskPauseRetryDelay   = 5 * time.Minute
 	diskWarnInterval      = 6 * time.Hour
@@ -142,7 +142,7 @@ func (w *Worker) stopIfDiskCritical(ctx context.Context, task tasks.Task) bool {
 
 // warnDiskProbeFailure reports a measurement failure once per interval instead
 // of pretending the disk is fine.
-func (w *Worker) warnDiskProbeFailure(ctx context.Context, task tasks.Task, probe string) {
+func (w *Worker) warnDiskProbeFailure(ctx context.Context, _ tasks.Task, probe string) {
 	now := time.Now().UTC()
 	if !w.lastDiskProbeWarn.IsZero() && now.Sub(w.lastDiskProbeWarn) < diskWarnInterval {
 		return
@@ -150,9 +150,7 @@ func (w *Worker) warnDiskProbeFailure(ctx context.Context, task tasks.Task, prob
 	w.lastDiskProbeWarn = now
 	message := fmt.Sprintf("磁盘空间检测失败（探测路径 %s），本次未执行低磁盘准入检查，请人工确认磁盘状态", probe)
 	log.Printf("disk guard probe failed: %s", message)
-	if w.notifier != nil {
-		w.sendTextToActiveDeliveries(ctx, task, message)
-	}
+	w.sendDiskNotice(ctx, message)
 }
 
 // pauseForDisk returns the task to the queue instead of failing it.
@@ -205,13 +203,10 @@ func (w *Worker) scheduleDiskResume(ctx context.Context, task tasks.Task) {
 // A blocked Telegram send must not delay stopping a download that is filling
 // the disk: the state is already persisted and the process tree is already
 // killed by the time this runs.
-func (w *Worker) notifyDiskPause(task tasks.Task, message string) {
-	if w.notifier == nil {
-		return
-	}
+func (w *Worker) notifyDiskPause(_ tasks.Task, message string) {
 	notifyCtx, cancel := context.WithTimeout(context.WithoutCancel(context.Background()), 20*time.Second)
 	defer cancel()
-	w.sendTextToActiveDeliveries(notifyCtx, task, message)
+	w.sendDiskNotice(notifyCtx, message)
 }
 
 // pauseForDisk is the pre-start path: nothing is running, so the notification
@@ -220,7 +215,7 @@ func (w *Worker) pauseForDisk(ctx context.Context, task tasks.Task, free int64, 
 	message := diskGuardMessage(free, reason)
 	log.Printf("task %s paused: %s", task.ID, message)
 	w.persistDiskPause(task, message)
-	w.sendTextToActiveDeliveries(ctx, task, message)
+	w.sendDiskNotice(ctx, message)
 	w.scheduleDiskResume(ctx, task)
 }
 
@@ -243,8 +238,8 @@ func (w *Worker) diskPauseMessage(id string) string {
 // maybeWarnLowDisk emits a rate-limited reminder when space is getting short.
 // It deliberately does not touch any file: the only safe response to low space
 // is to stop starting work and tell the operator.
-func (w *Worker) maybeWarnLowDisk(ctx context.Context, task tasks.Task, free int64) {
-	if free < 0 || free >= diskWarnThreshold || silentSocialTask(task) {
+func (w *Worker) maybeWarnLowDisk(ctx context.Context, _ tasks.Task, free int64) {
+	if free < 0 || free >= diskWarnThreshold {
 		return
 	}
 	now := time.Now().UTC()
@@ -255,7 +250,5 @@ func (w *Worker) maybeWarnLowDisk(ctx context.Context, task tasks.Task, free int
 	message := fmt.Sprintf("磁盘空间偏低(剩余 %.1f GB)，低于 %d GiB 提醒阈值，请安排清理",
 		float64(free)/float64(int64(1)<<30), diskWarnThreshold>>30)
 	log.Printf("low disk warning: %s", message)
-	if w.notifier != nil {
-		w.sendTextToActiveDeliveries(ctx, task, message)
-	}
+	w.sendDiskNotice(ctx, message)
 }

@@ -153,7 +153,7 @@ func TestSocialScheduledNotifications(t *testing.T) {
 	manual := tasks.Task{UserID: 123, Target: tasks.Target{Kind: tasks.PeerUser, ID: 123}}
 	w.sendProgressToActiveDeliveries(context.Background(), manual, "任务开始执行")
 	w.maybeWarnLowDisk(context.Background(), manual, 13<<30)
-	if len(n.progress) != 1 || len(n.texts) != 1 {
+	if len(n.progress) != 1 || len(n.texts) != 0 {
 		t.Fatalf("manual notifications: progress=%v texts=%v", n.progress, n.texts)
 	}
 }
