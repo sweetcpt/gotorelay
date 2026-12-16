@@ -100,3 +100,7 @@
 - Add bilingual onboarding, configuration examples, and CI for Go, Python, Redis, and security checks.
 - Require Go 1.26.11 for its standard-library security fixes.
 - Move the Go module to `apps/gotobot` and the Python components to `services/`. Stage deployment files from a verified commit while keeping existing host paths.
+## Unreleased
+
+- **SQLite 运维升级门禁**：现有 SQLite 运行实例可通过 `--sqlite-runtime` 执行代码升级；维护脚本在停机前后核验任务、队列、逐目标回执及录制状态，使用 SQLite backup API 保存数据库快照。仅回滚代码并保留最新数据库，不覆盖历史 uncertain 证据或重放投递。
+

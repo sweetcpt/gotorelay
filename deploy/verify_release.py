@@ -24,6 +24,7 @@ REQUIRED = {
     "deploy/release_idle.py",
     "deploy/verify_release.py",
     "deploy/release_common.py",
+    "deploy/reviewed_production_baseline.json",
     "COMMIT",
     "MANIFEST.json",
     "PROVENANCE.json",

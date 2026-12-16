@@ -2,6 +2,8 @@
 import hashlib
 import json
 import subprocess
+import sqlite3
+from contextlib import closing
 import tempfile
 import unittest
 from pathlib import Path
@@ -19,6 +21,7 @@ class FakeServices:
                        "streamlink-recorder.service": False}
         self.enabled_units = set()
         self.modify_on_stop = False
+        self.modify_db_on_stop = False
         self.bad_health = False
 
     def enabled(self, name):
@@ -31,6 +34,10 @@ class FakeServices:
         self.states[name] = False
         if name == "tgbot.service" and self.modify_on_stop:
             self.ledger.write_text('{"new":{"status":"pending"}}')
+        if name == "tgbot.service" and self.modify_db_on_stop:
+            with closing(sqlite3.connect(self.ledger.parent / "gotorelay.db")) as conn:
+                conn.execute("INSERT INTO tasks VALUES ('new','delivered','completed')")
+                conn.commit()
 
     def start(self, name):
         self.states[name] = True
@@ -72,6 +79,64 @@ class MaintenanceTest(unittest.TestCase):
     def run_upgrade(self):
         with mock.patch.object(upgrade, "verify", return_value={"commit": "a" * 40}):
             return upgrade.deploy(self.release, self.root, self.services, self.expected)
+
+    def make_runtime_db(self):
+        db = self.ledger.parent / "gotorelay.db"
+        with closing(sqlite3.connect(db)) as conn:
+            conn.executescript("""
+                CREATE TABLE tasks(id TEXT PRIMARY KEY,status TEXT,queue_state TEXT);
+                CREATE TABLE task_deliveries(id TEXT PRIMARY KEY,task_id TEXT,status TEXT,receipt TEXT);
+                CREATE TABLE recording_sessions(id TEXT PRIMARY KEY,state TEXT);
+                INSERT INTO tasks VALUES ('old','partial_uncertain','blocked');
+                INSERT INTO task_deliveries VALUES ('r1','old','uncertain','raw receipt evidence');
+            """)
+            conn.commit()
+        return db
+
+    def run_sqlite_upgrade(self):
+        baseline = dict(upgrade.REVIEWED_BASELINE)
+        baseline["components"] = dict(baseline["components"])
+        baseline["components"][upgrade.FILES["go/gotobot"]] = self.expected
+        with (mock.patch.object(upgrade, "verify", return_value={"commit": "a" * 40}),
+              mock.patch.object(upgrade, "verify_cutover_baseline"),
+              mock.patch.object(upgrade, "REVIEWED_BASELINE", baseline)):
+            return upgrade.deploy(self.release, self.root, self.services, self.expected, sqlite_runtime=True)
+
+    def test_sqlite_runtime_upgrade_and_rollback_preserve_uncertain_receipt(self):
+        db = self.make_runtime_db()
+        backup = self.run_sqlite_upgrade()
+        self.assertTrue(self.services.active("tgbot.service"))
+        self.assertTrue((backup / "state/gotorelay.db").is_file())
+        self.assertEqual((backup / "state/task-ledger.json").read_bytes(), self.ledger.read_bytes())
+        with closing(sqlite3.connect(db)) as conn:
+            self.assertEqual(conn.execute("SELECT receipt FROM task_deliveries WHERE id='r1'").fetchone()[0], "raw receipt evidence")
+        self.services.states["idol-monitor.service"] = False
+        upgrade.rollback(self.root, self.services, backup, sqlite_runtime=True)
+        self.assertEqual((self.root / upgrade.FILES["go/gotobot"]).read_bytes(), self.old_binary)
+        with closing(sqlite3.connect(db)) as conn:
+            self.assertEqual(conn.execute("SELECT status,receipt FROM task_deliveries WHERE id='r1'").fetchone(), ("uncertain", "raw receipt evidence"))
+
+    def test_sqlite_runtime_blocks_pending_delivery_or_active_recording(self):
+        db = self.make_runtime_db()
+        with closing(sqlite3.connect(db)) as conn:
+            conn.execute("INSERT INTO task_deliveries VALUES ('r2','old','pending','')")
+            conn.commit()
+        with self.assertRaisesRegex(upgrade.UpgradeError, "unsettled delivery"):
+            upgrade.sqlite_runtime_snapshot(db)
+        with closing(sqlite3.connect(db)) as conn:
+            conn.execute("DELETE FROM task_deliveries WHERE id='r2'")
+            conn.execute("INSERT INTO recording_sessions VALUES ('rec','capturing')")
+            conn.commit()
+        with self.assertRaisesRegex(upgrade.UpgradeError, "active or unknown recording"):
+            upgrade.sqlite_runtime_snapshot(db)
+
+    def test_sqlite_change_while_stopping_blocks_code_switch(self):
+        db = self.make_runtime_db()
+        self.services.modify_db_on_stop = True
+        with self.assertRaisesRegex(upgrade.UpgradeError, "changed while stopping"):
+            self.run_sqlite_upgrade()
+        self.assertEqual((self.root / upgrade.FILES["go/gotobot"]).read_bytes(), self.old_binary)
+        self.assertFalse(self.services.active("tgbot.service"))
 
     def test_sqlite_cutover_keeps_legacy_and_blocks_downgrade(self):
         data = self.ledger.parent.parent

@@ -81,23 +81,23 @@ If the unit name changed, stop and disable `gotobot.service`, verify the process
 For the current `/opt/tg-bot-go/`, `/opt/idol-monitor/`, and SHOWROOM layout, use the extracted directory from a manually triggered GitHub Release. A normal source push does not deploy production. Run the preflight first; it only reads files and service state:
 
 ```sh
-sudo python3 deploy/upgrade_maintenance.py /path/to/release
+sudo python3 deploy/upgrade_maintenance.py /path/to/release --sqlite-runtime
 ```
 
 Schedule a maintenance window. Stop `idol-monitor.service` after its current scan finishes. Pause `showroom-upload.timer`, then wait for `showroom-upload.service` to finish. Leave an active recorder alone until its recording is safely complete. Confirm `streamlink-recorder.service` is inactive. The script refuses to switch while any of these units are active. It checks that the Go process and on-disk executable both match the reviewed baseline, and that no pending, running, waiting, or blocked ledger work remains. Existing uncertain receipts are preserved and never retried.
 
-The legacy maintenance tool checks a JSON ledger. It cannot establish SQLite readiness or authorize a production cutover. Before applying a legacy maintenance upgrade, verify the private backup and the [migration gates](architecture.md) separately. Never restore an older ledger over newer tasks or receipts.
+The maintenance tool supports two distinct runtime paths. The legacy path checks a JSON ledger. For an already migrated installation, use `--sqlite-runtime`: it requires the reviewed production binaries, a readable SQLite database with a passing `integrity_check`, no active recording sessions, and no unsettled queue or delivery work. Blocked historical rows, including `partial_uncertain` deliveries, remain untouched and are preserved as evidence. This path upgrades code only; it never migrates the database or retries deliveries.
 
 ```sh
-sudo python3 deploy/upgrade_maintenance.py /path/to/release --apply
+sudo python3 deploy/upgrade_maintenance.py /path/to/release --sqlite-runtime --apply
 ```
 
-The script copies the existing program files and the task ledger into a restricted directory under `/opt/tg-bot-go/backups/`. It records hashes of private configuration and account files without copying their contents. Other state files, credentials, sessions, databases, and media remain in place and are not included in the backup. The script stops Go, confirms the ledger did not change, switches the program files atomically, and starts Go. It checks `/health` before resuming an enabled MCP adapter. Neither upgrade nor rollback starts the old Python services. The operator must separately verify SQLite migration, current receipts and recording ownership. The printed backup path is the manual recovery point.
+For a JSON-ledger installation, the script copies the ledger into a restricted directory under `/opt/tg-bot-go/backups/`. For an existing SQLite runtime, it uses SQLite's online backup API to create a consistent database backup and records the task, queue, receipt, recording, schema, and content snapshots. In both modes it records hashes of private configuration and account files without copying their contents, stops Go, confirms runtime state did not change, switches program files atomically, and checks `/health`. SQLite runtime rollback restores code only: it verifies schema compatibility and keeps the newest database and receipts in place. If the database changes during shutdown or has unsettled work, the tool stops before switching files. The operator must keep producers and upload/recording services quiesced for the maintenance window and resume them through the approved procedure. The printed backup path is the recovery point.
 
 If health validation fails, the script stops Go, verifies the ledger has not changed, restores the old program files, and starts the old version. If tasks or receipts changed, it retains the backup and stops for operator review. To restore a named backup during another maintenance window, stop the producers as above and run:
 
 ```sh
-sudo python3 deploy/upgrade_maintenance.py --rollback /opt/tg-bot-go/backups/gotorelay-<timestamp-id> --apply
+sudo python3 deploy/upgrade_maintenance.py --rollback /opt/tg-bot-go/backups/gotorelay-<timestamp-id> --sqlite-runtime --apply
 ```
 
-This procedure has isolated fake-host tests. It has not been run against production. Do not proceed if a recorder or upload is active, the ledger is unsettled, the live binary hash changed, or the current baseline cannot be confirmed. The first upgrade still relies on the operator to stop the old Monitor, which has no built-in global pause handshake.
+This procedure has isolated fake-host tests. Do not proceed if a recorder or upload is active, the SQLite snapshot has unsettled external work, the live binary hash changed, or the current baseline cannot be confirmed. The first upgrade still relies on the operator to stop the old Monitor, which has no built-in global pause handshake.
