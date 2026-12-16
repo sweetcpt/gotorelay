@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **SQLite 运维升级门禁**：现有 SQLite 运行实例可通过 `--sqlite-runtime` 执行代码升级；维护脚本在停机前后核验任务、队列、逐目标回执及录制状态，使用 SQLite backup API 保存数据库快照。仅回滚代码并保留最新数据库，不覆盖历史 uncertain 证据或重放投递。
+
 - SHOWROOM 的 AcFun 封面按 4 MiB 分块。拒绝异常视频分块大小，上传期间文件长度发生变化时停止提交。
 
 - SQLite 重启恢复保留已隔离任务的时间戳和媒体 ID。维护升级校验历史迁移、活动租约、清理、回放、运行程序及回执，按窗口记录恢复服务。
@@ -105,7 +107,3 @@
 - Add bilingual onboarding, configuration examples, and CI for Go, Python, Redis, and security checks.
 - Require Go 1.26.11 for its standard-library security fixes.
 - Move the Go module to `apps/gotobot` and the Python components to `services/`. Stage deployment files from a verified commit while keeping existing host paths.
-## Unreleased
-
-- **SQLite 运维升级门禁**：现有 SQLite 运行实例可通过 `--sqlite-runtime` 执行代码升级；维护脚本在停机前后核验任务、队列、逐目标回执及录制状态，使用 SQLite backup API 保存数据库快照。仅回滚代码并保留最新数据库，不覆盖历史 uncertain 证据或重放投递。
-
