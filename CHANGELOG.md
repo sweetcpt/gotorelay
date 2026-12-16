@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Telegram Peer Cache**：使用已认证账号的 dialogs 或 updates 发现 User/Channel AccessHash，按账号隔离持久化到 SQLite。缓存超过 24 小时后重新解析；Bot 会话通过 updates 或可解析的用户名补充哈希。缺少哈希的纯数字频道文本通知可通过同一账号的 Bot API 发送，并校验消息回执。
+
 - **多目录媒体清理边界**：Janitor 支持显式、最小化的多个清理根目录；分别覆盖临时文件与 Collector Media，不再把合法的 collector-media 文件误判为越界，也不扩大到共同父目录。
 - **SQLite Ops 迁移兼容性**：保留跨平台规则的规范化存储键与原始来源账号 ID，避免 Instagram/X/YouTube 规则在 JSON→SQLite 投影时因命名空间键与记录 ID 不同而中断；SQLite 重载按平台和来源 ID 恢复原路由键。
 

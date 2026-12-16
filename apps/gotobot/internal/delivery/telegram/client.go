@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gotd/td/session"
@@ -31,6 +32,7 @@ import (
 	"gotobot/internal/media"
 	"gotobot/internal/media/processrun"
 	"gotobot/internal/scheduler/tasks"
+	"gotobot/internal/store"
 )
 
 type Client struct {
@@ -42,6 +44,7 @@ type Client struct {
 	api              *tg.Client
 	peerCache        PeerCache
 	peerAccountID    string
+	peerAccountBot   bool
 	runtimePeerCache PeerCache
 }
 
@@ -58,13 +61,22 @@ func (c *Client) Run(ctx context.Context) error {
 	}
 
 	dispatcher := tg.NewUpdateDispatcher()
+	var updateAccount atomic.Pointer[string]
 	dispatcher.OnNewMessage(func(ctx context.Context, entities tg.Entities, update *tg.UpdateNewMessage) error {
 		return c.handleNewMessage(ctx, entities, update)
 	})
 
 	opts := gotdtelegram.Options{
 		SessionStorage: &session.FileStorage{Path: c.cfg.SessionFile},
-		UpdateHandler:  dispatcher,
+		UpdateHandler: gotdtelegram.UpdateHandlerFunc(func(ctx context.Context, update tg.UpdatesClass) error {
+			account := updateAccount.Load()
+			if entities, ok := update.(peerEntities); ok && account != nil {
+				if err := savePeerEntities(ctx, c.runtimePeerCache, *account, entities); err != nil && ctx.Err() == nil {
+					log.Print("[Telegram] failed to persist update peer entities")
+				}
+			}
+			return dispatcher.Handle(ctx, update)
+		}),
 		// A burst of channel sends earns a few seconds of FLOOD_WAIT. Without
 		// this the RPC error reaches the delivery path, which treats it as a
 		// permanent failure and drops the task.
@@ -122,6 +134,9 @@ func (c *Client) Run(ctx context.Context) error {
 			if err := c.bindRuntimePeerCache(self); err != nil {
 				return err
 			}
+			account := strconv.FormatInt(self.ID, 10)
+			updateAccount.Store(&account)
+			defer updateAccount.Store(nil)
 		}
 		c.mu.Lock()
 		c.api = client.API()
@@ -171,11 +186,27 @@ func (c *Client) ResolveUsername(ctx context.Context, username string) (tasks.Ta
 }
 
 func (c *Client) SendText(ctx context.Context, target tasks.Target, text string) error {
-	return c.sendText(ctx, target, text)
+	err := c.SendMTProtoText(ctx, target, text)
+	if !errors.Is(err, errPeerUnresolved) {
+		return err
+	}
+	c.mu.RLock()
+	account, bot := c.peerAccountID, c.peerAccountBot
+	c.mu.RUnlock()
+	token := strings.TrimSpace(c.cfg.Token)
+	chatID, ok := botNotificationChatID(target, token, account, bot)
+	if !ok {
+		return err
+	}
+	if err := sendBotNotification(ctx, botNotificationHTTP, token, chatID, text); err != nil {
+		return err
+	}
+	log.Print("[Telegram] Bot API channel notification received a matching message receipt")
+	return nil
 }
 
 func (c *Client) SendProgress(ctx context.Context, target tasks.Target, text string) error {
-	return c.sendText(ctx, target, text)
+	return c.SendMTProtoText(ctx, target, text)
 }
 
 func (c *Client) uploadFile(ctx context.Context, api uploader.Client, path string) (tg.InputFileClass, error) {
@@ -482,7 +513,8 @@ func (c *Client) replyText(ctx context.Context, entities tg.Entities, update *tg
 	return err
 }
 
-func (c *Client) sendText(ctx context.Context, target tasks.Target, text string) error {
+// SendMTProtoText verifies that the destination is usable through MTProto.
+func (c *Client) SendMTProtoText(ctx context.Context, target tasks.Target, text string) error {
 	sender := c.currentSender()
 	if sender == nil {
 		return ErrSenderNotReady
@@ -520,7 +552,10 @@ func targetFromMessageSender(entities tg.Entities, msg *tg.Message) tasks.Target
 }
 
 func (c *Client) resolvePeer(ctx context.Context, target tasks.Target) (tg.InputPeerClass, error) {
-	sender := c.currentSender()
+	c.mu.RLock()
+	sender, api := c.sender, c.api
+	cache, account, bot := c.peerCache, c.peerAccountID, c.peerAccountBot
+	c.mu.RUnlock()
 	if sender == nil {
 		return nil, errors.New("telegram sender is not ready")
 	}
@@ -539,19 +574,22 @@ func (c *Client) resolvePeer(ctx context.Context, target tasks.Target) (tg.Input
 		}
 	case tasks.PeerChannel:
 		if target.ID != 0 && target.AccessHash != 0 {
-			channel := &tg.InputPeerChannel{ChannelID: target.ID, AccessHash: target.AccessHash}
-			if err := c.rememberChannel(ctx, channel, target.Username); err != nil {
-				return nil, err
-			}
-			return channel, nil
+			return &tg.InputPeerChannel{ChannelID: target.ID, AccessHash: target.AccessHash}, nil
 		}
-		if target.ID != 0 {
-			cached, err := c.loadCachedChannel(ctx, target.ID)
-			if err != nil {
+	}
+	if target.ID > 0 && (target.Kind == tasks.PeerUser || target.Kind == tasks.PeerChannel) {
+		kind := string(target.Kind)
+		cached, err := loadPeer(ctx, cache, account, kind, target.ID)
+		if err != nil || cached != nil {
+			return cached, err
+		}
+		if target.Username == "" && cache != nil && api != nil && !bot {
+			if err := discoverDialogPeers(ctx, api, cache, account, kind, target.ID); err != nil {
 				return nil, err
 			}
-			if cached != nil {
-				return cached, nil
+			cached, err = loadPeer(ctx, cache, account, kind, target.ID)
+			if err != nil || cached != nil {
+				return cached, err
 			}
 		}
 	}
@@ -565,8 +603,19 @@ func (c *Client) resolvePeer(ctx context.Context, target tasks.Target) (tg.Input
 			if !ok || channel.ChannelID == 0 || channel.AccessHash == 0 || (target.ID != 0 && channel.ChannelID != target.ID) {
 				return nil, errors.New("telegram channel username resolved to a different or incomplete peer")
 			}
-			if err := c.rememberChannel(ctx, channel, target.Username); err != nil {
+			if err := rememberChannel(ctx, cache, account, channel, target.Username); err != nil {
 				return nil, err
+			}
+		}
+		if target.Kind == tasks.PeerUser {
+			user, ok := peer.(*tg.InputPeerUser)
+			if !ok || user.UserID <= 0 || user.AccessHash == 0 || (target.ID != 0 && user.UserID != target.ID) {
+				return nil, errors.New("telegram username resolved to a different or incomplete user")
+			}
+			if cache != nil {
+				if err := cache.PutPeer(ctx, store.Peer{AccountID: account, Kind: "user", ID: user.UserID, AccessHash: user.AccessHash, Username: target.Username}); err != nil {
+					return nil, err
+				}
 			}
 		}
 		return peer, nil
@@ -577,7 +626,7 @@ func (c *Client) resolvePeer(ctx context.Context, target tasks.Target) (tg.Input
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return nil, errors.New("unable to resolve telegram peer; resolve its username or refresh its access hash")
+	return nil, errPeerUnresolved
 }
 
 func targetFromPeer(entities tg.Entities, peer tg.PeerClass) tasks.Target {

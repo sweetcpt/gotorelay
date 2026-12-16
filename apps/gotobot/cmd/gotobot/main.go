@@ -50,7 +50,7 @@ func (v dashboardTelegramTargetVerifier) VerifyTelegramTarget(ctx context.Contex
 	if v.client == nil {
 		return fmt.Errorf("telegram client is unavailable")
 	}
-	return v.client.SendText(ctx, ops.TelegramChannelTarget(target), "GotoBot 频道验证成功：此频道可接收监控与历史补发。")
+	return v.client.SendMTProtoText(ctx, ops.TelegramChannelTarget(target), "GotoBot 频道验证成功：此频道可接收监控与历史补发。")
 }
 
 func main() {

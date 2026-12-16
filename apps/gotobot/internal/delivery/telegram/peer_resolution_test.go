@@ -8,8 +8,8 @@ import (
 	"github.com/gotd/td/telegram/message"
 	"github.com/gotd/td/tg"
 	"gotobot/internal/config"
-	"gotobot/internal/store"
 	"gotobot/internal/scheduler/tasks"
+	"gotobot/internal/store"
 )
 
 func TestChannelPeerRequiresValidAccessHash(t *testing.T) {
@@ -72,7 +72,9 @@ func TestChannelHashPersistsAcrossClientsAndIsAccountScoped(t *testing.T) {
 	if err = c.SetPeerCache(cache, "bot-a"); err != nil {
 		t.Fatal(err)
 	}
-	_, err = c.resolvePeer(ctx, tasks.Target{Kind: tasks.PeerChannel, ID: 123, AccessHash: 456})
+	err = savePeerEntities(ctx, cache, "bot-a", &tg.Updates{
+		Chats: []tg.ChatClass{&tg.Channel{ID: 123, AccessHash: 456}},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
