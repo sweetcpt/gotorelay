@@ -8,9 +8,9 @@ import (
 	"sync"
 	"time"
 
-	"gotobot/internal/server/ops"
-	"gotobot/internal/scheduler/tasks"
 	"gotobot/internal/delivery/telegram"
+	"gotobot/internal/scheduler/tasks"
+	"gotobot/internal/server/ops"
 )
 
 const (
@@ -215,6 +215,11 @@ func (d *Dispatcher) DispatchManagement(_ context.Context, message string) error
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// DispatchDiskWarning sends storage alerts to management targets only.
+func (d *Dispatcher) DispatchDiskWarning(ctx context.Context, message string) error {
+	return d.DispatchManagement(ctx, message)
 }
 
 func opsTarget(target ops.TelegramTarget) tasks.Target {

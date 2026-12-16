@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"gotobot/internal/server/ops"
-	"gotobot/internal/scheduler/tasks"
 	"gotobot/internal/delivery/telegram"
+	"gotobot/internal/scheduler/tasks"
+	"gotobot/internal/server/ops"
 )
 
 type testTargetSource struct {
@@ -118,6 +118,26 @@ func TestCookieAlertsUseExistingManagementTargets(t *testing.T) {
 	targets, _ = awaitNotifications(t, notifier, 1)
 	if len(targets) != 4 || targets[3].ID != -1002 {
 		t.Fatalf("stage event did not use the verified management target: %#v", targets)
+	}
+}
+
+func TestDiskWarningsUseOnlyManagementTargets(t *testing.T) {
+	notifier := &testNotifier{called: make(chan struct{}, 8)}
+	dispatcher := NewDispatcher(testTargetSource{
+		normal: []ops.TelegramTarget{{ID: "rule-target", ChatID: -1001, DisplayName: "rule"}},
+		admin:  []ops.TelegramTarget{{ID: "admin-target", ChatID: -1002, DisplayName: "admin"}},
+	}, notifier)
+	dispatcher.SetMinInterval(time.Millisecond)
+	defer dispatcher.Close()
+	if err := dispatcher.DispatchDiskWarning(context.Background(), "磁盘空间偏低"); err != nil {
+		t.Fatal(err)
+	}
+	targets, texts := awaitNotifications(t, notifier, 1)
+	if len(targets) != 1 || targets[0].Kind != tasks.PeerChannel || targets[0].ID != -1002 {
+		t.Fatalf("disk warning targets = %#v", targets)
+	}
+	if len(texts) != 1 || texts[0] != "磁盘空间偏低" {
+		t.Fatalf("disk warning texts = %#v", texts)
 	}
 }
 

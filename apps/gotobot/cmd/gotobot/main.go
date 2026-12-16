@@ -200,6 +200,7 @@ func main() {
 	defer notificationDispatcher.Close()
 	notificationDispatcher.SetMinInterval(cfg.NotificationMinInterval)
 	taskWorker.SetEventDispatcher(notificationDispatcher)
+	taskWorker.SetDiskNotice(notificationDispatcher.DispatchDiskWarning)
 	taskWorker.SetFixedDeliveryObserver(func(roomKey string, platform tasks.Platform, accountID string, succeeded bool, at time.Time) error {
 		return accountStore.RecordObservedDelivery(roomKey, ops.AccountPlatform(platform), accountID, succeeded, at)
 	})

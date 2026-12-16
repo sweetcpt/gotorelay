@@ -3,7 +3,7 @@ package worker
 import (
 	"context"
 	"path/filepath"
-	"sync"
+	"strings"
 	"testing"
 	"time"
 
@@ -126,20 +126,41 @@ func TestPauseForDiskWithoutSchedulerDoesNotSpin(t *testing.T) {
 func TestLowDiskWarningIsRateLimited(t *testing.T) {
 	task := tasks.Task{ID: "warn", Kind: tasks.KindGet, Target: tasks.Target{Kind: tasks.PeerChannel, ID: 1}}
 	w := &Worker{}
-	w.maybeWarnLowDisk(context.Background(), task, 10<<30)
+	w.maybeWarnLowDisk(context.Background(), task, 9<<30)
 	first := w.lastDiskWarn
 	if first.IsZero() {
-		t.Fatal("a sub-20 GiB measurement should record a warning")
+		t.Fatal("a sub-10 GiB measurement should record a warning")
 	}
-	w.maybeWarnLowDisk(context.Background(), task, 9<<30)
+	w.maybeWarnLowDisk(context.Background(), task, 8<<30)
 	if !w.lastDiskWarn.Equal(first) {
 		t.Fatal("repeated warnings must be rate limited")
 	}
 	// Plenty of space clears nothing; it simply does not warn.
 	w2 := &Worker{}
-	w2.maybeWarnLowDisk(context.Background(), task, 30<<30)
+	w2.maybeWarnLowDisk(context.Background(), task, 10<<30)
 	if !w2.lastDiskWarn.IsZero() {
-		t.Fatal("no warning above the 20 GiB threshold")
+		t.Fatal("10 GiB is at, not below, the warning threshold")
+	}
+}
+
+func TestDiskNotificationsUseManagementNoticeOnly(t *testing.T) {
+	task := tasks.Task{ID: "multi-target", Kind: tasks.KindGet, Target: tasks.Target{Kind: tasks.PeerChannel, ID: 99}, Deliveries: []tasks.Delivery{
+		{Platform: tasks.PlatformTelegram, Target: tasks.Target{Kind: tasks.PeerChannel, ID: 1}, Status: tasks.DeliveryPending},
+		{Platform: tasks.PlatformTelegram, Target: tasks.Target{Kind: tasks.PeerChannel, ID: 2}, Status: tasks.DeliveryPending},
+	}}
+	var received []string
+	w := &Worker{notifier: &recordingNotifier{}}
+	w.SetDiskNotice(func(_ context.Context, message string) error {
+		received = append(received, message)
+		return nil
+	})
+	w.maybeWarnLowDisk(context.Background(), task, 9<<30)
+	if len(received) != 1 || !strings.Contains(received[0], "10 GiB") {
+		t.Fatalf("management disk notices = %#v", received)
+	}
+	w.maybeWarnLowDisk(context.Background(), task, 8<<30)
+	if len(received) != 1 {
+		t.Fatalf("rate limited disk notices = %#v", received)
 	}
 }
 
@@ -214,7 +235,7 @@ func TestDiskGuardAllowsAboveThePauseThreshold(t *testing.T) {
 		t.Fatal("30 GiB free must not pause downloads")
 	}
 	if !w.lastDiskWarn.IsZero() {
-		t.Fatal("no warning above the 20 GiB threshold")
+		t.Fatal("no warning above the 10 GiB threshold")
 	}
 }
 
@@ -265,37 +286,19 @@ func TestStopIfDiskCriticalLeavesHealthyDownloadsAlone(t *testing.T) {
 	}
 }
 
-// blockingTextNotifier wedges SendText until released, simulating a Telegram
-// call that hangs while the disk is full.
-type blockingTextNotifier struct {
-	*recordingNotifier
-	entered chan struct{}
-	release chan struct{}
-	once    sync.Once
-}
-
-func newBlockingTextNotifier() *blockingTextNotifier {
-	return &blockingTextNotifier{
-		recordingNotifier: &recordingNotifier{},
-		entered:           make(chan struct{}),
-		release:           make(chan struct{}),
-	}
-}
-
-func (n *blockingTextNotifier) SendText(context.Context, tasks.Target, string) error {
-	n.once.Do(func() { close(n.entered) })
-	<-n.release
-	return nil
-}
-
 // TestCriticalDiskStopsDownloadBeforeNotifying is the P0-4 regression: the old
-// order was pause -> synchronous Telegram -> cancel, so a blocked notification
+// order was pause -> synchronous notification -> cancel, so a blocked request
 // kept the download alive on a full disk.
 func TestCriticalDiskStopsDownloadBeforeNotifying(t *testing.T) {
 	w, ledger, task := newCancelTestWorker(t)
 	w.downloader = &blockingDownloader{tempDir: t.TempDir()}
-	notifier := newBlockingTextNotifier()
-	w.notifier = notifier
+	noticeEntered := make(chan struct{})
+	noticeRelease := make(chan struct{})
+	w.SetDiskNotice(func(context.Context, string) error {
+		close(noticeEntered)
+		<-noticeRelease
+		return nil
+	})
 
 	ctx, release := w.beginCancelable(context.Background(), task.ID)
 	defer release()
@@ -326,9 +329,9 @@ func TestCriticalDiskStopsDownloadBeforeNotifying(t *testing.T) {
 
 	// The notification must still happen, just not on the critical path.
 	select {
-	case <-notifier.entered:
+	case <-noticeEntered:
 	case <-time.After(2 * time.Second):
 		t.Fatal("pause notification never ran")
 	}
-	close(notifier.release)
+	close(noticeRelease)
 }
