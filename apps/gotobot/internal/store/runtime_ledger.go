@@ -379,10 +379,11 @@ UNION SELECT task_id FROM task_artifacts WHERE cleanup_claimed_at>0 AND cleaned_
 			blocked++
 			continue
 		}
-		hasUncertain := false
+		hasUncertain, interrupted := false, false
 		for i := range record.Deliveries {
 			delivery := &record.Deliveries[i]
 			if delivery.Status == tasks.DeliveryUploading {
+				interrupted = true
 				delivery.Status = tasks.DeliveryUncertain
 				delivery.Error = "process restarted while delivery was in progress"
 				delivery.UpdatedAt = now
@@ -392,8 +393,16 @@ UNION SELECT task_id FROM task_artifacts WHERE cleanup_claimed_at>0 AND cleaned_
 			}
 		}
 		if hasUncertain {
+			const reason = "delivery outcome is uncertain; manual review is required before any retry"
+			// A quarantined task needs no new recovery event. Rewriting it
+			// would change audit timestamps and regenerate artifact IDs.
+			if !interrupted && record.Status == tasks.StatusFailed && record.Queue.State == tasks.QueueBlocked &&
+				record.Queue.LeaseUntil.IsZero() && record.Error == reason && record.Queue.LastError == reason {
+				blocked++
+				continue
+			}
 			record.Status = tasks.StatusFailed
-			record.Error = "delivery outcome is uncertain; manual review is required before any retry"
+			record.Error = reason
 			record.Task.Status = record.Status
 			record.Task.Error = record.Error
 			record.Task.Deliveries = append([]tasks.Delivery(nil), record.Deliveries...)

@@ -195,7 +195,9 @@ func TestSQLiteLedgerStartupRecoveryRequeuesOnlyNonExternalizedWork(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	external, _, err := ledger.CreateOrGetQueued(sqliteRuntimeRecord("external", 2), now.Add(-time.Minute))
+	fixture := sqliteRuntimeRecord("external", 2)
+	fixture.Artifacts = []tasks.ArtifactRef{verifiedFixture(filepath.Join(t.TempDir(), "media.mp4"), "test")}
+	external, _, err := ledger.CreateOrGetQueued(fixture, now.Add(-time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,6 +224,18 @@ func TestSQLiteLedgerStartupRecoveryRequeuesOnlyNonExternalizedWork(t *testing.T
 	uncertain, _ := ledger.Get(external.ID)
 	if uncertain.Queue.State != tasks.QueueBlocked || uncertain.Queue.Generation != 5 || uncertain.Status != tasks.StatusFailed || uncertain.Deliveries[0].Status != tasks.DeliveryUncertain {
 		t.Fatalf("externalized task was not quarantined: %+v", uncertain)
+	}
+	snapshot := func() string {
+		t.Helper()
+		var proof string
+		if err := s.write.QueryRowContext(ctx, "SELECT json_array(t.updated_at,t.queue_updated_at,t.payload_json,a.id,d.updated_at,d.status) FROM tasks t JOIN task_artifacts a ON a.task_id=t.id JOIN task_deliveries d ON d.task_id=t.id WHERE t.id=?", external.ID).Scan(&proof); err != nil {
+			t.Fatal(err)
+		}
+		return proof
+	}
+	before := snapshot()
+	if n, b, err := ledger.RecoverQueueOnStartup(now.Add(time.Hour)); err != nil || n != 0 || b != 1 || before != snapshot() {
+		t.Fatalf("repeat recovery rewrote quarantine: %d %d %v", n, b, err)
 	}
 	if _, ok, err := ledger.ClaimNextDispatch(now.Add(time.Minute), time.Minute, false); err != nil || !ok {
 		t.Fatalf("safe recovered task not claimable: ok=%t err=%v", ok, err)

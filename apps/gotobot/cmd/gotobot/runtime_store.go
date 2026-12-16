@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"gotobot/internal/config"
+	"gotobot/internal/media"
 	"gotobot/internal/scheduler/taskqueue"
 	"gotobot/internal/scheduler/tasks"
 	"gotobot/internal/store"
@@ -125,7 +126,7 @@ func legacyInstagramPoolStatePath(manifestPath string) (string, error) {
 	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Size() > 1<<20 {
 		return "", errors.New("Instagram pool manifest is unavailable or unsafe")
 	}
-	raw, err := os.ReadFile(manifestPath)
+	raw, err := media.ReadBoundedFile(manifestPath, 1<<20)
 	if err != nil {
 		return "", err
 	}

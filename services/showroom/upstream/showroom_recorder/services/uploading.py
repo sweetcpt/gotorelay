@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from contextlib import contextmanager
 from dataclasses import dataclass
 from itertools import count
-from math import ceil, isfinite
+from math import isfinite
 from pathlib import Path
 from queue import Empty, PriorityQueue
 
@@ -330,7 +330,10 @@ class AcfunUploader:
         part_size = upload_config.get("partSize") if isinstance(upload_config, dict) else None
         if not task_id or not token or not part_size:
             raise RuntimeError(f"AcFun get token failed: {payload}")
-        return int(task_id), token, int(part_size)
+        part_size = int(part_size)
+        if not 0 < part_size <= 32 * 1024 * 1024:
+            raise RuntimeError("AcFun returned an unsafe upload chunk size")
+        return int(task_id), token, part_size
 
     def upload_chunk(self, block, fragment_id, upload_token):
         response = self._build_retry_session().post(
@@ -408,9 +411,14 @@ class AcfunUploader:
         if not token:
             raise RuntimeError(f"AcFun cover token failed: {payload}")
 
+        fragments = 0
         with open(image_path, "rb") as file_obj:
-            self.upload_chunk(file_obj.read(), 0, token)
-        self.complete_upload(1, token)
+            while block := file_obj.read(4 * 1024 * 1024):
+                self.upload_chunk(block, fragments, token)
+                fragments += 1
+        if not fragments:
+            raise ValueError("AcFun cover is empty")
+        self.complete_upload(fragments, token)
 
         response = self.session.post(
             self.cover_url,
@@ -430,7 +438,9 @@ class AcfunUploader:
         file_name = os.path.basename(file_path)
         file_size = os.path.getsize(file_path)
         task_id, upload_token, part_size = self.get_token(file_name, file_size)
-        fragment_count = ceil(file_size / part_size)
+        fragment_count = (file_size + part_size - 1) // part_size
+        if not fragment_count:
+            raise ValueError("AcFun video is empty")
         logging.info(
             "AcFun video upload started: %s (%s, %s chunk%s)",
             file_name,
@@ -443,8 +453,8 @@ class AcfunUploader:
         with open(file_path, "rb") as file_obj:
             for fragment_id in range(fragment_count):
                 chunk_data = file_obj.read(part_size)
-                if not chunk_data:
-                    break
+                if len(chunk_data) != min(part_size, file_size - fragment_id * part_size):
+                    raise RuntimeError("AcFun video length changed during upload")
                 self.upload_chunk(chunk_data, fragment_id, upload_token)
                 progress = int(((fragment_id + 1) / fragment_count) * 100)
                 if progress >= next_progress_marker or fragment_id + 1 == fragment_count:
@@ -457,6 +467,8 @@ class AcfunUploader:
                     while progress >= next_progress_marker:
                         next_progress_marker += 10
 
+            if file_obj.read(1):
+                raise RuntimeError("AcFun video length changed during upload")
         logging.info("AcFun video upload finishing on server")
         self.complete_upload(fragment_count, upload_token)
         video_id = self.create_video(task_id, file_name)

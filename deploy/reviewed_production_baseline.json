@@ -5,12 +5,12 @@
     "goos": "linux",
     "goarch": "amd64",
     "cgo_enabled": "0",
-    "vcs_revision": "de41f52a5ec2c141b5bf889234f63aade4dbc4f5",
-    "vcs_time": "2026-12-16T12:38:21Z",
+    "vcs_revision": "21722e2528c6cfb32eafe069e9346d4109944f68",
+    "vcs_time": "2026-12-16T15:23:55Z",
     "vcs_modified": "false"
   },
   "components": {
-    "opt/tg-bot-go/tgbot": "8a5ee260db2479fadc4e17959339c3a6a01d0e01644c4d43760e9ec11fb236d3",
+    "opt/tg-bot-go/tgbot": "85bb3476d3d61a2df5cae09bc26f266a3761b1d402df60885e5e8703c06a0d03",
     "opt/tg-bot-go/gotorelay-mcp": "e30e0533a406f2052c155f2d41200e5bdb39d5a7bb3aad58393f8ad418d84fd5",
     "opt/tg-bot-go/gotorelay-data": "5eed93c20f83dfbbb27c0657f4e31a0f851bcc02f209450c68f68e1bc94f1f9b",
     "opt/idol-monitor/instagram_pool.py": "d5a7c9385154e62538dd39f4f3db2a343ba2ddfd47ba30ab53a187c75c1f84bf",

@@ -17,6 +17,7 @@ import os
 from pathlib import Path, PurePosixPath
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -105,7 +106,10 @@ def sqlite_runtime_snapshot(database: Path) -> dict:
                 raise UpgradeError("SQLite integrity_check failed")
             tables = {row[0] for row in conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'")}
-            required = {"tasks", "task_deliveries", "recording_sessions"}
+            if conn.execute("PRAGMA foreign_key_check").fetchone():
+                raise UpgradeError("SQLite foreign key check failed")
+            required = {"tasks", "task_deliveries", "recording_sessions", "task_artifacts",
+                        "legacy_sources", "legacy_records", "legacy_projections"}
             if not required.issubset(tables):
                 raise UpgradeError("SQLite runtime schema is missing required tables")
 
@@ -123,17 +127,53 @@ def sqlite_runtime_snapshot(database: Path) -> dict:
             if set(recording_states) - {"submitted", "interrupted"}:
                 raise UpgradeError("SQLite has an active or unknown recording session")
 
+            if conn.execute("""
+                SELECT 1 FROM tasks t WHERE queue_lease_until != 0 OR
+                (queue_state='blocked' AND (status!='partial_uncertain' OR NOT EXISTS
+                (SELECT 1 FROM task_deliveries d WHERE d.task_id=t.id AND d.status='uncertain')))
+                LIMIT 1""").fetchone():
+                raise UpgradeError("SQLite has unproven blocked work or an outstanding lease")
+            if conn.execute("SELECT 1 FROM task_artifacts WHERE cleanup_claimed_at>0 AND cleaned_at=0 LIMIT 1").fetchone():
+                raise UpgradeError("SQLite has active cleanup")
+            if "collector_replay_runs" in tables and conn.execute(
+                    "SELECT 1 FROM collector_replay_runs WHERE status NOT IN ('completed','failed','attention') LIMIT 1").fetchone():
+                raise UpgradeError("SQLite has an active or unknown replay")
+            if "collector_replay_messages" in tables and conn.execute(
+                    "SELECT 1 FROM collector_replay_messages WHERE status='sending' LIMIT 1").fetchone():
+                raise UpgradeError("SQLite has a replay send in progress")
+            sources = {}
+            for kind, sha, count, projected, n, actual in conn.execute("""
+                SELECT s.source_kind,s.sha256,s.record_count,p.sha256,p.record_count,
+                  (SELECT count(*) FROM legacy_records r WHERE r.source_kind=s.source_kind)
+                FROM legacy_sources s LEFT JOIN legacy_projections p USING(source_kind)"""):
+                if sha != projected or count != n or count != actual or len(sha) != 64:
+                    raise UpgradeError("SQLite migration evidence mismatch")
+                sources[kind] = sha
+            if conn.execute("""SELECT source_kind FROM legacy_records UNION SELECT source_kind
+                    FROM legacy_projections EXCEPT SELECT source_kind FROM legacy_sources""").fetchone():
+                raise UpgradeError("orphaned migration evidence")
             schema = list(conn.execute(
                 "SELECT type,name,tbl_name,COALESCE(sql,'') FROM sqlite_master "
                 "WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name"))
             schema_bytes = json.dumps(schema, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
             schema_sha = hashlib.sha256(schema_bytes).hexdigest()
             dump_sha = hashlib.sha256()
+            protected = hashlib.sha256(schema_bytes)
+            # Cache refreshes can occur after startup. Audit all durable business
+            # rows, including complete receipts, without loading a table into RAM.
+            volatile = {"collector_replay_cache", "collector_replay_meta", "collector_state", "telegram_peers"}
+            for name in sorted(tables - volatile - {"sqlite_sequence"}):
+                table = '"' + name.replace('"', '""') + '"'
+                protected.update(table.encode())
+                for row in conn.execute("SELECT * FROM " + table + " ORDER BY rowid"):
+                    protected.update(hashlib.sha256(repr(row).encode()).digest())
             for line in conn.iterdump():
                 dump_sha.update(line.encode("utf-8"))
                 dump_sha.update(b"\n")
             return {
                 "database_sha256": dump_sha.hexdigest(),
+                "business_sha256": protected.hexdigest(),
+                "legacy_sources": sources,
                 "schema_sha256": schema_sha,
                 "tasks": task_status,
                 "queue_states": queue_states,
@@ -145,7 +185,7 @@ def sqlite_runtime_snapshot(database: Path) -> dict:
 
 
 def _backup_sqlite_database(source: Path, target: Path) -> str:
-    if source.is_symlink() or not source.is_file():
+    if target.exists() or target.is_symlink() or source.is_symlink() or not source.is_file():
         raise UpgradeError("SQLite backup source is unavailable or unsafe")
     target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     uri = source.resolve(strict=True).as_uri() + "?mode=ro"
@@ -284,6 +324,14 @@ def _load_ledger_and_accounts(root: Path, data_dir: Path | None = None, *, cutov
         if legacy.exists() and (legacy.is_symlink() or not legacy.is_file()):
             raise UpgradeError("legacy ledger evidence is not a regular file")
         legacy_sha = digest(legacy) if legacy.exists() else ""
+        for kind, filename in (("task-ledger", "task-ledger.json"), ("archive", "collector-archive.json"),
+                               ("replay-cache", "collector-replay-cache.json"), ("replay-ledger", "collector-replay.json"),
+                               ("ops-accounts", "ops-accounts.json"), ("instagram-pool-state", "instagram-pool-state.json"),
+                               ("collector-state", "collector-state.json")):
+            source = destination(root, data_rel + "/state/" + filename)
+            if source.exists() and (source.is_symlink() or not source.is_file() or
+                                    digest(source) != snapshot["legacy_sources"].get(kind)):
+                raise UpgradeError("legacy JSON differs from migration evidence")
         snapshot["legacy_ledger_sha256"] = legacy_sha
         combined = hashlib.sha256((snapshot["database_sha256"] + ":" + legacy_sha).encode()).hexdigest()
         return snapshot, combined, {}, snapshot["schema_sha256"]
@@ -357,9 +405,15 @@ def ledger_snapshot(root: Path, data_dir: Path | None = None, *, cutover=False, 
 
 
 class Systemd:
+    expected_commit = None
+    window_units = ()
+
     def __init__(self, proc_root: Path = Path("/proc"), cgroup_root: Path = Path("/sys/fs/cgroup")) -> None:
         self.proc_root = proc_root
         self.cgroup_root = cgroup_root
+
+    def boot_id(self):
+        return (self.proc_root / "sys/kernel/random/boot_id").read_text().strip()
 
     def running_hash(self) -> str:
         result = subprocess.run(["systemctl", "show", "tgbot.service", "-p", "MainPID", "--value"],
@@ -437,6 +491,47 @@ class Systemd:
         return False
 
 
+def _window_state(services, path, *, capture=False):
+    # Never start a one-shot upload. Its timer owns the next invocation.
+    eligible = tuple(u for u in PRODUCERS if u != "showroom-upload.service")
+    if capture:
+        if services.active("showroom-upload.service") or not services.active("tgbot.service"):
+            raise UpgradeError("wait for idle upload and an active Go service")
+        units = [u for u in eligible if services.active(u)]
+        with path.open("x", encoding="utf-8") as out:
+            os.chmod(path, 0o600)
+            json.dump({"boot": services.boot_id(), "binary": services.running_hash(), "active": units}, out)
+        return
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_size > 4096 or (
+            hasattr(os, "geteuid") and (info.st_uid != os.geteuid() or info.st_mode & 0o077)):
+        raise UpgradeError("unsafe maintenance window record")
+    record = json.loads(path.read_text(encoding="utf-8"))
+    units = record.get("active") if isinstance(record, dict) else None
+    if (not isinstance(units, list) or any(u not in eligible for u in units)
+            or record.get("boot") != services.boot_id() or record.get("binary") != services.running_hash()):
+        raise UpgradeError("stale or invalid maintenance window record")
+    services.window_units = tuple(u for u in eligible if u in units)
+
+
+def _restore_window(services):
+    units = getattr(services, "window_units", ())
+    for unit in (OPTIONAL_MCP_UNIT, "idol-monitor.service", "showroom-recorder.service",
+                 "streamlink-recorder.service", "showroom-upload.timer"):
+        if unit in units and not services.active(unit):
+            services.start(unit)
+    if any(not services.active(unit) for unit in units):
+        raise UpgradeError("maintenance window state not restored")
+
+
+def _check_restart(root, services, data_dir, expected, binary_sha):
+    if services.running_hash() != binary_sha or any(services.active(unit) for unit in PRODUCERS):
+        raise UpgradeError("unexpected running executable or active producer")
+    observed = _load_ledger_and_accounts(root, data_dir, sqlite_runtime=True)[0]
+    if any(observed[k] != expected[k] for k in ("business_sha256", "legacy_ledger_sha256")):
+        raise UpgradeError("SQLite business data changed after restart; preserve latest database")
+
+
 def _resume_services(services) -> None:
     enabled_fn = getattr(services, "enabled", None)
     if callable(enabled_fn):
@@ -449,6 +544,15 @@ def preflight(release: Path, root: Path, services, expected_sha: str, data_dir: 
     root = root.resolve(strict=True)
     _require_root_or_disposable(root)
     result = verify(release)
+    if sqlite_runtime and isinstance(services, Systemd):
+        if not services.expected_commit or result["commit"] != services.expected_commit:
+            raise UpgradeError("SQLite maintenance requires the approved release commit")
+        metadata = subprocess.run(["go", "version", "-m", str(release / "go/gotobot")],
+                                  check=True, capture_output=True, text=True, timeout=15).stdout
+        required = {"build\t" + v for v in ("GOOS=linux", "GOARCH=amd64", "CGO_ENABLED=0",
+                                            "vcs.modified=false", "vcs.revision=" + result["commit"])}
+        if not required <= {line.strip() for line in metadata.splitlines()}:
+            raise UpgradeError("candidate build provenance mismatch")
     if any(services.active(name) for name in PRODUCERS):
         raise UpgradeError("producer, upload, timer, MCP adapter or Streamlink service is still active")
     if not services.active("tgbot.service"):
@@ -546,7 +650,7 @@ def deploy(release: Path, root: Path, services, expected_sha: str = BASELINE_SHA
     (backup / "config-digests.json").write_text(
         json.dumps(config_digests, indent=2, sort_keys=True), encoding="utf-8")
     (backup / "manifest.json").write_text(json.dumps(prior, indent=2), encoding="utf-8")
-    _, before_stop, _, before_accounts = _load_ledger_and_accounts(root, data_dir, cutover=cutover, sqlite_runtime=sqlite_runtime)
+    before_state, before_stop, _, before_accounts = _load_ledger_and_accounts(root, data_dir, cutover=cutover, sqlite_runtime=sqlite_runtime)
     services.stop("tgbot.service")
     try:
         _, after_stop, _, after_accounts = _load_ledger_and_accounts(root, data_dir, cutover=cutover, sqlite_runtime=sqlite_runtime)
@@ -559,6 +663,9 @@ def deploy(release: Path, root: Path, services, expected_sha: str = BASELINE_SHA
     _backup_state_tree(root, data_rel, backup, cutover=cutover, sqlite_runtime=sqlite_runtime)
     if sqlite_runtime:
         runtime_state = _load_ledger_and_accounts(root, data_dir, sqlite_runtime=True)[0]
+        saved = json.loads((backup / "runtime-snapshot.json").read_text(encoding="utf-8"))
+        if saved != {k: v for k, v in runtime_state.items() if k != "legacy_ledger_sha256"} or runtime_state["database_sha256"] != before_state["database_sha256"]:
+            raise UpgradeError("SQLite changed during backup; no code switched")
         (backup / "sqlite-runtime.json").write_text(json.dumps({"schema_sha256": runtime_state["schema_sha256"], "database_snapshot_sha256": runtime_state["database_sha256"], "legacy_ledger_sha256": runtime_state["legacy_ledger_sha256"], "code_only": True}, indent=2), encoding="utf-8")
     if cutover:
         if any(services.active(name) for name in PRODUCERS + ("tgbot.service",)):
@@ -590,14 +697,19 @@ def deploy(release: Path, root: Path, services, expected_sha: str = BASELINE_SHA
     try:
         for source, target in files.items():
             info = prior[target]
+            if sqlite_runtime and (any(services.active(unit) for unit in PRODUCERS + ("tgbot.service",))
+                                   or digest(release / source) != info["candidate_sha256"]):
+                raise UpgradeError("writer active or release changed during maintenance")
             mode = info["mode"] if info["exists"] else (0o755 if source.startswith("go/") else 0o644)
             _copy_atomic(release / source, destination(root, target), mode, info["uid"], info["gid"])
             switched.append(target)
-            if digest(destination(root, target)) != digest(release / source):
+            if digest(destination(root, target)) != info["candidate_sha256"]:
                 raise UpgradeError("installed file checksum differs")
         services.start("tgbot.service")
         if not services.healthy():
             raise UpgradeError("new service did not pass health check")
+        if sqlite_runtime:
+            _check_restart(root, services, data_dir, runtime_state, prior[FILES["go/gotobot"]]["candidate_sha256"])
     except Exception as cause:
         if cutover:
             if services.active("tgbot.service"):
@@ -629,14 +741,21 @@ def deploy(release: Path, root: Path, services, expected_sha: str = BASELINE_SHA
             services.start("tgbot.service")
             if not services.healthy():
                 raise UpgradeError("old service restarted but did not pass health check")
-            _resume_services(services)
+            if sqlite_runtime:
+                _check_restart(root, services, data_dir, runtime_state, prior[FILES["go/gotobot"]]["sha256"])
+                _restore_window(services)
+            else:
+                _resume_services(services)
         except Exception as rollback_error:
             raise UpgradeError("upgrade failed; rollback needs operator review; backup retained at " + str(backup)) from rollback_error
         raise UpgradeError("upgrade failed; old code restored; backup retained at " + str(backup)) from cause
     try:
-        _resume_services(services)
+        if sqlite_runtime:
+            _restore_window(services)
+        else:
+            _resume_services(services)
     except Exception as exc:
-        raise UpgradeError("Go upgrade succeeded but optional MCP could not be resumed; review required; backup at " + str(backup)) from exc
+        raise UpgradeError("Go upgrade succeeded but service restoration failed; review required; backup at " + str(backup)) from exc
     return backup
 
 
@@ -758,7 +877,11 @@ def rollback(root: Path, services, backup: Path, data_dir: Path | None = None, *
         services.start("tgbot.service")
         if not services.healthy():
             raise UpgradeError("old service restarted but did not pass health check")
-        _resume_services(services)
+        if sqlite_runtime:
+            _check_restart(root, services, data_dir, stop_records, prior[FILES["go/gotobot"]]["sha256"])
+            _restore_window(services)
+        else:
+            _resume_services(services)
     except Exception as exc:
         raise UpgradeError(f"rollback failed; latest data preserved in {pre_backup}: {exc}") from exc
     return pre_backup
@@ -767,6 +890,9 @@ def rollback(root: Path, services, backup: Path, data_dir: Path | None = None, *
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("release", type=Path, nargs="?", help="verified, extracted GitHub Release directory")
+    parser.add_argument("--capture-window", type=Path, help="record active units before manual drain")
+    parser.add_argument("--window", type=Path, help="restore only units captured for this boot and binary")
+    parser.add_argument("--expected-commit", help="approved full GitHub release SHA")
     parser.add_argument("--apply", action="store_true", help="perform the maintenance upgrade")
     parser.add_argument("--sqlite-cutover", action="store_true", help="explicit offline JSON to SQLite migration")
     parser.add_argument("--sqlite-runtime", action="store_true", help="code-only maintenance for an existing SQLite runtime; database and receipts are preserved")
@@ -775,19 +901,30 @@ def main() -> int:
     args = parser.parse_args()
     try:
         root = Path("/")
+        services = Systemd()
+        services.expected_commit = args.expected_commit
+        if args.capture_window:
+            if args.window or args.apply or args.rollback or args.release or args.sqlite_cutover:
+                raise UpgradeError("window capture must run separately")
+            _window_state(services, args.capture_window, capture=True)
+            return 0
+        if args.window:
+            if not args.sqlite_runtime:
+                raise UpgradeError("window restoration requires SQLite runtime mode")
+            _window_state(services, args.window)
         if args.rollback:
             if not args.apply or args.release:
                 raise UpgradeError("rollback requires --apply and no release directory")
-            pre_backup = rollback(root, Systemd(), args.rollback, args.data_dir, sqlite_runtime=args.sqlite_runtime)
+            pre_backup = rollback(root, services, args.rollback, args.data_dir, sqlite_runtime=args.sqlite_runtime)
             print("rollback complete; current state and receipts retained; pre-rollback backup:", pre_backup)
         elif not args.release:
             raise UpgradeError("release directory is required")
         elif args.apply:
             release = args.release.resolve(strict=True)
-            print("upgrade complete; backup:", deploy(release, root, Systemd(), BASELINE_SHA256, args.data_dir, cutover=args.sqlite_cutover, sqlite_runtime=args.sqlite_runtime))
+            print("upgrade complete; backup:", deploy(release, root, services, BASELINE_SHA256, args.data_dir, cutover=args.sqlite_cutover, sqlite_runtime=args.sqlite_runtime))
         else:
             release = args.release.resolve(strict=True)
-            preflight(release, root, Systemd(), BASELINE_SHA256, args.data_dir, cutover=args.sqlite_cutover, sqlite_runtime=args.sqlite_runtime)
+            preflight(release, root, services, BASELINE_SHA256, args.data_dir, cutover=args.sqlite_cutover, sqlite_runtime=args.sqlite_runtime)
             print("preflight passed; no services or files changed")
     except (OSError, ValueError, subprocess.SubprocessError, UpgradeError, LedgerUnsafe) as exc:
         parser.exit(1, f"maintenance upgrade stopped: {exc}\n")

@@ -36,7 +36,7 @@ class FakeServices:
             self.ledger.write_text('{"new":{"status":"pending"}}')
         if name == "tgbot.service" and self.modify_db_on_stop:
             with closing(sqlite3.connect(self.ledger.parent / "gotorelay.db")) as conn:
-                conn.execute("INSERT INTO tasks VALUES ('new','delivered','completed')")
+                conn.execute("INSERT INTO tasks(id,status,queue_state) VALUES ('new','delivered','completed')")
                 conn.commit()
 
     def start(self, name):
@@ -84,12 +84,20 @@ class MaintenanceTest(unittest.TestCase):
         db = self.ledger.parent / "gotorelay.db"
         with closing(sqlite3.connect(db)) as conn:
             conn.executescript("""
-                CREATE TABLE tasks(id TEXT PRIMARY KEY,status TEXT,queue_state TEXT);
+                CREATE TABLE tasks(id TEXT PRIMARY KEY,status TEXT,queue_state TEXT,queue_lease_until INTEGER DEFAULT 0);
+                CREATE TABLE task_artifacts(id INTEGER PRIMARY KEY, cleanup_claimed_at INTEGER, cleaned_at INTEGER);
+                CREATE TABLE legacy_sources(source_kind TEXT PRIMARY KEY,sha256 TEXT,record_count INTEGER);
+                CREATE TABLE legacy_projections(source_kind TEXT PRIMARY KEY,sha256 TEXT,record_count INTEGER);
+                CREATE TABLE legacy_records(source_kind TEXT);
+                CREATE TABLE collector_state(value TEXT);
                 CREATE TABLE task_deliveries(id TEXT PRIMARY KEY,task_id TEXT,status TEXT,receipt TEXT);
                 CREATE TABLE recording_sessions(id TEXT PRIMARY KEY,state TEXT);
-                INSERT INTO tasks VALUES ('old','partial_uncertain','blocked');
+                INSERT INTO tasks(id,status,queue_state) VALUES ('old','partial_uncertain','blocked');
                 INSERT INTO task_deliveries VALUES ('r1','old','uncertain','raw receipt evidence');
             """)
+            for table in ("legacy_sources", "legacy_projections"):
+                conn.execute(f"INSERT INTO {table} VALUES ('task-ledger',?,1)", (upgrade.digest(self.ledger),))
+            conn.execute("INSERT INTO legacy_records VALUES ('task-ledger')")
             conn.commit()
         return db
 
@@ -129,6 +137,122 @@ class MaintenanceTest(unittest.TestCase):
             conn.commit()
         with self.assertRaisesRegex(upgrade.UpgradeError, "active or unknown recording"):
             upgrade.sqlite_runtime_snapshot(db)
+
+    def test_runtime_unproven_blocked_claim_and_migration_drift(self):
+        db = self.make_runtime_db()
+        with closing(sqlite3.connect(db)) as conn:
+            for sql, error in (
+                ("UPDATE tasks SET status='failed'", "blocked work"),
+                ("UPDATE tasks SET queue_lease_until=1", "lease"),
+                ("UPDATE task_deliveries SET status='failed'", "blocked work"),
+                ("INSERT INTO task_artifacts VALUES(1,1,0)", "active cleanup"),
+                ("DELETE FROM legacy_records", "migration evidence"),
+                ("DELETE FROM legacy_projections", "migration evidence"),
+            ):
+                with self.subTest(sql=sql):
+                    conn.execute(sql)
+                    conn.commit()
+                    with self.assertRaisesRegex(upgrade.UpgradeError, error):
+                        upgrade.sqlite_runtime_snapshot(db)
+                    conn.executescript("""
+                        UPDATE tasks SET status='partial_uncertain',queue_lease_until=0;
+                        UPDATE task_deliveries SET status='uncertain';
+                        DELETE FROM task_artifacts;
+                        DELETE FROM legacy_records;
+                        INSERT INTO legacy_records VALUES('task-ledger');
+                        INSERT OR REPLACE INTO legacy_projections SELECT * FROM legacy_sources;
+                    """)
+        self.ledger.write_text("{}")
+        with self.assertRaisesRegex(upgrade.UpgradeError, "legacy JSON"):
+            self.run_sqlite_upgrade()
+        self.assertTrue(self.services.active("tgbot.service"))
+
+    def test_runtime_receipt_change_after_start_blocks_rollback(self):
+        db = self.make_runtime_db()
+        def healthy():
+            with closing(sqlite3.connect(db)) as conn:
+                conn.execute("UPDATE task_deliveries SET receipt='new evidence'")
+                conn.commit()
+            return True
+        self.services.healthy = healthy
+        with self.assertRaisesRegex(upgrade.UpgradeError, "operator review"):
+            self.run_sqlite_upgrade()
+        with closing(sqlite3.connect(db)) as conn:
+            self.assertEqual(conn.execute("SELECT receipt FROM task_deliveries").fetchone()[0], "new evidence")
+
+    def test_runtime_real_schema_wal_and_foreign_keys(self):
+        db = self.ledger.parent / "gotorelay.db"
+        schema = Path(__file__).resolve().parents[1] / "apps/gotobot/internal/store/schema.sql"
+        with closing(sqlite3.connect(db)) as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.executescript(schema.read_text(encoding="utf-8"))
+            conn.execute("INSERT INTO collector_state VALUES ('source','{}')")
+            conn.commit()
+            target = self.root / "snapshot.db"
+            upgrade._backup_sqlite_database(db, target)
+            self.assertEqual(upgrade.sqlite_runtime_snapshot(db), upgrade.sqlite_runtime_snapshot(target))
+            conn.execute("PRAGMA foreign_keys=OFF")
+            conn.execute("INSERT INTO task_artifacts(task_id,file_path) VALUES('missing','fixture')")
+            conn.commit()
+            with self.assertRaisesRegex(upgrade.UpgradeError, "foreign key"):
+                upgrade.sqlite_runtime_snapshot(db)
+
+    def test_window_restores_only_previously_active_units(self):
+        self.make_runtime_db()
+        path = self.root / "window"
+        self.services.boot_id = lambda: "boot"
+        self.services.states["idol-monitor.service"] = True
+        self.services.states["showroom-upload.timer"] = True
+        before = self.services.states.copy()
+        upgrade._window_state(self.services, path, capture=True)
+        self.services.states["idol-monitor.service"] = False
+        self.services.states["showroom-upload.timer"] = False
+        upgrade._window_state(self.services, path)
+        self.run_sqlite_upgrade()
+        self.assertEqual(self.services.states, before)
+        with self.assertRaisesRegex(upgrade.UpgradeError, "stale"):
+            upgrade._window_state(self.services, path)
+
+    def test_runtime_active_replay_blocks_preflight(self):
+        db = self.make_runtime_db()
+        with closing(sqlite3.connect(db)) as conn:
+            conn.executescript("CREATE TABLE collector_replay_runs(status TEXT); INSERT INTO collector_replay_runs VALUES ('running');")
+        with self.assertRaisesRegex(upgrade.UpgradeError, "replay"):
+            self.run_sqlite_upgrade()
+        self.assertTrue(self.services.active("tgbot.service"))
+
+    def test_runtime_cache_refresh_preserves_service_state(self):
+        db = self.make_runtime_db()
+        self.services.enabled_units.add(upgrade.OPTIONAL_MCP_UNIT)
+        before = self.services.states.copy()
+        def healthy():
+            with closing(sqlite3.connect(db)) as conn:
+                conn.execute("INSERT INTO collector_state VALUES ('refresh')")
+                conn.commit()
+            return True
+        self.services.healthy = healthy
+        self.run_sqlite_upgrade()
+        self.assertEqual(self.services.states, before)
+
+    def test_runtime_start_failure_restores_old_binary(self):
+        self.make_runtime_db()
+        start = self.services.start
+        def restart(name):
+            if self.services.running_hash() != self.expected:
+                raise OSError("start failed")
+            start(name)
+        self.services.start = restart
+        with self.assertRaisesRegex(upgrade.UpgradeError, "old code restored"):
+            self.run_sqlite_upgrade()
+        self.assertEqual(self.services.running_hash(), self.expected)
+        self.assertTrue(self.services.active("tgbot.service"))
+
+    def test_runtime_double_start_failure_requires_review(self):
+        self.make_runtime_db()
+        self.services.start = mock.Mock(side_effect=OSError("failed"))
+        with self.assertRaisesRegex(upgrade.UpgradeError, "operator review"):
+            self.run_sqlite_upgrade()
+        self.assertFalse(self.services.active("tgbot.service"))
 
     def test_sqlite_change_while_stopping_blocks_code_switch(self):
         db = self.make_runtime_db()

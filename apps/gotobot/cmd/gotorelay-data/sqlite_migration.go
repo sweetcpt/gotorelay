@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	gotobotconfig "gotobot/internal/config"
+	"gotobot/internal/media"
 	"gotobot/internal/store"
 	"gotobot/internal/store/datadir"
 )
@@ -345,7 +346,7 @@ func configuredInstagramPoolPaths(root, explicitConfig string) (string, string, 
 	if err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
 		return "", "", errors.New("Instagram pool manifest unavailable or unsafe")
 	}
-	raw, err := os.ReadFile(manifestPath)
+	raw, err := media.ReadBoundedFile(manifestPath, 1<<20)
 	if err != nil {
 		return "", "", err
 	}

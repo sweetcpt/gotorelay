@@ -48,6 +48,45 @@ class VerificationUploader(uploading.UploadTask):
 
 @unittest.skipIf(_MISSING_DEP is not None, f"optional showroom dependency missing: {_MISSING_DEP}")
 class AcFunUploadRecoveryTests(unittest.TestCase):
+    def test_changed_video_never_finalizes(self):
+        uploader = uploading.AcfunUploader.__new__(uploading.AcfunUploader)
+        uploader.upload_chunk = mock.Mock()
+        uploader.complete_upload = mock.Mock()
+        with tempfile.TemporaryDirectory() as temp:
+            media = pathlib.Path(temp) / "sample.mp4"
+            for replacement in (b"x", b"1234567"):
+                media.write_bytes(b"123456")
+                def reserve(*args):
+                    media.write_bytes(replacement)
+                    return 1, "fixture", 4
+                uploader.get_token = reserve
+                with self.assertRaisesRegex(RuntimeError, "length changed"):
+                    uploader.create_douga(str(media), "title", 1, "cover.png")
+                uploader.complete_upload.assert_not_called()
+
+    def test_cover_chunk_boundaries_and_untrusted_video_chunk_size(self):
+        uploader = uploading.AcfunUploader.__new__(uploading.AcfunUploader)
+        uploader.session = mock.Mock()
+        uploader.qiniu_url = uploader.cover_url = uploader.token_url = "fixture"
+        uploader.session.post.return_value.json.side_effect = [
+            {"info": {"token": "fixture"}}, {"url": "fixture"},
+            {"taskId": 1, "token": "fixture", "uploadConfig": {"partSize": -1}},
+            {"taskId": 1, "token": "fixture", "uploadConfig": {"partSize": 1 << 34}},
+        ]
+        seen = []
+        uploader.upload_chunk = lambda block, index, token: seen.append((index, len(block)))
+        uploader.complete_upload = mock.Mock()
+        with tempfile.TemporaryDirectory() as temp:
+            image = pathlib.Path(temp) / "cover.png"
+            with image.open("wb") as f:
+                f.truncate((4 << 20) + 7)
+            self.assertEqual(uploader.upload_cover(image), "fixture")
+        self.assertEqual(seen, [(0, 4 << 20), (1, 7)])
+        uploader.complete_upload.assert_called_once_with(2, "fixture")
+        for _ in range(2):
+            with self.assertRaisesRegex(RuntimeError, "unsafe upload"):
+                uploader.get_token("test.mp4", 1)
+
     def test_ready_postings_prefer_configured_room_then_destination(self):
         with tempfile.TemporaryDirectory() as temp:
             root = pathlib.Path(temp)
