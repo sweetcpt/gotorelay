@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -33,18 +34,14 @@ func TestNativeInstagramDiscoveryAcrossRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(manifest, string(payload))
-	gallery := filepath.Join(root, "offline-gallery")
-	write(gallery, `#!/bin/sh
-set -eu
-test "$1" = --cookies
-test -f "$2"
-case "$*" in
- *extractor.instagram.include=stories*stories/creator/*) echo stories >> "$0.calls";;
- *extractor.instagram.include=posts,reels*instagram.com/creator/*) echo feed >> "$0.calls";;
- *) exit 2;;
-esac
-echo '[3,"https://cdn.instagram.test/photo.jpg",{"post_id":"post","media_id":"201","extension":"jpg","type":"image"}]'
-`)
+	// Use a real offline executable on both Windows and Linux. The .exe
+	// suffix is also valid on Unix and avoids platform-specific shell quoting.
+	gallery := filepath.Join(root, "offline-gallery.exe")
+	build := exec.CommandContext(t.Context(), "go", "build", "-mod=readonly", "-buildvcs=false", "-o", gallery, "./testdata/gallery")
+	build.Env = append(os.Environ(), "GOPROXY=off", "GOTOOLCHAIN=local")
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build offline gallery fixture: %v: %s", err, output)
+	}
 	for i, streams := range [][]string{nil, {"stories", "feed_reels"}, {"stories", "feed_reels"}} {
 		db, err := store.OpenRuntime(t.Context(), filepath.Join(root, "test.db"))
 		if err != nil {
