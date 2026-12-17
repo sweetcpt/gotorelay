@@ -18,9 +18,10 @@ import (
 	"time"
 
 	"gotobot/internal/delivery/notifyfmt"
-	"gotobot/internal/store/state"
-	storepkg "gotobot/internal/store"
+	"gotobot/internal/media"
 	"gotobot/internal/scheduler/tasks"
+	storepkg "gotobot/internal/store"
+	"gotobot/internal/store/state"
 )
 
 type ArchiveStatus string
@@ -543,7 +544,7 @@ func (s *ArchiveStore) load() error {
 		return errors.New("read archive")
 	}
 	defer file.Close()
-	decoder := json.NewDecoder(file)
+	decoder := media.NewRecordDecoder(file)
 	start, err := decoder.Token()
 	if err != nil {
 		return errors.New("decode archive")

@@ -254,6 +254,35 @@ class MaintenanceTest(unittest.TestCase):
             self.run_sqlite_upgrade()
         self.assertFalse(self.services.active("tgbot.service"))
 
+    def test_runtime_failed_backup_does_not_stop_go(self):
+        self.make_runtime_db()
+        with mock.patch.object(upgrade, "_backup_sqlite_database", side_effect=OSError("disk full")), \
+                mock.patch.object(self.services, "stop", wraps=self.services.stop) as stop:
+            with self.assertRaisesRegex(OSError, "disk full"):
+                self.run_sqlite_upgrade()
+            stop.assert_not_called()
+        self.assertTrue(self.services.active("tgbot.service"))
+        self.assertEqual(self.services.running_hash(), self.expected)
+
+    def test_runtime_live_receipt_change_during_backup_keeps_old_process(self):
+        db = self.make_runtime_db()
+        original = upgrade._backup_sqlite_database
+
+        def change_after_copy(source, target):
+            result = original(source, target)
+            with closing(sqlite3.connect(db)) as conn:
+                conn.execute("UPDATE task_deliveries SET receipt='new evidence'")
+                conn.commit()
+            return result
+
+        with mock.patch.object(upgrade, "_backup_sqlite_database", side_effect=change_after_copy):
+            with self.assertRaisesRegex(upgrade.UpgradeError, "changed during backup"):
+                self.run_sqlite_upgrade()
+        self.assertTrue(self.services.active("tgbot.service"))
+        self.assertEqual(self.services.running_hash(), self.expected)
+        with closing(sqlite3.connect(db)) as conn:
+            self.assertEqual(conn.execute("SELECT receipt FROM task_deliveries").fetchone()[0], "new evidence")
+
     def test_sqlite_change_while_stopping_blocks_code_switch(self):
         db = self.make_runtime_db()
         self.services.modify_db_on_stop = True

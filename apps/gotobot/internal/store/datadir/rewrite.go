@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"gotobot/internal/media"
 )
 
 // RewriteFile records one text file whose absolute paths were rebased.
@@ -328,7 +330,7 @@ func validateRewritten(path string, original, rewritten io.Reader) error {
 }
 
 func validJSONDocument(reader io.Reader) bool {
-	decoder := json.NewDecoder(reader)
+	decoder := media.NewRecordDecoder(reader)
 	decoder.UseNumber()
 	token, err := decoder.Token()
 	if err != nil {

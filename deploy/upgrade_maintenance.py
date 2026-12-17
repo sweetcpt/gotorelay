@@ -146,7 +146,8 @@ def sqlite_runtime_snapshot(database: Path) -> dict:
                 SELECT s.source_kind,s.sha256,s.record_count,p.sha256,p.record_count,
                   (SELECT count(*) FROM legacy_records r WHERE r.source_kind=s.source_kind)
                 FROM legacy_sources s LEFT JOIN legacy_projections p USING(source_kind)"""):
-                if sha != projected or count != n or count != actual or len(sha) != 64:
+                if (sha != projected or count != n or count != actual or not isinstance(sha, str)
+                        or len(sha) != 64 or any(c not in "0123456789abcdef" for c in sha)):
                     raise UpgradeError("SQLite migration evidence mismatch")
                 sources[kind] = sha
             if conn.execute("""SELECT source_kind FROM legacy_records UNION SELECT source_kind
@@ -650,7 +651,26 @@ def deploy(release: Path, root: Path, services, expected_sha: str = BASELINE_SHA
     (backup / "config-digests.json").write_text(
         json.dumps(config_digests, indent=2, sort_keys=True), encoding="utf-8")
     (backup / "manifest.json").write_text(json.dumps(prior, indent=2), encoding="utf-8")
-    before_state, before_stop, _, before_accounts = _load_ledger_and_accounts(root, data_dir, cutover=cutover, sqlite_runtime=sqlite_runtime)
+    _, before_stop, _, before_accounts = _load_ledger_and_accounts(root, data_dir, cutover=cutover, sqlite_runtime=sqlite_runtime)
+    if sqlite_runtime:
+        # Back up the live WAL snapshot first. A full disk, failed verification
+        # or concurrent write must not take the current program offline.
+        _backup_state_tree(root, data_rel, backup, sqlite_runtime=True)
+        runtime_state, after_backup, _, _ = _load_ledger_and_accounts(root, data_dir, sqlite_runtime=True)
+        saved = json.loads((backup / "runtime-snapshot.json").read_text(encoding="utf-8"))
+        if after_backup != before_stop or saved != {
+                k: v for k, v in runtime_state.items() if k != "legacy_ledger_sha256"}:
+            raise UpgradeError("SQLite changed during backup; no code switched")
+        (backup / "sqlite-runtime.json").write_text(json.dumps({
+            "schema_sha256": runtime_state["schema_sha256"],
+            "database_snapshot_sha256": runtime_state["database_sha256"],
+            "legacy_ledger_sha256": runtime_state["legacy_ledger_sha256"],
+            "code_only": True,
+        }, indent=2), encoding="utf-8")
+        if any(services.active(unit) for unit in PRODUCERS):
+            raise UpgradeError("producer became active during backup")
+        if services.running_hash() != prior[FILES["go/gotobot"]]["sha256"]:
+            raise UpgradeError("running Go binary changed during backup")
     services.stop("tgbot.service")
     try:
         _, after_stop, _, after_accounts = _load_ledger_and_accounts(root, data_dir, cutover=cutover, sqlite_runtime=sqlite_runtime)
@@ -660,13 +680,7 @@ def deploy(release: Path, root: Path, services, expected_sha: str = BASELINE_SHA
         raise UpgradeError("ledger or account state changed while stopping; service remains stopped and no files were switched")
     if not sqlite_runtime:
         shutil.copy2(destination(root, data_rel + "/state/task-ledger.json"), backup / "ledger-snapshot.json")
-    _backup_state_tree(root, data_rel, backup, cutover=cutover, sqlite_runtime=sqlite_runtime)
-    if sqlite_runtime:
-        runtime_state = _load_ledger_and_accounts(root, data_dir, sqlite_runtime=True)[0]
-        saved = json.loads((backup / "runtime-snapshot.json").read_text(encoding="utf-8"))
-        if saved != {k: v for k, v in runtime_state.items() if k != "legacy_ledger_sha256"} or runtime_state["database_sha256"] != before_state["database_sha256"]:
-            raise UpgradeError("SQLite changed during backup; no code switched")
-        (backup / "sqlite-runtime.json").write_text(json.dumps({"schema_sha256": runtime_state["schema_sha256"], "database_snapshot_sha256": runtime_state["database_sha256"], "legacy_ledger_sha256": runtime_state["legacy_ledger_sha256"], "code_only": True}, indent=2), encoding="utf-8")
+        _backup_state_tree(root, data_rel, backup, cutover=cutover)
     if cutover:
         if any(services.active(name) for name in PRODUCERS + ("tgbot.service",)):
             raise UpgradeError("writer became active before migration")

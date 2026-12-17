@@ -1,11 +1,13 @@
 package tasks
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"strings"
+
+	"gotobot/internal/media"
 )
 
 const MaxSourcePriority = 9
@@ -21,12 +23,11 @@ func LoadTransferPriorities(path string) (TransferPriorities, error) {
 	if strings.TrimSpace(path) == "" {
 		return policy, nil
 	}
-	f, err := os.Open(path)
+	data, err := media.ReadBoundedFile(path, media.MaxMetadataFileBytes)
 	if err != nil {
 		return policy, err
 	}
-	defer f.Close()
-	dec := json.NewDecoder(f)
+	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&policy); err != nil {
 		return policy, err

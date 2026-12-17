@@ -8,6 +8,8 @@ import (
 	"io"
 	"os"
 	"strings"
+
+	"gotobot/internal/media"
 )
 
 type LegacyKind string
@@ -46,7 +48,7 @@ func ReadLegacyRecords(path string, kind LegacyKind, visit func(string, json.Raw
 		return err
 	}
 	defer f.Close()
-	dec := json.NewDecoder(f)
+	dec := media.NewRecordDecoder(f)
 	if kind == LegacyPlatformSession {
 		var raw json.RawMessage
 		if err := dec.Decode(&raw); err != nil {
