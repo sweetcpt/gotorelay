@@ -687,6 +687,24 @@ class MaintenanceTest(unittest.TestCase):
                 self.assertTrue(self.services.active(recorder))
                 self.services.states[recorder] = False
 
+    def test_sqlite_runtime_validates_per_target_replay_quarantine(self):
+        db = self.ledger.parent / "gotorelay.db"
+        schema = Path(__file__).resolve().parents[1] / "apps/gotobot/internal/store/schema.sql"
+        with closing(sqlite3.connect(db)) as conn:
+            conn.executescript(schema.read_text(encoding="utf-8"))
+            conn.execute("INSERT INTO collector_replay_runs(id,source_key,room_id,target_id,target_json,status,last_error,updated_at) "
+                         "VALUES('r','source','room','target','{}','attention','uncertain_delivery',100)")
+            conn.execute("INSERT INTO collector_replay_messages(replay_id,external_key,status,updated_at,record_json) "
+                         "VALUES('r','k','sending',90,'{}')")
+            conn.commit()
+            upgrade.sqlite_runtime_snapshot(db)
+            for change in ("updated_at=80", "last_error='other'", "status='completed'"):
+                conn.execute("UPDATE collector_replay_runs SET status='attention',last_error='uncertain_delivery',updated_at=100")
+                conn.execute("UPDATE collector_replay_runs SET " + change)
+                conn.commit()
+                with self.assertRaisesRegex(upgrade.UpgradeError, "send in progress"):
+                    upgrade.sqlite_runtime_snapshot(db)
+
     def test_sqlite_runtime_validates_per_target_receipt_and_orphaned_artifact(self):
         db = self.ledger.parent / "gotorelay.db"
         schema = Path(__file__).resolve().parents[1] / "apps/gotobot/internal/store/schema.sql"
@@ -704,6 +722,26 @@ class MaintenanceTest(unittest.TestCase):
             )
             conn.commit()
         upgrade.sqlite_runtime_snapshot(db)
+
+        # Historical cleanup can leave a stale queue label after completion.
+        with closing(sqlite3.connect(db)) as conn:
+            conn.execute("UPDATE tasks SET status='cleaned',queue_state='blocked',queue_finished_at=100")
+            conn.execute("INSERT INTO task_artifacts(task_id,file_path,artifact_state,managed_by_bot) "
+                         "VALUES('t1','fixture','deleted',1)")
+            conn.commit()
+            upgrade.sqlite_runtime_snapshot(db)
+            for change, restore in (
+                ("UPDATE tasks SET queue_finished_at=0", "UPDATE tasks SET queue_finished_at=100"),
+                ("UPDATE tasks SET queue_lease_until=1", "UPDATE tasks SET queue_lease_until=0"),
+                ("UPDATE task_artifacts SET artifact_state='ready'", "UPDATE task_artifacts SET artifact_state='deleted'"),
+                ("UPDATE task_deliveries SET status='failed'", "UPDATE task_deliveries SET status='succeeded'"),
+            ):
+                conn.execute(change)
+                conn.commit()
+                with self.assertRaisesRegex(upgrade.UpgradeError, "blocked work"):
+                    upgrade.sqlite_runtime_snapshot(db)
+                conn.execute(restore)
+                conn.commit()
 
         # Unverified Bilibili succeeded receipt (missing receipt_at / bad URL) is rejected.
         with closing(sqlite3.connect(db)) as conn:

@@ -129,10 +129,25 @@ def sqlite_runtime_snapshot(database: Path) -> dict:
 
             if conn.execute("""
                 SELECT 1 FROM tasks t WHERE queue_lease_until != 0 OR
-                (queue_state='blocked' AND (status!='partial_uncertain' OR NOT EXISTS
+                (queue_state='blocked' AND status!='cleaned' AND (status!='partial_uncertain' OR NOT EXISTS
                 (SELECT 1 FROM task_deliveries d WHERE d.task_id=t.id AND d.status='uncertain')))
                 LIMIT 1""").fetchone():
                 raise UpgradeError("SQLite has unproven blocked work or an outstanding lease")
+            # Only a finished, fully receipted cleanup may retain a stale blocked label.
+            # Keep the original queue and receipt evidence intact.
+            if conn.execute("SELECT 1 FROM tasks WHERE queue_state='blocked' AND status='cleaned' LIMIT 1").fetchone():
+                if conn.execute("""
+                    SELECT 1 FROM tasks t WHERE queue_state='blocked' AND status='cleaned' AND (
+                        COALESCE(queue_finished_at,0)<=0
+                        OR NOT EXISTS (SELECT 1 FROM task_deliveries d WHERE d.task_id=t.id)
+                        OR EXISTS (SELECT 1 FROM task_deliveries d WHERE d.task_id=t.id
+                                   AND (d.status IS NOT 'succeeded' OR COALESCE(d.receipt_at,0)<=0))
+                        OR NOT EXISTS (SELECT 1 FROM task_artifacts a WHERE a.task_id=t.id)
+                        OR EXISTS (SELECT 1 FROM task_artifacts a WHERE a.task_id=t.id
+                                   AND (a.artifact_state IS NOT 'deleted' OR a.managed_by_bot IS NOT 1
+                                        OR a.cleanup_claimed_at IS NOT 0))
+                    ) LIMIT 1""").fetchone():
+                    raise UpgradeError("SQLite has unproven blocked work after cleanup")
             if conn.execute("SELECT 1 FROM task_artifacts WHERE cleanup_claimed_at>0 AND cleaned_at=0 LIMIT 1").fetchone():
                 raise UpgradeError("SQLite has active cleanup")
             if conn.execute("SELECT 1 FROM task_deliveries d WHERE NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id=d.task_id) LIMIT 1").fetchone():
@@ -158,7 +173,12 @@ def sqlite_runtime_snapshot(database: Path) -> dict:
                     "SELECT 1 FROM collector_replay_runs WHERE status NOT IN ('completed','failed','attention') LIMIT 1").fetchone():
                 raise UpgradeError("SQLite has an active or unknown replay")
             if "collector_replay_messages" in tables and conn.execute(
-                    "SELECT 1 FROM collector_replay_messages WHERE status='sending' LIMIT 1").fetchone():
+                    """SELECT 1 FROM collector_replay_messages m
+                    WHERE m.status='sending' AND NOT EXISTS (
+                        SELECT 1 FROM collector_replay_runs r WHERE r.id=m.replay_id
+                        AND r.status='attention' AND r.last_error='uncertain_delivery'
+                        AND m.updated_at>0 AND r.updated_at>=m.updated_at
+                    ) LIMIT 1""").fetchone():
                 raise UpgradeError("SQLite has a replay send in progress")
             sources = {}
             for kind, sha, count, projected, n, actual in conn.execute("""
