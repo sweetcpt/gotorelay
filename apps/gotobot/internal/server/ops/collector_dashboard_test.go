@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -284,5 +285,130 @@ func TestCollectorArchiveAPIAppliesLimitAfterChronologicalSort(t *testing.T) {
 	}
 	if len(records) != 2 || records[0].Source.ContentID != "m-middle" || records[1].Source.ContentID != "a-new" {
 		t.Fatalf("recent archive = %#v", records)
+	}
+}
+
+type countingReplayDeliverer struct {
+	calls int
+}
+
+func (d *countingReplayDeliverer) DeliverReplay(context.Context, tasks.Target, string, string, []string) error {
+	d.calls++
+	return nil
+}
+
+func TestCollectorReplayResolveAPI(t *testing.T) {
+	dir := t.TempDir()
+	cache, err := collectors.NewReplayCacheStore(filepath.Join(dir, "replay-cache.json"), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p1 := collectors.CollectedPost{Source: collectors.SourceIdentity{Platform: "melink", Account: "43", ContentID: "u1"}, Text: "u1", PublishedAt: time.Date(2026, 8, 1, 1, 0, 0, 0, time.UTC)}
+	p2 := collectors.CollectedPost{Source: collectors.SourceIdentity{Platform: "melink", Account: "43", ContentID: "u2"}, Text: "u2", PublishedAt: time.Date(2026, 8, 1, 2, 0, 0, 0, time.UTC)}
+	if err := cache.Store(p1, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := cache.Store(p2, nil); err != nil {
+		t.Fatal(err)
+	}
+	replayPath := filepath.Join(dir, "replay.json")
+	deliverer := &countingReplayDeliverer{}
+	ledger := map[string]collectors.ReplayRecord{
+		"target-1\x00melink:talk-vault\x0043": {
+			ID:        "target-1\x00melink:talk-vault\x0043",
+			SourceKey: "melink:talk-vault",
+			RoomID:    "43",
+			TargetID:  "target-1",
+			Target:    tasks.Target{Kind: tasks.PeerChannel, ID: 123},
+			Status:    collectors.ReplayCompleted,
+			TotalSeen: 2,
+			Messages: map[string]collectors.ReplayMessage{
+				p1.ExternalKey(): {Status: collectors.ReplayMessageUncertain, ErrorCode: "uncertain_delivery"},
+				p2.ExternalKey(): {Status: collectors.ReplayMessageUncertain, ErrorCode: "interrupted_sending"},
+			},
+		},
+	}
+	data, err := json.Marshal(ledger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(replayPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	replay, err := collectors.NewReplayCoordinator(collectors.ReplayConfig{
+		Path:      replayPath,
+		History:   cache,
+		Deliverer: deliverer,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dashboard := NewDashboard(nil, "")
+	dashboard.SetCollectorReplay(replay)
+	csrf := "resolve-csrf"
+	dashboard.csrf[csrf] = time.Now().UTC().Add(time.Hour)
+
+	// 1. Missing CSRF -> 403
+	unauth := httptest.NewRequest(http.MethodPost, "/api/collectors/replay/resolve", strings.NewReader(`{"source_key":"melink:talk-vault","room_id":"43","target_id":"target-1","external_key":"`+p1.ExternalKey()+`","decision":"mark_completed","confirm":true}`))
+	unauthRec := httptest.NewRecorder()
+	dashboard.collectorReplayResolveAPI(unauthRec, unauth)
+	if unauthRec.Code != http.StatusForbidden {
+		t.Fatalf("missing CSRF = %d, want 403", unauthRec.Code)
+	}
+
+	// 2. Missing confirm -> 400
+	noConfirm := httptest.NewRequest(http.MethodPost, "/api/collectors/replay/resolve", strings.NewReader(`{"source_key":"melink:talk-vault","room_id":"43","target_id":"target-1","external_key":"`+p1.ExternalKey()+`","decision":"mark_completed","confirm":false}`))
+	authorizeCollectorWrite(noConfirm, csrf)
+	noConfirmRec := httptest.NewRecorder()
+	dashboard.collectorReplayResolveAPI(noConfirmRec, noConfirm)
+	if noConfirmRec.Code != http.StatusBadRequest {
+		t.Fatalf("missing confirm = %d, want 400", noConfirmRec.Code)
+	}
+
+	// 3. mark_completed resolves p1 without sending external message
+	markReq := httptest.NewRequest(http.MethodPost, "/api/collectors/replay/resolve", strings.NewReader(`{"source_key":"melink:talk-vault","room_id":"43","target_id":"target-1","external_key":"`+p1.ExternalKey()+`","decision":"mark_completed","confirm":true}`))
+	authorizeCollectorWrite(markReq, csrf)
+	markRec := httptest.NewRecorder()
+	dashboard.collectorReplayResolveAPI(markRec, markReq)
+	if markRec.Code != http.StatusOK {
+		t.Fatalf("mark_completed = %d %s", markRec.Code, markRec.Body.String())
+	}
+	var view CollectorReplayView
+	if err := json.NewDecoder(markRec.Body).Decode(&view); err != nil {
+		t.Fatal(err)
+	}
+	if view.UncertainCount != 1 || view.Completed != 1 || deliverer.calls != 0 {
+		t.Fatalf("after mark_completed view=%#v calls=%d", view, deliverer.calls)
+	}
+
+	// 4. Resolving a non-uncertain item -> 409
+	dupReq := httptest.NewRequest(http.MethodPost, "/api/collectors/replay/resolve", strings.NewReader(`{"source_key":"melink:talk-vault","room_id":"43","target_id":"target-1","external_key":"`+p1.ExternalKey()+`","decision":"mark_completed","confirm":true}`))
+	authorizeCollectorWrite(dupReq, csrf)
+	dupRec := httptest.NewRecorder()
+	dashboard.collectorReplayResolveAPI(dupRec, dupReq)
+	if dupRec.Code != http.StatusConflict {
+		t.Fatalf("resolve completed item = %d, want 409", dupRec.Code)
+	}
+
+	// 5. retry_pending resets p2 to pending so next incremental replay delivers it once
+	retryReq := httptest.NewRequest(http.MethodPost, "/api/collectors/replay/resolve", strings.NewReader(`{"source_key":"melink:talk-vault","room_id":"43","target_id":"target-1","external_key":"`+p2.ExternalKey()+`","decision":"retry_pending","confirm":true}`))
+	authorizeCollectorWrite(retryReq, csrf)
+	retryRec := httptest.NewRecorder()
+	dashboard.collectorReplayResolveAPI(retryRec, retryReq)
+	if retryRec.Code != http.StatusOK {
+		t.Fatalf("retry_pending = %d %s", retryRec.Code, retryRec.Body.String())
+	}
+	var retryView CollectorReplayView
+	if err := json.NewDecoder(retryRec.Body).Decode(&retryView); err != nil {
+		t.Fatal(err)
+	}
+	if retryView.UncertainCount != 0 {
+		t.Fatalf("after retry_pending uncertain_count = %d, want 0", retryView.UncertainCount)
+	}
+	if handled, err := replay.DeliverCachedReplay(context.Background(), p2); !handled || err != nil {
+		t.Fatalf("incremental replay after retry_pending: handled=%v err=%v", handled, err)
+	}
+	if deliverer.calls != 1 {
+		t.Fatalf("expected p2 to be delivered once after retry_pending, got %d calls", deliverer.calls)
 	}
 }

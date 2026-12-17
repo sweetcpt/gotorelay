@@ -29,15 +29,40 @@ type CollectorOverview struct {
 // CollectorReplayView deliberately omits the per-message ledger. The durable
 // record stays server-side; the panel only needs progress and a safe state.
 type CollectorReplayView struct {
-	SourceKey   string                  `json:"source_key"`
-	RoomID      string                  `json:"room_id"`
-	TargetID    string                  `json:"target_id"`
-	Status      collectors.ReplayStatus `json:"status"`
-	TotalSeen   int                     `json:"total_seen"`
-	Completed   int                     `json:"completed"`
-	LastError   string                  `json:"last_error,omitempty"`
-	UpdatedAt   time.Time               `json:"updated_at"`
-	CompletedAt time.Time               `json:"completed_at,omitempty"`
+	SourceKey      string                  `json:"source_key"`
+	RoomID         string                  `json:"room_id"`
+	TargetID       string                  `json:"target_id"`
+	Status         collectors.ReplayStatus `json:"status"`
+	TotalSeen      int                     `json:"total_seen"`
+	Completed      int                     `json:"completed"`
+	UncertainCount int                     `json:"uncertain_count,omitempty"`
+	UncertainKeys  []string                `json:"uncertain_keys,omitempty"`
+	LastError      string                  `json:"last_error,omitempty"`
+	UpdatedAt      time.Time               `json:"updated_at"`
+	CompletedAt    time.Time               `json:"completed_at,omitempty"`
+}
+
+func newCollectorReplayView(replay collectors.ReplayRecord) CollectorReplayView {
+	var uncertainKeys []string
+	for key, msg := range replay.Messages {
+		if msg.Status == collectors.ReplayMessageUncertain {
+			uncertainKeys = append(uncertainKeys, key)
+		}
+	}
+	sort.Strings(uncertainKeys)
+	return CollectorReplayView{
+		SourceKey:      replay.SourceKey,
+		RoomID:         replay.RoomID,
+		TargetID:       replay.TargetID,
+		Status:         replay.Status,
+		TotalSeen:      replay.TotalSeen,
+		Completed:      replay.Completed,
+		UncertainCount: len(uncertainKeys),
+		UncertainKeys:  uncertainKeys,
+		LastError:      replay.LastError,
+		UpdatedAt:      replay.UpdatedAt,
+		CompletedAt:    replay.CompletedAt,
+	}
 }
 
 // CollectorReplayCacheView is deliberately an inventory only. The panel can
@@ -160,7 +185,7 @@ func (d *Dashboard) collectorOverviewSnapshot() (CollectorOverview, error) {
 	overview := CollectorOverview{ConfiguredSources: configuredSources, PausedSources: pausedSources, States: states, Archive: d.collectorArchiveViews(recent), ByPlatform: map[string]int{}, ByArchiveState: map[string]int{}, Replays: []CollectorReplayView{}, ReplayCache: []CollectorReplayCacheView{}, ReplayFormat: collectors.CurrentReplayFormat()}
 	if d.collectorReplay != nil {
 		for _, replay := range d.collectorReplay.List() {
-			overview.Replays = append(overview.Replays, CollectorReplayView{SourceKey: replay.SourceKey, RoomID: replay.RoomID, TargetID: replay.TargetID, Status: replay.Status, TotalSeen: replay.TotalSeen, Completed: replay.Completed, LastError: replay.LastError, UpdatedAt: replay.UpdatedAt, CompletedAt: replay.CompletedAt})
+			overview.Replays = append(overview.Replays, newCollectorReplayView(replay))
 		}
 		for _, room := range d.collectorReplay.CachedRooms() {
 			overview.ReplayCache = append(overview.ReplayCache, CollectorReplayCacheView{Platform: room.Platform, RoomID: room.RoomID, Count: room.Count, MissingPublished: room.MissingPublished})
@@ -314,7 +339,7 @@ func (d *Dashboard) collectorReplayAPI(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		views := make([]CollectorReplayView, 0)
 		for _, replay := range d.collectorReplay.List() {
-			views = append(views, CollectorReplayView{SourceKey: replay.SourceKey, RoomID: replay.RoomID, TargetID: replay.TargetID, Status: replay.Status, TotalSeen: replay.TotalSeen, Completed: replay.Completed, LastError: replay.LastError, UpdatedAt: replay.UpdatedAt, CompletedAt: replay.CompletedAt})
+			views = append(views, newCollectorReplayView(replay))
 		}
 		writeJSON(w, views, http.StatusOK)
 		return
@@ -362,7 +387,7 @@ func (d *Dashboard) collectorReplayAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	record, err := d.collectorReplay.Start(r.Context(), target.ID, TelegramChannelTarget(target), request.SourceKey, request.RoomID, request.Reset, request.ResetConfirmed)
-	response := CollectorReplayView{SourceKey: record.SourceKey, RoomID: record.RoomID, TargetID: record.TargetID, Status: record.Status, TotalSeen: record.TotalSeen, Completed: record.Completed, LastError: record.LastError, UpdatedAt: record.UpdatedAt, CompletedAt: record.CompletedAt}
+	response := newCollectorReplayView(record)
 	if err != nil {
 		if record.Status == collectors.ReplayCompleted && !request.Reset {
 			writeJSON(w, response, http.StatusOK)
@@ -430,4 +455,45 @@ func (d *Dashboard) collectorReplayTimestampAPI(w http.ResponseWriter, r *http.R
 		"updated":           updated,
 		"missing_published": missing,
 	}, http.StatusOK)
+}
+
+func (d *Dashboard) collectorReplayResolveAPI(w http.ResponseWriter, r *http.Request) {
+	if d.collectorReplay == nil {
+		http.Error(w, "Collector replay is unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !d.requireAdminWrite(w, r) {
+		return
+	}
+	var request struct {
+		SourceKey   string `json:"source_key"`
+		RoomID      string `json:"room_id"`
+		TargetID    string `json:"target_id"`
+		ExternalKey string `json:"external_key"`
+		Decision    string `json:"decision"`
+		Confirm     bool   `json:"confirm"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024)).Decode(&request); err != nil {
+		http.Error(w, "Invalid collector replay resolve request", http.StatusBadRequest)
+		return
+	}
+	request.SourceKey = strings.ToLower(strings.TrimSpace(request.SourceKey))
+	request.RoomID = strings.TrimSpace(request.RoomID)
+	request.TargetID = strings.TrimSpace(request.TargetID)
+	request.ExternalKey = strings.TrimSpace(request.ExternalKey)
+	request.Decision = strings.ToLower(strings.TrimSpace(request.Decision))
+	if !request.Confirm || request.SourceKey == "" || request.RoomID == "" || request.TargetID == "" || request.ExternalKey == "" || request.Decision == "" {
+		http.Error(w, "source_key, room_id, target_id, external_key, decision and confirm are required", http.StatusBadRequest)
+		return
+	}
+	record, err := d.collectorReplay.ResolveUncertain(request.TargetID, request.SourceKey, request.RoomID, request.ExternalKey, request.Decision)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	writeJSON(w, newCollectorReplayView(record), http.StatusOK)
 }

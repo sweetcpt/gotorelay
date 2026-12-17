@@ -486,3 +486,45 @@ func TestReplayMarksInterruptedHistoryReadFailedOnLoad(t *testing.T) {
 		t.Fatalf("persisted history-read status = %q, want %q", got, want)
 	}
 }
+
+func TestReplayMultiTargetIndependentDelivery(t *testing.T) {
+	mediaRoot := t.TempDir()
+	cache, err := NewReplayCacheStore(filepath.Join(t.TempDir(), "collector-replay-cache.json"), mediaRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	post := CollectedPost{Source: SourceIdentity{Platform: "melink", Account: "43", ContentID: "post-1"}, Text: "hello", PublishedAt: time.Date(2026, 8, 1, 1, 0, 0, 0, time.UTC)}
+	if err := cache.Store(post, nil); err != nil {
+		t.Fatal(err)
+	}
+	deliverer := &replayTestDeliverer{}
+	coordinator, err := NewReplayCoordinator(ReplayConfig{Path: filepath.Join(t.TempDir(), "collector-replay.json"), History: cache, Deliverer: deliverer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	targetA := tasks.Target{Kind: tasks.PeerChannel, ID: 111}
+	targetB := tasks.Target{Kind: tasks.PeerChannel, ID: 222}
+	idA := replayID("alpha", "melink:talk-vault", "43")
+	idB := replayID("beta", "melink:talk-vault", "43")
+	coordinator.records[idA] = ReplayRecord{ID: idA, TargetID: "alpha", Target: targetA, SourceKey: "melink:talk-vault", RoomID: "43", Status: ReplayFailed, LastError: "delivery_failed", Messages: map[string]ReplayMessage{}}
+	coordinator.records[idB] = ReplayRecord{ID: idB, TargetID: "beta", Target: targetB, SourceKey: "melink:talk-vault", RoomID: "43", Status: ReplayCompleted, Messages: map[string]ReplayMessage{}}
+
+	handled, err := coordinator.DeliverCachedReplay(context.Background(), post)
+	if !handled {
+		t.Fatal("expected cached post to be handled")
+	}
+	if !errors.Is(err, ErrReplayBlocked) {
+		t.Fatalf("expected ErrReplayBlocked from Target A, got %v", err)
+	}
+	if got := deliverer.count(); got != 1 {
+		t.Fatalf("expected Target B to receive post exactly once while Target A stayed blocked, got %d calls", got)
+	}
+	recA, _ := coordinator.Get("alpha", "melink:talk-vault", "43")
+	if recA.Status != ReplayFailed || recA.Completed != 0 {
+		t.Fatalf("Target A should remain failed and untouched: %#v", recA)
+	}
+	recB, _ := coordinator.Get("beta", "melink:talk-vault", "43")
+	if recB.Status != ReplayCompleted || recB.Completed != 1 || recB.Messages[post.ExternalKey()].Status != ReplayMessageCompleted {
+		t.Fatalf("Target B should have completed delivery of post-1: %#v", recB)
+	}
+}

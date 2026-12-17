@@ -1888,6 +1888,11 @@ func (d *Dashboard) adminAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		d.collectorReplayTimestampAPI(w, r)
+	case path == "collectors/replay/resolve":
+		if !d.requireOperationsAdmin(w) {
+			return
+		}
+		d.collectorReplayResolveAPI(w, r)
 	case path == "accounts" || strings.HasPrefix(path, "accounts/"):
 		d.accountsAPI(w, r, childPath(path, "accounts"))
 	case path == "y2a" || strings.HasPrefix(path, "y2a/"):

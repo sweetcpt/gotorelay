@@ -491,6 +491,10 @@ func main() {
 			Persistence: runtimeStore,
 			History:     collectorReplayCache,
 			Deliverer:   taskWorker,
+			OnUncertain: func(ctx context.Context, record collectors.ReplayRecord, externalKey, reason string) {
+				message := fmt.Sprintf("回放单条消息已隔离（未自动重发，源媒体保留）：source=%s target=%s key=%s reason=%s", record.SourceKey, record.TargetID, externalKey, reason)
+				_ = notificationDispatcher.DispatchManagement(ctx, message)
+			},
 		})
 		if replayErr != nil {
 			log.Fatalf("init collector replay ledger: %v", replayErr)

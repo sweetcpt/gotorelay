@@ -36,11 +36,12 @@ func TestReplaySQLiteLedgerKeepsUncertainMessageBlockedAfterRestart(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if record, found := restarted.Get("target", "melink:43", "43"); !found || record.Messages[post.ExternalKey()].Status != ReplayMessageSending {
-		t.Fatalf("uncertain message marker was not restored: found=%v record=%#v", found, record)
+	record, found := restarted.Get("target", "melink:43", "43")
+	if !found || record.Messages[post.ExternalKey()].Status != ReplayMessageUncertain {
+		t.Fatalf("residual sending message was not quarantined as uncertain: found=%v record=%#v", found, record)
 	}
-	if _, err := restarted.Start(context.Background(), "target", target, "melink:43", "43", false, false); err == nil {
-		t.Fatal("uncertain replay was resumed without reconciliation")
+	if record.Messages[post.ExternalKey()].ErrorCode != "interrupted_sending" {
+		t.Fatalf("quarantined error_code = %q, want interrupted_sending", record.Messages[post.ExternalKey()].ErrorCode)
 	}
 	if _, err := restarted.Start(context.Background(), "target", target, "melink:43", "43", true, true); err == nil {
 		t.Fatal("forced reset bypassed uncertain delivery fence")

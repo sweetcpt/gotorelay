@@ -114,34 +114,76 @@ func TestRunnerDoesNotAdvanceCursorWhenPostHandlingFails(t *testing.T) {
 	}
 }
 
-func TestRunnerRecordsReplayBlockedAsDistinctSourceFailure(t *testing.T) {
+type selectiveErrHandler struct {
+	posts []CollectedPost
+	errBy map[string]error
+}
+
+func (h *selectiveErrHandler) Handle(_ context.Context, post CollectedPost, _ bool) error {
+	h.posts = append(h.posts, post)
+	return h.errBy[post.Source.ContentID]
+}
+
+func TestRunnerRecordsReplayBlockedWithoutSourceBackoff(t *testing.T) {
 	now := time.Unix(3000, 0).UTC()
 	store, err := NewStateStore(t.TempDir() + "/state.json")
 	if err != nil {
 		t.Fatalf("NewStateStore: %v", err)
 	}
-	handler := &recordingHandler{err: ErrReplayBlocked}
+	p1 := CollectedPost{Source: SourceIdentity{Platform: "melink", Account: "43", ContentID: "1"}}
+	p2 := CollectedPost{Source: SourceIdentity{Platform: "melink", Account: "43", ContentID: "2"}}
+	handler := &selectiveErrHandler{errBy: map[string]error{"1": ErrReplayBlocked}}
 	collector := fakeCollector{
 		key: "melink:talk-vault",
 		result: FetchResult{
 			Cursor: "cursor-1",
-			Posts:  []CollectedPost{{Source: SourceIdentity{Platform: "melink", Account: "43", ContentID: "1"}}},
+			Posts:  []CollectedPost{p1, p2},
 		},
 	}
 	runner := NewRunner(store, RetryPolicy{BaseDelay: time.Second, MaxDelay: time.Minute}, func() time.Time { return now }, collector)
 	runner.SetHandler(handler)
-	if report := runner.RunOnce(context.Background())[0]; report.Error == nil {
-		t.Fatal("replay-blocked handling was reported as success")
+	var events []recordedEvent
+	runner.EventDispatcher = func(_ context.Context, kind, message string) error {
+		events = append(events, recordedEvent{kind, message})
+		return nil
 	}
-	state, ok, err := store.Load("melink:talk-vault")
-	if err != nil || !ok {
-		t.Fatalf("state load: %#v, found=%v, err=%v", state, ok, err)
+	for round := 0; round < 3; round++ {
+		now = now.Add(time.Minute)
+		report := runner.RunOnce(context.Background())[0]
+		if report.Skipped {
+			t.Fatalf("round %d skipped despite replay-only block", round)
+		}
+		if !errors.Is(report.Error, ErrReplayBlocked) {
+			t.Fatalf("round %d report.Error = %v, want ErrReplayBlocked", round, report.Error)
+		}
+		state, ok, err := store.Load("melink:talk-vault")
+		if err != nil || !ok {
+			t.Fatalf("round %d state load: %#v, found=%v, err=%v", round, state, ok, err)
+		}
+		if state.ConsecutiveFail != 0 {
+			t.Fatalf("round %d ConsecutiveFail = %d, want 0", round, state.ConsecutiveFail)
+		}
+		if !state.NextAllowedAt.IsZero() {
+			t.Fatalf("round %d NextAllowedAt = %v, want zero", round, state.NextAllowedAt)
+		}
+		if state.LastError != "replay_blocked" {
+			t.Fatalf("round %d state last error = %q, want replay_blocked", round, state.LastError)
+		}
+		if state.Cursor != "cursor-1" {
+			t.Fatalf("round %d cursor did not advance: %#v", round, state)
+		}
 	}
-	if state.LastError != "replay_blocked" {
-		t.Fatalf("state last error = %q, want replay_blocked", state.LastError)
+	if got := len(handler.posts); got != 6 {
+		t.Fatalf("expected all posts [P1, P2] to be handled across 3 rounds, got %d", got)
 	}
-	if state.Cursor != "" {
-		t.Fatalf("replay-blocked handling advanced cursor: %#v", state)
+	sawReplayAlert := false
+	for _, ev := range events {
+		if ev.kind == "replay.blocked" {
+			sawReplayAlert = true
+		}
+	}
+	if !sawReplayAlert {
+		t.Fatalf("expected replay.blocked event, got %#v", events)
 	}
 }
 

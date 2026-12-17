@@ -766,7 +766,7 @@ func (h *ArchivePostHandler) Handle(ctx context.Context, post CollectedPost, bas
 		_, observerErr := h.replayObserver.DeliverCachedReplay(ctx, post)
 		if observerErr != nil {
 			_ = h.archive.MarkTaskFailed(record.ExternalKey, "replay_delivery_failed")
-			return observerErr
+			return wrapReplayDeliveryError(observerErr)
 		}
 		return h.archive.MarkReplayCached(record.ExternalKey)
 	}

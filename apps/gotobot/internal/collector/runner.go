@@ -126,12 +126,20 @@ func (r *Runner) runCollector(ctx context.Context, collector Collector) RunRepor
 		return report
 	}
 	baseline := !state.BaselineReady
+	var replayErrs []error
 	for _, post := range result.Posts {
 		duplicate := false
 		if checker, ok := r.Handler.(duplicatePostHandler); ok {
 			duplicate = checker.AlreadySeen(post)
 		}
 		if err := r.Handler.Handle(ctx, post, baseline); err != nil {
+			if isReplayDeliveryError(err) {
+				replayErrs = append(replayErrs, err)
+				if r.EventDispatcher != nil {
+					_ = r.EventDispatcher(ctx, "replay.blocked", collectorEventMessage(report.SourceKey, "回放告警："+shortCollectorError(err), "", r.Now(), r.ResolvePerson))
+				}
+				continue
+			}
 			report.Error = err
 			if r.EventDispatcher != nil {
 				_ = r.EventDispatcher(ctx, "fetch.failed", collectorEventMessage(report.SourceKey, "抓取失败："+shortCollectorError(err), "", r.Now(), r.ResolvePerson))
@@ -145,6 +153,9 @@ func (r *Runner) runCollector(ctx context.Context, collector Collector) RunRepor
 			report.Handled++
 		}
 	}
+	if len(replayErrs) > 0 {
+		report.Error = errors.Join(replayErrs...)
+	}
 	if r.EventDispatcher != nil {
 		_ = r.EventDispatcher(ctx, "fetch.complete", collectorEventMessage(report.SourceKey, fmt.Sprintf("抓到 %d 条新内容", report.Handled), "", r.Now(), r.ResolvePerson))
 	}
@@ -152,7 +163,11 @@ func (r *Runner) runCollector(ctx context.Context, collector Collector) RunRepor
 	state.Cursor = strings.TrimSpace(result.Cursor)
 	state.BaselineReady = true
 	state.LastSuccessAt = now
-	state.LastError = ""
+	if len(replayErrs) > 0 {
+		state.LastError = failureCode(report.Error)
+	} else {
+		state.LastError = ""
+	}
 	state.NextAllowedAt = time.Time{}
 	state.ConsecutiveFail = 0
 	if err := r.Store.Save(state); err != nil {
@@ -234,6 +249,9 @@ func failureCode(cause error) string {
 	}
 	if errors.Is(cause, ErrReplayBlocked) {
 		return "replay_blocked"
+	}
+	if errors.Is(cause, ErrReplayDeliveryFailed) {
+		return "replay_delivery_failed"
 	}
 	var collectorErr *CollectorError
 	if errors.As(cause, &collectorErr) {

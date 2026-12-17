@@ -47,6 +47,18 @@ type ReplayPersistence interface {
 var ErrReplayCacheEmpty = errors.New("no cached source messages are available for replay")
 var ErrReplayMissingPublishedTimestamp = errors.New("replay post is missing the original published timestamp")
 var ErrReplayBlocked = errors.New("historical replay is blocked and requires explicit resume")
+var ErrReplayDeliveryFailed = errors.New("cached replay delivery failed")
+
+func isReplayDeliveryError(err error) bool {
+	return errors.Is(err, ErrReplayBlocked) || errors.Is(err, ErrReplayDeliveryFailed)
+}
+
+func wrapReplayDeliveryError(err error) error {
+	if err == nil || isReplayDeliveryError(err) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrReplayDeliveryFailed, err)
+}
 
 type ReplayStatus string
 
@@ -65,14 +77,18 @@ const (
 	ReplayMessagePending   ReplayMessageStatus = "pending"
 	ReplayMessageSending   ReplayMessageStatus = "sending"
 	ReplayMessageCompleted ReplayMessageStatus = "completed"
+	ReplayMessageUncertain ReplayMessageStatus = "uncertain"
 )
 
 // ReplayMessage is keyed by the source stable external key within one target
 // and room. A sending marker is durable before the Telegram request. If the
-// process dies at that boundary, the item becomes attention-required rather
-// than silently risking a duplicate message.
+// process dies at that boundary or delivery returns an uncertain error, only
+// that single message is quarantined as uncertain without blocking the queue
+// or risking a silent duplicate resend.
 type ReplayMessage struct {
 	Status      ReplayMessageStatus `json:"status"`
+	ErrorCode   string              `json:"error_code,omitempty"`
+	AlertedAt   time.Time           `json:"alerted_at,omitempty"`
 	CompletedAt time.Time           `json:"completed_at,omitempty"`
 	UpdatedAt   time.Time           `json:"updated_at"`
 }
@@ -113,6 +129,7 @@ type ReplayConfig struct {
 	History     ReplayHistory
 	Deliverer   ReplayDeliverer
 	Now         func() time.Time
+	OnUncertain func(ctx context.Context, record ReplayRecord, externalKey, reason string)
 }
 
 // ReplayFormatView is the sanitized presentation contract exposed to the
@@ -139,6 +156,7 @@ type ReplayCoordinator struct {
 	history     ReplayHistory
 	deliverer   ReplayDeliverer
 	now         func() time.Time
+	onUncertain func(ctx context.Context, record ReplayRecord, externalKey, reason string)
 
 	mu      sync.RWMutex
 	records map[string]ReplayRecord
@@ -155,7 +173,7 @@ func NewReplayCoordinator(cfg ReplayConfig) (*ReplayCoordinator, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	coordinator := &ReplayCoordinator{path: filepath.Clean(cfg.Path), persistence: cfg.Persistence, history: cfg.History, deliverer: cfg.Deliverer, now: cfg.Now, records: map[string]ReplayRecord{}, running: map[string]struct{}{}}
+	coordinator := &ReplayCoordinator{path: filepath.Clean(cfg.Path), persistence: cfg.Persistence, history: cfg.History, deliverer: cfg.Deliverer, now: cfg.Now, onUncertain: cfg.OnUncertain, records: map[string]ReplayRecord{}, running: map[string]struct{}{}}
 	if err := coordinator.load(); err != nil {
 		return nil, err
 	}
@@ -209,7 +227,7 @@ func (c *ReplayCoordinator) Start(ctx context.Context, targetID string, target t
 	}
 	if force {
 		for _, message := range record.Messages {
-			if message.Status == ReplayMessageSending {
+			if message.Status == ReplayMessageSending || message.Status == ReplayMessageUncertain {
 				return cloneReplayRecord(record), errors.New("a previous delivery is uncertain; resolve it before resetting")
 			}
 		}
@@ -222,17 +240,17 @@ func (c *ReplayCoordinator) Start(ctx context.Context, targetID string, target t
 	if record.Messages == nil {
 		record.Messages = map[string]ReplayMessage{}
 	}
-	for _, message := range record.Messages {
+	var pendingAlerts []uncertainAlert
+	now := c.now().UTC()
+	for key, message := range record.Messages {
 		if message.Status == ReplayMessageSending {
-			record.Status = ReplayAttention
-			record.LastError = "uncertain_delivery"
-			record.UpdatedAt = c.now().UTC()
-			c.records[id] = record
-			_ = c.saveRecordLocked(id)
-			return cloneReplayRecord(record), errors.New("a previous delivery is uncertain; resolve it before resuming")
+			alert, updated := quarantineMessage(record, key, message, "interrupted_sending", now, c.onUncertain != nil)
+			record.Messages[key] = updated
+			if alert {
+				pendingAlerts = append(pendingAlerts, uncertainAlert{record: cloneReplayRecord(record), key: key, reason: "interrupted_sending"})
+			}
 		}
 	}
-	now := c.now().UTC()
 	record.Status = ReplayQueued
 	record.LastError = ""
 	if record.StartedAt.IsZero() {
@@ -244,6 +262,7 @@ func (c *ReplayCoordinator) Start(ctx context.Context, targetID string, target t
 		return ReplayRecord{}, err
 	}
 	c.running[id] = struct{}{}
+	c.dispatchUncertainAlerts(ctx, pendingAlerts)
 	go func() { _ = c.run(context.WithoutCancel(ctx), id, target) }()
 	return cloneReplayRecord(record), nil
 }
@@ -291,9 +310,15 @@ func (c *ReplayCoordinator) run(ctx context.Context, id string, target tasks.Tar
 					break
 				}
 				if err = c.deliverer.DeliverReplay(ctx, target, replayText(post), replayMediaCaption(post), entry.MediaPaths); err != nil {
-					if !delivery.IsUncertain(err) {
-						_ = c.markPending(id, key, err)
+					if delivery.IsUncertain(err) {
+						if markErr := c.markUncertain(ctx, id, key, "uncertain_delivery"); markErr != nil {
+							err = markErr
+							break
+						}
+						err = nil
+						continue
 					}
+					_ = c.markPending(id, key, err)
 					break
 				}
 				if err = c.markCompleted(id, key); err != nil {
@@ -344,16 +369,19 @@ func (c *ReplayCoordinator) DeliverCachedReplay(ctx context.Context, post Collec
 		return false, nil
 	}
 	sort.Slice(records, func(i, j int) bool { return records[i].TargetID < records[j].TargetID })
+	var errs []error
 	for _, record := range records {
 		switch record.Status {
 		case ReplayCompleted:
 			if err := c.runIncremental(ctx, record.ID, record.Target); err != nil {
-				return true, err
+				errs = append(errs, fmt.Errorf("target %s: %w", record.TargetID, wrapReplayDeliveryError(err)))
+				continue
 			}
 		case ReplayQueued, ReplayReadingHistory, ReplayRunning:
 			queued, err := c.noteQueuedCache(record.ID)
 			if err != nil {
-				return true, err
+				errs = append(errs, fmt.Errorf("target %s: %w", record.TargetID, wrapReplayDeliveryError(err)))
+				continue
 			}
 			if !queued {
 				// The history worker reached a terminal state between the snapshot
@@ -365,15 +393,15 @@ func (c *ReplayCoordinator) DeliverCachedReplay(ctx context.Context, post Collec
 			// A first history run is always explicit. A failed or attention-required
 			// run retains the newly cached post but never restarts itself because a
 			// source poll happened to discover another item. Surface the terminal
-			// state to the collector so it cannot report a silent success.
+			// state for this target while continuing to deliver to sibling targets.
 			code := strings.TrimSpace(record.LastError)
 			if code == "" {
 				code = string(record.Status)
 			}
-			return true, fmt.Errorf("%w: %s", ErrReplayBlocked, code)
+			errs = append(errs, fmt.Errorf("%w: target %s: %s", ErrReplayBlocked, record.TargetID, code))
 		}
 	}
-	return true, nil
+	return true, errors.Join(errs...)
 }
 
 func (c *ReplayCoordinator) OwnsCachedReplay(post CollectedPost) bool {
@@ -400,20 +428,20 @@ func (c *ReplayCoordinator) runIncremental(ctx context.Context, id string, targe
 		return errors.New("replay record disappeared")
 	}
 	previous := cloneReplayRecord(record)
-	for _, message := range record.Messages {
+	now := c.now().UTC()
+	var pendingAlerts []uncertainAlert
+	for key, message := range record.Messages {
 		if message.Status == ReplayMessageSending {
-			record.Status = ReplayAttention
-			record.LastError = "uncertain_delivery"
-			record.UpdatedAt = c.now().UTC()
-			c.records[id] = record
-			_ = c.saveRecordLocked(id)
-			c.mu.Unlock()
-			return errors.New("a previous delivery is uncertain; resolve it before resuming")
+			alert, updated := quarantineMessage(record, key, message, "interrupted_sending", now, c.onUncertain != nil)
+			record.Messages[key] = updated
+			if alert {
+				pendingAlerts = append(pendingAlerts, uncertainAlert{record: cloneReplayRecord(record), key: key, reason: "interrupted_sending"})
+			}
 		}
 	}
 	record.Status = ReplayQueued
 	record.LastError = ""
-	record.UpdatedAt = c.now().UTC()
+	record.UpdatedAt = now
 	c.records[id] = record
 	if err := c.saveRecordLocked(id); err != nil {
 		c.records[id] = previous
@@ -422,6 +450,7 @@ func (c *ReplayCoordinator) runIncremental(ctx context.Context, id string, targe
 	}
 	c.running[id] = struct{}{}
 	c.mu.Unlock()
+	c.dispatchUncertainAlerts(ctx, pendingAlerts)
 	return c.run(ctx, id, target)
 }
 
@@ -444,21 +473,150 @@ func (c *ReplayCoordinator) markDelivering(id string) error {
 
 func (c *ReplayCoordinator) shouldSkipOrStop(id, key string) (bool, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	record := c.records[id]
 	message := record.Messages[key]
-	if message.Status == ReplayMessageCompleted {
+	if message.Status == ReplayMessageCompleted || message.Status == ReplayMessageUncertain {
+		c.mu.Unlock()
 		return true, nil
 	}
 	if message.Status == ReplayMessageSending {
-		record.Status = ReplayAttention
-		record.LastError = "uncertain_delivery"
-		record.UpdatedAt = c.now().UTC()
+		previous := cloneReplayRecord(record)
+		record = cloneReplayRecord(previous)
+		now := c.now().UTC()
+		shouldAlert, updated := quarantineMessage(record, key, message, "interrupted_sending", now, c.onUncertain != nil)
+		record.Messages[key] = updated
+		record.LastExternalKey = key
+		record.LastError = "interrupted_sending"
+		record.UpdatedAt = now
 		c.records[id] = record
-		_ = c.saveRecordLocked(id)
-		return false, errors.New("a previous delivery is uncertain")
+		if err := c.saveRecordLocked(id); err != nil {
+			c.records[id] = previous
+			c.mu.Unlock()
+			return false, err
+		}
+		var alerts []uncertainAlert
+		if shouldAlert {
+			alerts = append(alerts, uncertainAlert{record: cloneReplayRecord(record), key: key, reason: "interrupted_sending"})
+		}
+		c.mu.Unlock()
+		c.dispatchUncertainAlerts(context.Background(), alerts)
+		return true, nil
 	}
+	c.mu.Unlock()
 	return false, nil
+}
+
+type uncertainAlert struct {
+	record ReplayRecord
+	key    string
+	reason string
+}
+
+func quarantineMessage(record ReplayRecord, key string, message ReplayMessage, reason string, now time.Time, hasCallback bool) (bool, ReplayMessage) {
+	shouldAlert := hasCallback && message.AlertedAt.IsZero()
+	message.Status = ReplayMessageUncertain
+	message.ErrorCode = strings.TrimSpace(reason)
+	message.UpdatedAt = now
+	if shouldAlert {
+		message.AlertedAt = now
+	}
+	return shouldAlert, message
+}
+
+func (c *ReplayCoordinator) dispatchUncertainAlerts(ctx context.Context, alerts []uncertainAlert) {
+	if c == nil || c.onUncertain == nil || len(alerts) == 0 {
+		return
+	}
+	for _, alert := range alerts {
+		c.onUncertain(ctx, alert.record, alert.key, alert.reason)
+	}
+}
+
+func (c *ReplayCoordinator) markUncertain(ctx context.Context, id, key, reason string) error {
+	c.mu.Lock()
+	previous := cloneReplayRecord(c.records[id])
+	record := cloneReplayRecord(previous)
+	now := c.now().UTC()
+	shouldAlert, updated := quarantineMessage(record, key, record.Messages[key], reason, now, c.onUncertain != nil)
+	record.Messages[key] = updated
+	record.LastExternalKey = key
+	record.LastError = strings.TrimSpace(reason)
+	record.UpdatedAt = now
+	c.records[id] = record
+	if err := c.saveRecordLocked(id); err != nil {
+		c.records[id] = previous
+		c.mu.Unlock()
+		return err
+	}
+	var alerts []uncertainAlert
+	if shouldAlert {
+		alerts = append(alerts, uncertainAlert{record: cloneReplayRecord(record), key: key, reason: strings.TrimSpace(reason)})
+	}
+	c.mu.Unlock()
+	c.dispatchUncertainAlerts(ctx, alerts)
+	return nil
+}
+
+// ResolveUncertain explicitly resolves a single quarantined replay message.
+// mark_completed transitions uncertain -> completed without sending any
+// external message; retry_pending transitions uncertain -> pending for the
+// next incremental or explicit replay pass.
+func (c *ReplayCoordinator) ResolveUncertain(targetID, sourceKey, roomID, externalKey, decision string) (ReplayRecord, error) {
+	if c == nil {
+		return ReplayRecord{}, errors.New("collector replay is not configured")
+	}
+	targetID = strings.TrimSpace(targetID)
+	sourceKey = strings.ToLower(strings.TrimSpace(sourceKey))
+	roomID = strings.TrimSpace(roomID)
+	externalKey = strings.TrimSpace(externalKey)
+	decision = strings.ToLower(strings.TrimSpace(decision))
+	if targetID == "" || sourceKey == "" || roomID == "" || externalKey == "" {
+		return ReplayRecord{}, errors.New("target_id, source_key, room_id and external_key are required")
+	}
+	if decision != "mark_completed" && decision != "retry_pending" {
+		return ReplayRecord{}, errors.New("decision must be mark_completed or retry_pending")
+	}
+	id := replayID(targetID, sourceKey, roomID)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, active := c.running[id]; active {
+		return ReplayRecord{}, errors.New("historical replay is currently running")
+	}
+	previous, found := c.records[id]
+	if !found {
+		return ReplayRecord{}, errors.New("replay record not found")
+	}
+	record := cloneReplayRecord(previous)
+	message, msgFound := record.Messages[externalKey]
+	if !msgFound {
+		return ReplayRecord{}, errors.New("replay message not found")
+	}
+	if message.Status != ReplayMessageUncertain {
+		return ReplayRecord{}, fmt.Errorf("replay message %s is in status %q, want %q", externalKey, message.Status, ReplayMessageUncertain)
+	}
+	now := c.now().UTC()
+	switch decision {
+	case "mark_completed":
+		message.Status = ReplayMessageCompleted
+		message.ErrorCode = ""
+		message.CompletedAt = now
+		message.UpdatedAt = now
+		record.Completed++
+	case "retry_pending":
+		message.Status = ReplayMessagePending
+		message.ErrorCode = ""
+		message.AlertedAt = time.Time{}
+		message.UpdatedAt = now
+	}
+	record.Messages[externalKey] = message
+	record.LastError = ""
+	record.UpdatedAt = now
+	c.records[id] = record
+	if err := c.saveRecordLocked(id); err != nil {
+		c.records[id] = previous
+		return ReplayRecord{}, err
+	}
+	return cloneReplayRecord(record), nil
 }
 
 func (c *ReplayCoordinator) markSending(id, key string) error {
@@ -658,22 +816,58 @@ func (c *ReplayCoordinator) load() error {
 		}
 	}
 	changed := false
+	var changedIDs []string
+	now := c.now().UTC()
+	var pendingAlerts []uncertainAlert
 	for id, record := range records {
+		recordChanged := false
 		if record.Messages == nil {
 			record.Messages = map[string]ReplayMessage{}
+		}
+		convertedSending := false
+		for key, message := range record.Messages {
+			if message.Status == ReplayMessageSending {
+				shouldAlert, updated := quarantineMessage(record, key, message, "interrupted_sending", now, c.onUncertain != nil)
+				record.Messages[key] = updated
+				convertedSending = true
+				recordChanged = true
+				if shouldAlert {
+					pendingAlerts = append(pendingAlerts, uncertainAlert{record: cloneReplayRecord(record), key: key, reason: "interrupted_sending"})
+				}
+			}
 		}
 		if record.Status == ReplayReadingHistory || record.Status == ReplayRunning || record.Status == ReplayQueued {
 			record.Status = ReplayFailed
 			record.LastError = "interrupted"
-			record.UpdatedAt = c.now().UTC()
-			changed = true
+			record.UpdatedAt = now
+			recordChanged = true
+		} else if record.Status == ReplayAttention && (convertedSending || record.LastError == "uncertain_delivery") {
+			record.Status = ReplayCompleted
+			record.LastError = ""
+			record.UpdatedAt = now
+			recordChanged = true
 		}
 		records[id] = record
+		if recordChanged {
+			changed = true
+			changedIDs = append(changedIDs, id)
+		}
 	}
 	c.records = records
 	if changed {
-		return c.saveLocked()
+		if c.persistence == nil {
+			if err := c.saveLocked(); err != nil {
+				return err
+			}
+		} else {
+			for _, id := range changedIDs {
+				if err := c.saveRecordLocked(id); err != nil {
+					return err
+				}
+			}
+		}
 	}
+	c.dispatchUncertainAlerts(context.Background(), pendingAlerts)
 	return nil
 }
 
