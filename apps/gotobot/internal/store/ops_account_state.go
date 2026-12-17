@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -191,7 +192,9 @@ func (s *Store) LoadOpsAccountState() (OpsAccountState, error) {
 		}
 		v.TelegramEnabled, v.BilibiliEnabled, v.BilibiliNoReprint = telegram != 0, bili != 0, noReprint != 0
 		v.AcfunEnabled, v.OpenListEnabled, v.UpdatedAt = acfun != 0, openlist != 0, timeFromUnixNano(updated)
-		roomIndex[v.RoomKey] = len(state.RoomRules)
+		storageKey := v.RoomKey
+		v.RoomKey = opsRoomRuleLogicalKey(v.SourcePlatform, storageKey)
+		roomIndex[storageKey] = len(state.RoomRules)
 		state.RoomRules = append(state.RoomRules, v)
 	}
 	if err := closeRows(rows); err != nil {
@@ -308,16 +311,17 @@ func replaceOpsAccountStateTx(ctx context.Context, tx *sql.Tx, state OpsAccountS
 		}
 	}
 	for _, v := range state.RoomRules {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO ops_room_rules(room_key,source_platform,person_id,source_display_name,telegram_enabled,bilibili_enabled,bilibili_account_id,bilibili_season_id,bilibili_partition,bilibili_copyright,bilibili_dtime,bilibili_line,bilibili_submit,bilibili_dynamic,bilibili_no_reprint,acfun_enabled,acfun_account_id,openlist_enabled,openlist_remote_dir,title_template,description,version,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, v.RoomKey, v.SourcePlatform, v.PersonID, v.SourceDisplayName, boolInt(v.TelegramEnabled), boolInt(v.BilibiliEnabled), v.BilibiliAccountID, v.BilibiliSeasonID, v.BilibiliPartition, v.BilibiliCopyright, v.BilibiliDTime, v.BilibiliLine, v.BilibiliSubmit, v.BilibiliDynamic, boolInt(v.BilibiliNoReprint), boolInt(v.AcfunEnabled), v.AcfunAccountID, boolInt(v.OpenListEnabled), v.OpenListRemoteDir, v.TitleTemplate, v.Description, v.Version, unixNanoOrZero(v.UpdatedAt)); err != nil {
+		storageKey := opsRoomRuleStorageKey(v.SourcePlatform, v.RoomKey)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO ops_room_rules(room_key,source_platform,person_id,source_display_name,telegram_enabled,bilibili_enabled,bilibili_account_id,bilibili_season_id,bilibili_partition,bilibili_copyright,bilibili_dtime,bilibili_line,bilibili_submit,bilibili_dynamic,bilibili_no_reprint,acfun_enabled,acfun_account_id,openlist_enabled,openlist_remote_dir,title_template,description,version,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, storageKey, v.SourcePlatform, v.PersonID, v.SourceDisplayName, boolInt(v.TelegramEnabled), boolInt(v.BilibiliEnabled), v.BilibiliAccountID, v.BilibiliSeasonID, v.BilibiliPartition, v.BilibiliCopyright, v.BilibiliDTime, v.BilibiliLine, v.BilibiliSubmit, v.BilibiliDynamic, boolInt(v.BilibiliNoReprint), boolInt(v.AcfunEnabled), v.AcfunAccountID, boolInt(v.OpenListEnabled), v.OpenListRemoteDir, v.TitleTemplate, v.Description, v.Version, unixNanoOrZero(v.UpdatedAt)); err != nil {
 			return err
 		}
-		if err := insertOpsValues(ctx, tx, "ops_room_rule_telegram_targets", "room_key", "target_id", v.RoomKey, v.TelegramTargetIDs); err != nil {
+		if err := insertOpsValues(ctx, tx, "ops_room_rule_telegram_targets", "room_key", "target_id", storageKey, v.TelegramTargetIDs); err != nil {
 			return err
 		}
-		if err := insertOpsValues(ctx, tx, "ops_room_rule_openlist_targets", "room_key", "target_id", v.RoomKey, v.OpenListTargetIDs); err != nil {
+		if err := insertOpsValues(ctx, tx, "ops_room_rule_openlist_targets", "room_key", "target_id", storageKey, v.OpenListTargetIDs); err != nil {
 			return err
 		}
-		if err := insertOpsValues(ctx, tx, "ops_room_rule_tags", "room_key", "tag", v.RoomKey, v.Tags); err != nil {
+		if err := insertOpsValues(ctx, tx, "ops_room_rule_tags", "room_key", "tag", storageKey, v.Tags); err != nil {
 			return err
 		}
 	}
@@ -405,4 +409,30 @@ func closeRows(rows *sql.Rows) error {
 		return err
 	}
 	return rows.Close()
+}
+
+func opsRoomRuleStorageKey(platform, roomKey string) string {
+	p := strings.ToLower(strings.TrimSpace(platform))
+	key := strings.TrimSpace(roomKey)
+	if p == "" || p == "showroom" {
+		return key
+	}
+	prefix := p + ":"
+	if strings.HasPrefix(strings.ToLower(key), prefix) {
+		return prefix + strings.ToLower(strings.TrimSpace(key[len(prefix):]))
+	}
+	return prefix + strings.ToLower(key)
+}
+
+func opsRoomRuleLogicalKey(platform, storageKey string) string {
+	p := strings.ToLower(strings.TrimSpace(platform))
+	key := strings.TrimSpace(storageKey)
+	if p == "" || p == "showroom" {
+		return key
+	}
+	prefix := p + ":"
+	if strings.HasPrefix(strings.ToLower(key), prefix) {
+		return key[len(prefix):]
+	}
+	return key
 }

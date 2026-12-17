@@ -103,11 +103,19 @@ func (s *Store) TransitionDelivery(ctx context.Context, id, from, to string) err
 }
 
 func aggregateDeliveryState(ctx context.Context, tx *sql.Tx, taskID string, now int64) error {
-	_, err := tx.ExecContext(ctx, `UPDATE tasks SET status=CASE
+	var nextStatus string
+	if err := tx.QueryRowContext(ctx, `SELECT CASE
  WHEN EXISTS(SELECT 1 FROM task_deliveries d WHERE d.task_id=? AND (d.status='uncertain' OR (d.status='succeeded' AND `+invalidReceiptSQL+`))) THEN 'partial_uncertain'
  WHEN EXISTS(SELECT 1 FROM task_deliveries WHERE task_id=? AND status='failed') THEN 'failed'
  WHEN EXISTS(SELECT 1 FROM task_deliveries WHERE task_id=? AND status='running') THEN 'running'
  WHEN EXISTS(SELECT 1 FROM task_deliveries WHERE task_id=?) AND NOT EXISTS(SELECT 1 FROM task_deliveries d WHERE d.task_id=? AND `+invalidReceiptSQL+`) THEN 'delivered'
- ELSE 'queued' END,updated_at=? WHERE id=?`, taskID, taskID, taskID, taskID, taskID, now, taskID)
+ ELSE 'queued' END`, taskID, taskID, taskID, taskID, taskID).Scan(&nextStatus); err != nil {
+		return err
+	}
+	if nextStatus == "delivered" {
+		_, err := tx.ExecContext(ctx, `UPDATE tasks SET status='delivered',last_error='',queue_state='completed',queue_last_error='',queue_lease_until=0,queue_updated_at=?,updated_at=? WHERE id=?`, now, now, taskID)
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE tasks SET status=?,updated_at=? WHERE id=?`, nextStatus, now, taskID)
 	return err
 }

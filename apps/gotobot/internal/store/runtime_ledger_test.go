@@ -736,3 +736,53 @@ func TestWalkRuntimeCollectionRecordsFiltersSuccessfulBilibiliTargets(t *testing
 		t.Fatalf("visited %v, error %v", ids, err)
 	}
 }
+
+func TestSQLiteLedgerRepeatStartupPreservesQuarantinedUncertainCustomError(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, filepath.Join(t.TempDir(), "gotorelay.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ledger, err := tasks.NewSQLiteLedger(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Add(-time.Hour)
+	rec := sqliteRuntimeRecord("quarantined-custom", 2)
+	rec.Status = tasks.StatusFailed
+	rec.Error = "bilibili submit timed out after upload"
+	rec.Task.Status = tasks.StatusFailed
+	rec.Task.Error = rec.Error
+	rec.Queue.State = tasks.QueueBlocked
+	rec.Queue.LastError = "manual reconciliation required"
+	rec.Queue.UpdatedAt = now
+	rec.UpdatedAt = now
+	rec.Deliveries[0].Platform = tasks.PlatformBilibili
+	rec.Deliveries[0].Status = tasks.DeliveryUncertain
+	rec.Deliveries[0].Error = "timeout waiting for bvid"
+	rec.Deliveries[0].UpdatedAt = now
+	rec.Task.Deliveries = append([]tasks.Delivery(nil), rec.Deliveries...)
+	rec.Artifacts = []tasks.ArtifactRef{verifiedFixture(filepath.Join(t.TempDir(), "clip.mp4"), "clip")}
+	if _, _, err := ledger.CreateOrGet(rec); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := func() string {
+		t.Helper()
+		var proof string
+		if err := s.read.QueryRowContext(ctx, "SELECT json_array(t.status,t.last_error,t.queue_last_error,t.updated_at,t.queue_updated_at,a.id,d.status,d.error_msg,d.updated_at) FROM tasks t JOIN task_artifacts a ON a.task_id=t.id JOIN task_deliveries d ON d.task_id=t.id WHERE t.id=?", rec.ID).Scan(&proof); err != nil {
+			t.Fatal(err)
+		}
+		return proof
+	}
+	before := snapshot()
+	for i := 0; i < 2; i++ {
+		requeued, blocked, err := ledger.RecoverQueueOnStartup(now.Add(time.Duration(i+1) * time.Hour))
+		if err != nil || requeued != 0 || blocked != 1 {
+			t.Fatalf("pass %d: requeued=%d blocked=%d err=%v", i, requeued, blocked, err)
+		}
+		if after := snapshot(); after != before {
+			t.Fatalf("pass %d rewrote quarantined uncertain task:\nbefore=%s\nafter =%s", i, before, after)
+		}
+	}
+}

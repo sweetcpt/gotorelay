@@ -135,6 +135,25 @@ def sqlite_runtime_snapshot(database: Path) -> dict:
                 raise UpgradeError("SQLite has unproven blocked work or an outstanding lease")
             if conn.execute("SELECT 1 FROM task_artifacts WHERE cleanup_claimed_at>0 AND cleaned_at=0 LIMIT 1").fetchone():
                 raise UpgradeError("SQLite has active cleanup")
+            if conn.execute("SELECT 1 FROM task_deliveries d WHERE NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id=d.task_id) LIMIT 1").fetchone():
+                raise UpgradeError("SQLite has orphaned delivery evidence")
+            artifact_cols = {row[1] for row in conn.execute("PRAGMA table_info(task_artifacts)")}
+            if "task_id" in artifact_cols and conn.execute(
+                    "SELECT 1 FROM task_artifacts a WHERE NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id=a.task_id) LIMIT 1").fetchone():
+                raise UpgradeError("SQLite has orphaned artifact reference")
+            delivery_cols = {row[1] for row in conn.execute("PRAGMA table_info(task_deliveries)")}
+            if {"target_type", "receipt_at", "external_id", "external_url", "remote_state"}.issubset(delivery_cols):
+                if conn.execute("""
+                    SELECT 1 FROM task_deliveries d
+                    WHERE d.status='succeeded' AND (
+                        d.receipt_at<=0
+                        OR d.target_type NOT IN ('telegram','bilibili','acfun','openlist','qq')
+                        OR (d.target_type IN ('bilibili','acfun','openlist') AND length(trim(d.external_id))=0)
+                        OR (d.target_type='openlist' AND trim(d.remote_state)<>'verified' AND trim(d.remote_state)<>'verified:range_sample' AND substr(trim(d.remote_state),1,13)<>'verified:hash')
+                        OR (d.target_type='bilibili' AND (d.remote_state NOT IN ('0','1','-1','-6','-7','-8','-9','-10','-13','-15','-30','-40') OR length(d.external_id)<>12 OR substr(d.external_id,1,2)<>'BV' OR substr(d.external_id,3) GLOB '*[^A-Za-z0-9]*' OR d.external_url<>'https://www.bilibili.com/video/'||d.external_id))
+                        OR (d.target_type='acfun' AND (substr(d.external_id,1,2)<>'AC' OR length(d.external_id)<=2 OR substr(d.external_id,3) GLOB '*[^0-9]*'))
+                    ) LIMIT 1""").fetchone():
+                    raise UpgradeError("SQLite has unverified succeeded delivery receipt")
             if "collector_replay_runs" in tables and conn.execute(
                     "SELECT 1 FROM collector_replay_runs WHERE status NOT IN ('completed','failed','attention') LIMIT 1").fetchone():
                 raise UpgradeError("SQLite has an active or unknown replay")
@@ -190,18 +209,28 @@ def _backup_sqlite_database(source: Path, target: Path) -> str:
         raise UpgradeError("SQLite backup source is unavailable or unsafe")
     target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     uri = source.resolve(strict=True).as_uri() + "?mode=ro"
+    fd, tmp_name = tempfile.mkstemp(prefix=".gotorelay-db-", dir=target.parent)
+    os.close(fd)
+    tmp = Path(tmp_name)
     try:
-        with closing(sqlite3.connect(uri, uri=True, timeout=10)) as src, closing(sqlite3.connect(target)) as dst:
-            src.backup(dst)
-            result = [row[0] for row in dst.execute("PRAGMA integrity_check")]
-            if result != ["ok"]:
-                raise UpgradeError("SQLite backup integrity_check failed")
-    except sqlite3.Error as exc:
-        raise UpgradeError("SQLite runtime database backup failed") from exc
-    source_info = source.stat()
-    os.chmod(target, source_info.st_mode & 0o777)
-    if hasattr(os, "chown"):
-        os.chown(target, source_info.st_uid, source_info.st_gid)
+        try:
+            with closing(sqlite3.connect(uri, uri=True, timeout=10)) as src, closing(sqlite3.connect(tmp)) as dst:
+                src.backup(dst)
+                result = [row[0] for row in dst.execute("PRAGMA integrity_check")]
+                if result != ["ok"]:
+                    raise UpgradeError("SQLite backup integrity_check failed")
+                if dst.execute("PRAGMA foreign_key_check").fetchone():
+                    raise UpgradeError("SQLite backup foreign_key_check failed")
+        except sqlite3.Error as exc:
+            raise UpgradeError("SQLite runtime database backup failed") from exc
+        source_info = source.stat()
+        os.chmod(tmp, source_info.st_mode & 0o777)
+        if hasattr(os, "chown"):
+            os.chown(tmp, source_info.st_uid, source_info.st_gid)
+        os.replace(tmp, target)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
     return digest(target)
 
 
@@ -865,6 +894,12 @@ def rollback(root: Path, services, backup: Path, data_dir: Path | None = None, *
     else:
         require_rollback_compatible(records, accounts)
     pre_backup = _create_pre_rollback_backup(root, data_dir, prior, backup)
+    if sqlite_runtime:
+        post_backup_records, after_backup, _, _ = _load_ledger_and_accounts(root, data_dir, sqlite_runtime=True)
+        saved_rb = json.loads((pre_backup / "runtime-snapshot.json").read_text(encoding="utf-8"))
+        if after_backup != before_stop or saved_rb != {
+                k: v for k, v in post_backup_records.items() if k != "legacy_ledger_sha256"}:
+            raise UpgradeError(f"SQLite changed during pre-rollback backup; no code switched; pre-rollback backup at {pre_backup}")
     if services.active("tgbot.service"):
         services.stop("tgbot.service")
     try:

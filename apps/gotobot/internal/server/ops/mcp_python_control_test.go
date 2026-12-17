@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"gotobot/internal/server/mcpaction"
 	"gotobot/internal/scheduler/tasks"
+	"gotobot/internal/server/mcpaction"
 )
 
 func pythonControlFixture(t *testing.T) (*PythonMonitorControl, Source, string) {
@@ -221,6 +221,9 @@ func TestPythonMonitorControlClaimTimeoutIsUncertain(t *testing.T) {
 
 func TestPythonMonitorControlCrossLanguageOwnerFixture(t *testing.T) {
 	python, err := exec.LookPath("python")
+	if err != nil {
+		python, err = exec.LookPath("python3")
+	}
 	if err != nil {
 		t.Skip("python not available")
 	}

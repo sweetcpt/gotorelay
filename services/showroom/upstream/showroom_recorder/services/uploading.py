@@ -32,6 +32,8 @@ ACFUN_TITLE_LIMIT = 50
 ACFUN_DESCRIPTION_LIMIT = 1000
 ACFUN_TAG_LIMIT = 6
 ACFUN_CHANNEL_ID = 129
+ACFUN_MAX_COOKIE_BYTES = 1 * 1024 * 1024
+ACFUN_MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 ACFUN_TAGS = ["showroom"]
 BILI_UPOS_DEFAULT_CHUNK_SIZE = 10 * 1024 * 1024
 BILI_SOURCE_FINGERPRINT_CACHE = {}
@@ -260,7 +262,12 @@ class AcfunUploader:
             logging.error("AcFun cookie file not found: %s", cookie_path)
             return False
 
-        content = cookie_path.read_text(encoding="utf-8").strip()
+        with cookie_path.open("rb") as cookie_file:
+            raw = cookie_file.read(ACFUN_MAX_COOKIE_BYTES + 1)
+        if len(raw) > ACFUN_MAX_COOKIE_BYTES:
+            logging.error("AcFun cookie file exceeds size limit: %s", cookie_path)
+            return False
+        content = raw.decode("utf-8").strip()
         if not content:
             logging.error("AcFun cookie file is empty: %s", cookie_path)
             return False
@@ -288,13 +295,14 @@ class AcfunUploader:
 
     def test_login(self):
         try:
-            response = self.session.get(self.login_status_url, timeout=15)
+            response = self.session.get(self.login_status_url, stream=True, allow_redirects=False, timeout=15)
             if response.status_code != 200:
+                response.close()
                 logging.error("AcFun login check returned HTTP %s", response.status_code)
                 return False
 
             try:
-                payload = response.json()
+                payload = self._parse_json_response(response)
             except ValueError:
                 logging.error("AcFun account verification endpoint returned non-JSON response")
                 return False
@@ -302,6 +310,19 @@ class AcfunUploader:
             logging.error("failed to verify AcFun login: %s", exc)
             return False
         return isinstance(payload, dict) and payload.get("result") == 0
+
+    @staticmethod
+    def _parse_json_response(response):
+        raw = bytearray()
+        try:
+            response.raise_for_status()
+            for chunk in response.iter_content(chunk_size=65536):
+                if len(raw) + len(chunk) > ACFUN_MAX_RESPONSE_BYTES:
+                    raise RuntimeError("AcFun API response exceeds size limit")
+                raw.extend(chunk)
+            return json.loads(raw)
+        finally:
+            response.close()
 
     @staticmethod
     def _build_retry_session():
@@ -320,10 +341,9 @@ class AcfunUploader:
         response = self.session.post(
             self.token_url,
             data={"fileName": filename, "size": filesize, "template": "1"},
-            timeout=30,
+            stream=True, allow_redirects=False, timeout=30,
         )
-        response.raise_for_status()
-        payload = response.json()
+        payload = self._parse_json_response(response)
         task_id = payload.get("taskId")
         token = payload.get("token")
         upload_config = payload.get("uploadConfig", {})
@@ -346,10 +366,9 @@ class AcfunUploader:
                 "Accept": "*/*",
                 "Connection": "keep-alive",
             },
-            timeout=(30, 120),
+            stream=True, allow_redirects=False, timeout=(30, 120),
         )
-        response.raise_for_status()
-        payload = response.json()
+        payload = self._parse_json_response(response)
         if payload.get("result") != 1:
             raise RuntimeError(f"AcFun fragment upload failed: {payload}")
 
@@ -363,17 +382,15 @@ class AcfunUploader:
                 "Accept": "*/*",
                 "Connection": "keep-alive",
             },
-            timeout=(30, 60),
+            stream=True, allow_redirects=False, timeout=(30, 60),
         )
-        response.raise_for_status()
-        payload = response.json()
+        payload = self._parse_json_response(response)
         if payload.get("result") != 1:
             raise RuntimeError(f"AcFun complete upload failed: {payload}")
 
     def upload_finish(self, task_id):
-        response = self.session.post(self.finish_url, data={"taskId": task_id}, timeout=30)
-        response.raise_for_status()
-        payload = response.json()
+        response = self.session.post(self.finish_url, data={"taskId": task_id}, stream=True, allow_redirects=False, timeout=30)
+        payload = self._parse_json_response(response)
         if payload.get("result") != 0:
             raise RuntimeError(f"AcFun upload finish failed: {payload}")
 
@@ -389,10 +406,9 @@ class AcfunUploader:
                 "Origin": "https://member.acfun.cn",
                 "Referer": "https://member.acfun.cn/upload-video",
             },
-            timeout=30,
+            stream=True, allow_redirects=False, timeout=30,
         )
-        response.raise_for_status()
-        payload = response.json()
+        payload = self._parse_json_response(response)
         if payload.get("result") != 0 or not payload.get("videoId"):
             raise RuntimeError(f"AcFun create video failed: {payload}")
         self.upload_finish(video_key)
@@ -404,9 +420,8 @@ class AcfunUploader:
         if suffix not in {".jpg", ".jpeg", ".png", ".webp"}:
             suffix = ".jpg"
         file_name = f"{random.getrandbits(64):016x}{'.jpg' if suffix == '.jpeg' else suffix}"
-        response = self.session.post(self.qiniu_url, data={"fileName": file_name}, timeout=30)
-        response.raise_for_status()
-        payload = response.json()
+        response = self.session.post(self.qiniu_url, data={"fileName": file_name}, stream=True, allow_redirects=False, timeout=30)
+        payload = self._parse_json_response(response)
         token = payload.get("info", {}).get("token") if isinstance(payload, dict) else None
         if not token:
             raise RuntimeError(f"AcFun cover token failed: {payload}")
@@ -423,10 +438,9 @@ class AcfunUploader:
         response = self.session.post(
             self.cover_url,
             data={"bizFlag": "web-douga-cover", "token": token},
-            timeout=30,
+            stream=True, allow_redirects=False, timeout=30,
         )
-        response.raise_for_status()
-        payload = response.json()
+        payload = self._parse_json_response(response)
         cover_url = payload.get("url") if isinstance(payload, dict) else None
         if not cover_url:
             raise RuntimeError(f"AcFun cover url failed: {payload}")
@@ -496,10 +510,9 @@ class AcfunUploader:
                 "Origin": "https://member.acfun.cn",
                 "Referer": "https://member.acfun.cn/upload-video",
             },
-            timeout=30,
+            stream=True, allow_redirects=False, timeout=30,
         )
-        response.raise_for_status()
-        result = response.json()
+        result = self._parse_json_response(response)
         if result.get("result") == 0 and "dougaId" in result:
             logging.info("AcFun submit succeeded: ac%s", result["dougaId"])
             return True, {"ac_number": result["dougaId"], "title": title, "cover_url": cover_url}

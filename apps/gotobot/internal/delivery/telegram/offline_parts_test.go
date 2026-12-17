@@ -1,10 +1,17 @@
 package telegram
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"github.com/gotd/td/bin"
+	"github.com/gotd/td/telegram/message"
 	"github.com/gotd/td/tg"
+	"gotobot/internal/scheduler/tasks"
+	"image"
+	"image/color"
+	"image/png"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -66,5 +73,63 @@ func TestOfflineMTProtoParts(t *testing.T) {
 	}
 	if info, err := os.Stat(path); err != nil || info.Size() != size {
 		t.Fatal("lost source")
+	}
+}
+
+// localMockMTProtoTransport implements tg.Invoker so tests exercise the real
+// gotd/td uploader and message.Sender against an in-process mock without network I/O.
+type localMockMTProtoTransport struct {
+	failFirstPartInvalid atomic.Bool
+	smallParts           atomic.Int32
+	sentPhotos           atomic.Int32
+}
+
+func (m *localMockMTProtoTransport) Invoke(_ context.Context, in bin.Encoder, out bin.Decoder) error {
+	switch req := in.(type) {
+	case *tg.UploadSaveFilePartRequest:
+		if len(req.Bytes) == 0 {
+			return errors.New("empty file part rejected")
+		}
+		if m.failFirstPartInvalid.CompareAndSwap(true, false) {
+			return errors.New("rpcDoRequest: rpc error code 400: FILE_PARTS_INVALID")
+		}
+		m.smallParts.Add(1)
+		out.(*tg.BoolBox).Bool = &tg.BoolTrue{}
+		return nil
+	case *tg.MessagesSendMediaRequest:
+		if _, ok := req.Media.(*tg.InputMediaUploadedPhoto); ok {
+			m.sentPhotos.Add(1)
+		}
+		out.(*tg.UpdatesBox).Updates = &tg.Updates{}
+		return nil
+	default:
+		return fmt.Errorf("unexpected MTProto request %T", req)
+	}
+}
+
+func TestOfflineMTProtoResumeAfterInvalidPartsAndReplayCover(t *testing.T) {
+	dir := t.TempDir()
+	coverPath := filepath.Join(dir, "cover.png")
+	img := image.NewRGBA(image.Rect(0, 0, 16, 16))
+	img.Set(0, 0, color.RGBA{R: 255, A: 255})
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(coverPath, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	transport := &localMockMTProtoTransport{}
+	transport.failFirstPartInvalid.Store(true)
+	api := tg.NewClient(transport)
+	client := &Client{api: api, sender: message.NewSender(api)}
+
+	// Exercises real gotd/td uploader retry recovery on FILE_PARTS_INVALID + SendReplayMedia photo/cover path.
+	if err := client.SendReplayMedia(t.Context(), tasks.Target{Kind: tasks.PeerChat, ID: 1}, coverPath, "cover caption", false); err != nil {
+		t.Fatalf("SendReplayMedia failed after FILE_PARTS_INVALID retry: %v", err)
+	}
+	if transport.smallParts.Load() < 1 || transport.sentPhotos.Load() != 1 {
+		t.Fatalf("parts=%d sentPhotos=%d", transport.smallParts.Load(), transport.sentPhotos.Load())
 	}
 }

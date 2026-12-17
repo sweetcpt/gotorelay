@@ -1,3 +1,4 @@
+import json
 import logging
 import pathlib
 import sys
@@ -21,14 +22,19 @@ except ImportError as exc:
 
 class FakeResponse:
     def __init__(self, payload=None, text="", status_code=200):
-        self.payload = payload
-        self.text = text
+        self.content = text.encode() if text else json.dumps(payload).encode()
         self.status_code = status_code
+        self.closed = False
 
-    def json(self):
-        if isinstance(self.payload, Exception):
-            raise self.payload
-        return self.payload
+    def iter_content(self, chunk_size):
+        for offset in range(0, len(self.content), chunk_size):
+            yield self.content[offset:offset + chunk_size]
+
+    def raise_for_status(self):
+        pass
+
+    def close(self):
+        self.closed = True
 
 
 class VerificationUploader(uploading.UploadTask):
@@ -68,11 +74,11 @@ class AcFunUploadRecoveryTests(unittest.TestCase):
         uploader = uploading.AcfunUploader.__new__(uploading.AcfunUploader)
         uploader.session = mock.Mock()
         uploader.qiniu_url = uploader.cover_url = uploader.token_url = "fixture"
-        uploader.session.post.return_value.json.side_effect = [
+        uploader.session.post.side_effect = [FakeResponse(payload) for payload in (
             {"info": {"token": "fixture"}}, {"url": "fixture"},
             {"taskId": 1, "token": "fixture", "uploadConfig": {"partSize": -1}},
             {"taskId": 1, "token": "fixture", "uploadConfig": {"partSize": 1 << 34}},
-        ]
+        )]
         seen = []
         uploader.upload_chunk = lambda block, index, token: seen.append((index, len(block)))
         uploader.complete_upload = mock.Mock()
@@ -226,6 +232,35 @@ class AcFunUploadRecoveryTests(unittest.TestCase):
                 uploader.upload()
 
             self.assertEqual(uploader.remote_receipt, "ac123456")
+
+
+
+    def test_empty_video_and_empty_cover_rejected(self):
+        uploader = uploading.AcfunUploader.__new__(uploading.AcfunUploader)
+        uploader.session = mock.Mock()
+        uploader.qiniu_url = "fixture"
+        uploader.session.post.return_value = FakeResponse({"info": {"token": "fixture"}})
+        uploader.get_token = mock.Mock(return_value=(1, "fixture", 4))
+        uploader.upload_chunk = mock.Mock()
+        uploader.complete_upload = mock.Mock()
+        with tempfile.TemporaryDirectory() as temp:
+            empty_vid = pathlib.Path(temp) / "empty.mp4"
+            empty_vid.write_bytes(b"")
+            with self.assertRaisesRegex(ValueError, "empty"):
+                uploader.create_douga(str(empty_vid), "title", 1, "cover.png")
+            empty_cov = pathlib.Path(temp) / "empty.png"
+            empty_cov.write_bytes(b"")
+            with self.assertRaisesRegex(ValueError, "empty"):
+                uploader.upload_cover(str(empty_cov))
+        uploader.upload_chunk.assert_not_called()
+        uploader.complete_upload.assert_not_called()
+
+    def test_oversized_acfun_response_rejected(self):
+        resp = FakeResponse(payload={"result": 0})
+        resp.content = b"x" * (uploading.ACFUN_MAX_RESPONSE_BYTES + 1)
+        with self.assertRaisesRegex(RuntimeError, "size limit"):
+            uploading.AcfunUploader._parse_json_response(resp)
+        self.assertTrue(resp.closed)
 
 
 if __name__ == "__main__":

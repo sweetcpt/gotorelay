@@ -268,3 +268,145 @@ func TestUploadChunkedStageDiagnostics(t *testing.T) {
 		})
 	}
 }
+
+func TestUploadChunkedRejectsEmptyFileAndEmptyPart(t *testing.T) {
+	dir := t.TempDir()
+	emptyPath := filepath.Join(dir, "empty.bin")
+	if err := os.WriteFile(emptyPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(emptyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	info, _ := f.Stat()
+	c := NewClient(Config{Group: "group"})
+	if _, err := c.uploadChunked(t.Context(), Operation{Path: emptyPath, Type: "video"}, f, info); err == nil {
+		t.Fatal("expected empty file to be rejected")
+	}
+	if _, err := parseChunkParts(json.RawMessage(`[{"index":0,"block_size":"0","presigned_url":"https://upload.example/0"}]`), 0); err == nil {
+		t.Fatal("expected zero-size chunk part to be rejected")
+	}
+}
+
+func TestUploadChunkedRejectsLengthMutationNeverMerges(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		replacement []byte
+	}{
+		{name: "shrink", replacement: []byte("ab")},
+		{name: "grow", replacement: []byte("abcdefghijkl")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "video.bin")
+			if err := os.WriteFile(path, []byte("abcdefgh"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var mergedCalled bool
+			var baseURL string
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method + " " + r.URL.Path {
+				case "POST /v2/groups/group/upload_prepare":
+					w.Header().Set("Content-Type", "application/json")
+					io.WriteString(w, `{"upload_id":"u1","block_size":"4","parts":[{"index":0,"block_size":"4","presigned_url":"`+baseURL+`/part/0"},{"index":1,"block_size":"4","presigned_url":"`+baseURL+`/part/1"}]}`)
+				case "PUT /part/0":
+					_, _ = io.Copy(io.Discard, r.Body)
+					// Mutate the file length mid-upload before part 1 and merge.
+					_ = os.WriteFile(path, tc.replacement, 0o600)
+					w.WriteHeader(http.StatusOK)
+				case "PUT /part/1":
+					_, _ = io.Copy(io.Discard, r.Body)
+					w.WriteHeader(http.StatusOK)
+				case "POST /v2/groups/group/upload_part_finish":
+					w.Header().Set("Content-Type", "application/json")
+					io.WriteString(w, `{}`)
+				case "POST /v2/groups/group/files":
+					mergedCalled = true
+					w.Header().Set("Content-Type", "application/json")
+					io.WriteString(w, `{"file_info":"fi-bad"}`)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer s.Close()
+			baseURL = s.URL
+
+			f, err := os.Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			info, _ := f.Stat()
+			c := NewClient(Config{Group: "group"})
+			c.base = s.URL
+			c.token = "token"
+			c.expires = time.Now().Add(time.Hour)
+			c.http = s.Client()
+			if _, err := c.uploadChunked(t.Context(), Operation{Path: path, Type: "video"}, f, info); err == nil {
+				t.Fatalf("expected length mutation (%s) to fail", tc.name)
+			}
+			if mergedCalled {
+				t.Fatalf("merge endpoint was called despite file length mutation (%s)", tc.name)
+			}
+		})
+	}
+}
+
+func TestUploadChunkedResumesAfterTransientPartFailure(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "resume.bin")
+	if err := os.WriteFile(path, []byte("12345678"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var part1Attempts int
+	var baseURL string
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "POST /v2/groups/group/upload_prepare":
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"upload_id":"u-resume","block_size":"4","upload_config":{"retry_delay":"1s"},"parts":[{"index":0,"block_size":"4","presigned_url":"`+baseURL+`/part/0"},{"index":1,"block_size":"4","presigned_url":"`+baseURL+`/part/1"}]}`)
+		case "PUT /part/0":
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.WriteHeader(http.StatusOK)
+		case "PUT /part/1":
+			_, _ = io.Copy(io.Discard, r.Body)
+			part1Attempts++
+			if part1Attempts == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		case "POST /v2/groups/group/upload_part_finish":
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{}`)
+		case "POST /v2/groups/group/files":
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"file_info":"fi-resumed"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer s.Close()
+	baseURL = s.URL
+
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	info, _ := f.Stat()
+	c := NewClient(Config{Group: "group"})
+	c.base = s.URL
+	c.token = "token"
+	c.expires = time.Now().Add(time.Hour)
+	c.http = s.Client()
+	got, err := c.uploadChunked(t.Context(), Operation{Path: path, Type: "video"}, f, info)
+	if err != nil {
+		t.Fatalf("expected transient part failure to recover, got %v", err)
+	}
+	if got != "fi-resumed" || part1Attempts != 2 {
+		t.Fatalf("got=%q part1Attempts=%d", got, part1Attempts)
+	}
+}

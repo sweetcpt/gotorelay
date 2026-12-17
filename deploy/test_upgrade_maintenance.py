@@ -666,6 +666,97 @@ class MaintenanceTest(unittest.TestCase):
         self.assertFalse(self.services.active("showroom-recorder.service"))
         self.assertTrue(self.services.active("gotorelay-mcp.service"))
 
+    def test_sqlite_runtime_backup_sqlite_error_cleans_temp_and_keeps_go_and_recorders(self):
+        db = self.make_runtime_db()
+        target = self.root / "backup-fail/gotorelay.db"
+        with mock.patch.object(upgrade.sqlite3, "connect", side_effect=sqlite3.OperationalError("wal locked")):
+            with self.assertRaisesRegex(upgrade.UpgradeError, "backup failed"):
+                upgrade._backup_sqlite_database(db, target)
+        self.assertFalse(target.exists())
+        self.assertEqual(list(target.parent.glob(".gotorelay-db-*")), [])
+
+        # Active recorder blocks sqlite_runtime upgrade and rollback without stopping Go or killing recorder.
+        for recorder in ("showroom-recorder.service", "streamlink-recorder.service"):
+            with self.subTest(recorder=recorder):
+                self.services.states[recorder] = True
+                with mock.patch.object(self.services, "stop", wraps=self.services.stop) as stop:
+                    with self.assertRaisesRegex(upgrade.UpgradeError, "still active"):
+                        self.run_sqlite_upgrade()
+                    stop.assert_not_called()
+                self.assertTrue(self.services.active("tgbot.service"))
+                self.assertTrue(self.services.active(recorder))
+                self.services.states[recorder] = False
+
+    def test_sqlite_runtime_validates_per_target_receipt_and_orphaned_artifact(self):
+        db = self.ledger.parent / "gotorelay.db"
+        schema = Path(__file__).resolve().parents[1] / "apps/gotobot/internal/store/schema.sql"
+        with closing(sqlite3.connect(db)) as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.executescript(schema.read_text(encoding="utf-8"))
+            conn.execute(
+                "INSERT INTO tasks(id,dedupe_key,request_fingerprint,site,account,content_id,status,payload_json,queue_state,created_at,updated_at) "
+                "VALUES ('t1','dk1','fp1','x','a','c1','delivered','{}','completed',1,1)"
+            )
+            # Valid Bilibili receipt passes.
+            conn.execute(
+                "INSERT INTO task_deliveries(id,task_id,target_type,target_key,status,external_id,external_url,remote_state,receipt_at,updated_at) "
+                "VALUES ('d1','t1','bilibili','bili:1','succeeded','BV1234567890','https://www.bilibili.com/video/BV1234567890','0',100,100)"
+            )
+            conn.commit()
+        upgrade.sqlite_runtime_snapshot(db)
+
+        # Unverified Bilibili succeeded receipt (missing receipt_at / bad URL) is rejected.
+        with closing(sqlite3.connect(db)) as conn:
+            conn.execute("UPDATE task_deliveries SET external_url='https://bad.example' WHERE id='d1'")
+            conn.commit()
+        with self.assertRaisesRegex(upgrade.UpgradeError, "unverified succeeded delivery receipt"):
+            upgrade.sqlite_runtime_snapshot(db)
+
+        # Restore valid receipt, inject orphaned delivery on minimal table without FK enforcement.
+        with closing(sqlite3.connect(db)) as conn:
+            conn.execute("UPDATE task_deliveries SET external_url='https://www.bilibili.com/video/BV1234567890' WHERE id='d1'")
+            conn.execute("PRAGMA foreign_keys=OFF")
+            conn.execute("INSERT INTO task_artifacts(task_id,file_path) VALUES ('missing-task','/tmp/x.mp4')")
+            conn.commit()
+        with self.assertRaisesRegex(upgrade.UpgradeError, "foreign key|orphaned artifact"):
+            upgrade.sqlite_runtime_snapshot(db)
+
+    def test_sqlite_runtime_rollback_preserves_new_receipts_credentials_and_handles_rollback_failure(self):
+        db = self.make_runtime_db()
+        cred = self.root / "opt/tg-bot-go/state/session.json"
+        cred.write_text('{"token":"initial"}', encoding="utf-8")
+        backup = self.run_sqlite_upgrade()
+
+        # Simulate post-upgrade new receipt and rotated credential.
+        with closing(sqlite3.connect(db)) as conn:
+            conn.execute("INSERT INTO tasks(id,status,queue_state) VALUES ('post-upgrade','delivered','completed')")
+            conn.execute("INSERT INTO task_deliveries VALUES ('r2','post-upgrade','succeeded','new verified receipt')")
+            conn.commit()
+        cred.write_text('{"token":"rotated"}', encoding="utf-8")
+
+        # Concurrent DB change during pre-rollback backup aborts before stopping Go.
+        orig_backup = upgrade._backup_sqlite_database
+        def mutate_during_rb_backup(source, target):
+            res = orig_backup(source, target)
+            with closing(sqlite3.connect(db)) as conn:
+                conn.execute("UPDATE task_deliveries SET receipt='changed mid-backup' WHERE id='r2'")
+                conn.commit()
+            return res
+        with mock.patch.object(upgrade, "_backup_sqlite_database", side_effect=mutate_during_rb_backup),                 mock.patch.object(self.services, "stop", wraps=self.services.stop) as stop:
+            with self.assertRaisesRegex(upgrade.UpgradeError, "changed during pre-rollback backup"):
+                upgrade.rollback(self.root, self.services, backup, sqlite_runtime=True)
+            stop.assert_not_called()
+        self.assertTrue(self.services.active("tgbot.service"))
+
+        # Rollback restart failure still preserves latest DB, new receipts, and rotated credentials.
+        self.services.bad_health = True
+        with self.assertRaisesRegex(upgrade.UpgradeError, "rollback failed; latest data preserved in .*gotorelay-pre-rollback-"):
+            upgrade.rollback(self.root, self.services, backup, sqlite_runtime=True)
+        with closing(sqlite3.connect(db)) as conn:
+            self.assertEqual(conn.execute("SELECT receipt FROM task_deliveries WHERE id='r2'").fetchone()[0], "changed mid-backup")
+            self.assertEqual(conn.execute("SELECT status,receipt FROM task_deliveries WHERE id='r1'").fetchone(), ("uncertain", "raw receipt evidence"))
+        self.assertEqual(cred.read_text(encoding="utf-8"), '{"token":"rotated"}')
+
     def test_trusted_component_baseline_rejects_mismatched_companion(self):
         with mock.patch.object(upgrade, "verify", return_value={"commit": "a" * 40}), \
                 mock.patch.object(upgrade, "BASELINE_SHA256", self.expected), \

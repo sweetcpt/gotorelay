@@ -82,3 +82,59 @@ func TestProjectLegacyOpsAccountsRollsBackInvalidIdentity(t *testing.T) {
 		t.Fatalf("partial account projection: %#v err=%v", state, err)
 	}
 }
+
+func TestProjectLegacyOpsAccountsPreservesSameHandleAcrossPlatformsAndSwitches(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(ctx, filepath.Join(t.TempDir(), "gotorelay.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	path := filepath.Join(t.TempDir(), "ops-accounts.json")
+	legacy := `{"schema_version":4,"room_rules":{
+		"alice":{"room_key":"alice","source_platform":"showroom","telegram_enabled":true,"telegram_target_ids":["tg-1"],"tags":["sr"]},
+		"x:alice":{"room_key":"alice","source_platform":"x","telegram_enabled":false,"bilibili_enabled":true,"tags":["x-tag"]},
+		"instagram:alice":{"room_key":"alice","source_platform":"instagram","telegram_enabled":true,"openlist_enabled":true,"tags":["ig-tag"]}
+	},"integrations":{"telegram":{"platform":"telegram","enabled":true},"bilibili":{"platform":"bilibili","enabled":false},"acfun":{"platform":"acfun","enabled":false}}}`
+	if err := os.WriteFile(path, []byte(legacy), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.StageLegacy(ctx, []LegacySource{{Kind: LegacyOpsAccounts, Path: path}}); err != nil {
+		t.Fatal(err)
+	}
+	if count, err := db.ProjectLegacyOpsAccounts(ctx); err != nil || count != 1 {
+		t.Fatalf("first projection count=%d err=%v", count, err)
+	}
+	// Repeat projection is idempotent.
+	if count, err := db.ProjectLegacyOpsAccounts(ctx); err != nil || count != 1 {
+		t.Fatalf("second projection count=%d err=%v", count, err)
+	}
+	state, err := db.LoadOpsAccountState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state.RoomRules) != 3 {
+		t.Fatalf("expected 3 rules across platforms, got %d: %#v", len(state.RoomRules), state.RoomRules)
+	}
+	byPlatform := map[string]OpsRoomRuleRow{}
+	for _, r := range state.RoomRules {
+		byPlatform[r.SourcePlatform] = r
+	}
+	if byPlatform["showroom"].RoomKey != "alice" || !byPlatform["showroom"].TelegramEnabled || len(byPlatform["showroom"].Tags) != 1 || byPlatform["showroom"].Tags[0] != "sr" {
+		t.Fatalf("showroom rule corrupted: %#v", byPlatform["showroom"])
+	}
+	if byPlatform["x"].RoomKey != "alice" || byPlatform["x"].TelegramEnabled || !byPlatform["x"].BilibiliEnabled || len(byPlatform["x"].Tags) != 1 || byPlatform["x"].Tags[0] != "x-tag" {
+		t.Fatalf("x rule corrupted: %#v", byPlatform["x"])
+	}
+	if byPlatform["instagram"].RoomKey != "alice" || !byPlatform["instagram"].OpenListEnabled || len(byPlatform["instagram"].Tags) != 1 || byPlatform["instagram"].Tags[0] != "ig-tag" {
+		t.Fatalf("instagram rule corrupted: %#v", byPlatform["instagram"])
+	}
+	// Re-persisting via runtime ReplaceOpsAccountState keeps all 3 rules and integration switches intact.
+	if err := db.ReplaceOpsAccountState(state); err != nil {
+		t.Fatalf("runtime replace failed: %v", err)
+	}
+	reloaded, err := db.LoadOpsAccountState()
+	if err != nil || len(reloaded.RoomRules) != 3 || len(reloaded.Integrations) != 3 {
+		t.Fatalf("reloaded rules=%d integrations=%d err=%v", len(reloaded.RoomRules), len(reloaded.Integrations), err)
+	}
+}

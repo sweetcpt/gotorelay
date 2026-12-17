@@ -143,7 +143,12 @@ func (s *Store) ProjectLegacyOpsAccounts(ctx context.Context) (int, error) {
 	sort.Slice(state.Accounts, func(i, j int) bool { return state.Accounts[i].ID < state.Accounts[j].ID })
 	sort.Slice(state.TelegramTargets, func(i, j int) bool { return state.TelegramTargets[i].ID < state.TelegramTargets[j].ID })
 	sort.Slice(state.OpenListTargets, func(i, j int) bool { return state.OpenListTargets[i].ID < state.OpenListTargets[j].ID })
-	sort.Slice(state.RoomRules, func(i, j int) bool { return state.RoomRules[i].RoomKey < state.RoomRules[j].RoomKey })
+	sort.Slice(state.RoomRules, func(i, j int) bool {
+		if state.RoomRules[i].SourcePlatform == state.RoomRules[j].SourcePlatform {
+			return state.RoomRules[i].RoomKey < state.RoomRules[j].RoomKey
+		}
+		return state.RoomRules[i].SourcePlatform < state.RoomRules[j].SourcePlatform
+	})
 	sort.Slice(state.NotificationRules, func(i, j int) bool { return state.NotificationRules[i].ID < state.NotificationRules[j].ID })
 	sort.Slice(state.Integrations, func(i, j int) bool { return state.Integrations[i].Platform < state.Integrations[j].Platform })
 	if err := replaceOpsAccountStateTx(ctx, tx, state); err != nil {

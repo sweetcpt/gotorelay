@@ -397,7 +397,7 @@ UNION SELECT task_id FROM task_artifacts WHERE cleanup_claimed_at>0 AND cleaned_
 			// A quarantined task needs no new recovery event. Rewriting it
 			// would change audit timestamps and regenerate artifact IDs.
 			if !interrupted && record.Status == tasks.StatusFailed && record.Queue.State == tasks.QueueBlocked &&
-				record.Queue.LeaseUntil.IsZero() && record.Error == reason && record.Queue.LastError == reason {
+				record.Queue.LeaseUntil.IsZero() {
 				blocked++
 				continue
 			}

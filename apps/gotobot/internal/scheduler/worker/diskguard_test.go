@@ -335,3 +335,55 @@ func TestCriticalDiskStopsDownloadBeforeNotifying(t *testing.T) {
 	}
 	close(noticeRelease)
 }
+
+func TestDiskGuardManagementAlertAndAdmissionThresholds(t *testing.T) {
+	const gib = int64(1) << 30
+	cases := []struct {
+		name      string
+		free      int64
+		wantPause bool
+		wantWarn  bool
+	}{
+		{name: "at_10GiB_no_alert_admitted", free: 10 * gib, wantPause: false, wantWarn: false},
+		{name: "below_10GiB_alert_only_admitted", free: 10*gib - 1, wantPause: false, wantWarn: true},
+		{name: "at_5GiB_alert_only_admitted", free: 5 * gib, wantPause: false, wantWarn: true},
+		{name: "at_1GiB_alert_only_admitted", free: 1 * gib, wantPause: false, wantWarn: true},
+		{name: "below_1GiB_alert_and_paused", free: 1*gib - 1, wantPause: true, wantWarn: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			ledger, err := tasks.NewLedger(filepath.Join(root, "ledger.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			task := tasks.Task{ID: tc.name, Kind: tasks.KindGet, URL: "https://example.test/v", Target: tasks.Target{Kind: tasks.PeerChannel, ID: 1}}
+			if _, _, err := ledger.CreateOrGet(tasks.RecordForTask(task, "telegram", true)); err != nil {
+				t.Fatal(err)
+			}
+			orig := freeDiskBytesFn
+			freeDiskBytesFn = func(string) int64 { return tc.free }
+			defer func() { freeDiskBytesFn = orig }()
+
+			var notices []string
+			w := &Worker{ledger: ledger, scheduler: &recordingScheduler{}}
+			w.SetDiskNotice(func(_ context.Context, msg string) error {
+				notices = append(notices, msg)
+				return nil
+			})
+			paused := w.applyDiskGuard(context.Background(), task, filepath.Join(root, "new-temp"))
+			if paused != tc.wantPause {
+				t.Fatalf("free=%d paused=%v, want %v", tc.free, paused, tc.wantPause)
+			}
+			has10GiBAlert := false
+			for _, n := range notices {
+				if strings.Contains(n, "10 GiB") {
+					has10GiBAlert = true
+				}
+			}
+			if has10GiBAlert != tc.wantWarn {
+				t.Fatalf("free=%d 10 GiB alert=%v (notices=%v), want %v", tc.free, has10GiBAlert, notices, tc.wantWarn)
+			}
+		})
+	}
+}

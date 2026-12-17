@@ -244,7 +244,7 @@ func (c *Client) putChunk(ctx context.Context, part chunkPart, f *os.File, offse
 // uploadChunked uploads a media file through QQ's prepare/part-finish/merge flow.
 // It never asks QQ to publish the media as part of the upload.
 func (c *Client) uploadChunked(ctx context.Context, o Operation, f *os.File, info os.FileInfo) (string, error) {
-	if f == nil || info == nil || !info.Mode().IsRegular() || info.Size() < 0 || info.Size() > qqMaxChunkedUpload {
+	if f == nil || info == nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > qqMaxChunkedUpload {
 		return "", &RejectedError{Stage: "media size or type"}
 	}
 	name := filepath.Base(o.Path)
@@ -301,6 +301,10 @@ func (c *Client) uploadChunked(ctx context.Context, o Operation, f *os.File, inf
 			return "", chunkStageError("finish", err)
 		}
 		offset += part.Size
+	}
+	curInfo, statErr := f.Stat()
+	if statErr != nil || !curInfo.Mode().IsRegular() || curInfo.Size() != info.Size() {
+		return "", &RejectedError{Stage: "media size changed"}
 	}
 	mergeBody, _ := json.Marshal(map[string]any{"file_type": fileType(o.Type), "file_name": name, "upload_id": uploadID, "srv_send_msg": false})
 	merged, err := c.api(ctx, "upload", "/files", bytes.NewReader(mergeBody), int64(len(mergeBody)))

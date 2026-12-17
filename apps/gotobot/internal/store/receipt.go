@@ -81,7 +81,7 @@ func (s *Store) RecordSuccess(ctx context.Context, id string, receipt Receipt, r
 		return errors.New("reconciliation requires an uncertain delivery")
 	}
 	now := time.Now().UTC().Unix()
-	_, err = tx.ExecContext(ctx, `UPDATE task_deliveries SET status='succeeded',external_id=?,external_url=?,remote_state=?,receipt_at=?,reconciled_by=?,updated_at=? WHERE id=?`, receipt.ExternalID, receipt.ExternalURL, receipt.RemoteState, receipt.VerifiedAt, receipt.ReconciledBy, now, id)
+	_, err = tx.ExecContext(ctx, `UPDATE task_deliveries SET status='succeeded',external_id=?,external_url=?,remote_state=?,receipt_at=?,reconciled_by=?,error_code='',error_msg='',updated_at=? WHERE id=?`, receipt.ExternalID, receipt.ExternalURL, receipt.RemoteState, receipt.VerifiedAt, receipt.ReconciledBy, now, id)
 	if err != nil {
 		return err
 	}
