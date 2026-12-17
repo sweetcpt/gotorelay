@@ -144,13 +144,43 @@ class AcceptanceRunnerTests(unittest.TestCase):
         repo_root = Path(__file__).resolve().parents[1]
         ci_text = (repo_root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         sec_text = (repo_root / ".github/workflows/security.yml").read_text(encoding="utf-8")
-        for suite in ("go", "data", "release", "sqlite", "go-race", "python", "pipeline", "webui", "mcp", "security", "docker"):
+        for suite in ("go", "data", "release", "sqlite", "go-race", "python", "webui", "mcp", "docker"):
             self.assertIn(f"--suite {suite}", ci_text)
         self.assertNotIn("continue-on-error: true", ci_text)
+        self.assertNotIn("--suite pipeline", ci_text)  # covered by Go/Python discovery below
+        self.assertNotIn("--suite security", ci_text)  # Security checks owns this scan
+        self.assertIn("tools/ci_scope.py", ci_text)
         self.assertIn("tools/security_scan.py", sec_text)
         self.assertIn("working-directory: apps/mcp", sec_text)
         self.assertIn("working-directory: apps/mcp/poc", sec_text)
         self.assertEqual(run_acceptance.RACE_PACKAGES, ("./...",))
+
+    def test_pipeline_cases_are_covered_by_normal_component_runs(self) -> None:
+        repo = Path(__file__).resolve().parents[1]
+        args = run_acceptance.build_parser().parse_args(["--suite", "pipeline"])
+        runner = run_acceptance.AcceptanceRunner(repo, self.base / "pipeline-coverage", args)
+        self.addCleanup(runner.cleanup)
+        with mock.patch.object(runner, "_run_cmd") as calls:
+            calls.return_value.status = "PASS"
+            self.assertTrue(runner.suite_pipeline())
+            plan = list(calls.call_args_list)
+            calls.reset_mock()
+            self.assertTrue(runner.suite_go())
+            go_plan = list(calls.call_args_list)
+        for call in plan:
+            command = call.args[2]
+            if command[0] == "go":
+                self.assertEqual(command[:4], ["go", "-C", "apps/gotobot", "test"])
+                self.assertTrue(any(c.args[2][:4] == command[:4] and "./..." in c.args[2]
+                                    for c in go_plan))
+                continue
+            component = call.kwargs["cwd"].relative_to(repo).as_posix()
+            self.assertIn(component, run_acceptance.PYTHON_COMPONENTS)
+            self.assertIn("unittest", command)
+            for filename in command[command.index("-v") + 1:]:
+                self.assertTrue(filename.startswith("test_") or filename.endswith("_test.py"))
+                self.assertTrue((repo / component / filename).is_file())
+            self.assertTrue(call.kwargs["expect_unittest"])
 
     def test_release_checks_build_data_binary(self) -> None:
         repo = self.base / "release-source"

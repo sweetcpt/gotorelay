@@ -270,7 +270,22 @@ python -B tools/run_acceptance.py --suite go --suite python --suite pipeline --s
 
 On a Linux host with an isolated Docker Engine, run `python -B tools/run_acceptance.py --suite docker`. The suite builds the repository Dockerfile, verifies HTTP health inside a loopback-only container namespace, replaces the container while keeping its named volume, and restores a verified backup into a fresh named volume. Its synthetic Telegram proxy discards input and has no external network.
 
-An authorized push of an independently exported `review/rc-*` branch runs the CI and Security workflows. The Linux job uploads the local build archive and SHA-256 alongside the release report. The Docker job uploads its acceptance report. Release publication remains a separate workflow.
+Routine pull requests and branch pushes always run Go (Linux/Windows), Python
+component tests (including delivery integration), WebUI, and Security checks.
+The [CI scope policy](../tools/ci_scope.py) adds race for Go changes, MCP/OAuth
+for changes affecting that interface, and Docker or release rehearsal for
+deployment and packaging changes. Unknown changes or unavailable history run
+everything. This avoids rerunning the pipeline subset in a separate step:
+its Go and Python cases are still covered by component discovery.
+A `review/rc-*` push or manual CI dispatch runs all suites; only the manual
+full run on the exact `master` commit satisfies the release gate.
+
+Before publishing, run **Actions → CI → Run workflow** on `master` and wait for
+all jobs to finish. **Build and release** requires that full CI run and passing
+Security checks for the exact same `master` commit, then builds and verifies the
+immutable archive. A normal push does not publish or deploy. If `master` moves,
+rerun full CI for the new commit. The Linux full job keeps the rehearsal artifact
+and its checksum; Docker retains its acceptance report.
 
 All temporary artifacts and binaries are isolated under a per-run temp root and removed on exit (pass, fail, or abnormal exception). Sanitized summaries (`summary.json`, `summary.md` recording Git SHA, exit codes, executed items, and explicit skip reasons) and redacted failure logs (`failures/*.log`) are written outside the checkout (`$TEMP/gotorelay-acceptance-reports/...` by default or `--report-dir`). Unselected suites and gated sub-checks are recorded in `skipped_items` with explicit reasons, zero discovered tests fail closed, and missing prerequisites fail rather than silently skipping. The `go-race` suite runs `-race` across `./...` in both `apps/gotobot` and `apps/mcp`, so new Go packages are covered automatically.
 
