@@ -8,8 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
+
+	"gotobot/internal/media"
 )
 
 type LegacySource struct {
@@ -35,7 +36,7 @@ func (s *Store) StageLegacy(ctx context.Context, sources []LegacySource) (map[Le
 			return nil, fmt.Errorf("duplicate legacy source kind %q", source.Kind)
 		}
 		counts[source.Kind] = 0
-		digest, err := hashLegacySource(source.Path)
+		digest, err := hashLegacySource(ctx, source.Path)
 		if err != nil {
 			return nil, err
 		}
@@ -83,7 +84,7 @@ func (s *Store) StageLegacy(ctx context.Context, sources []LegacySource) (map[Le
 		if inserted != counts[source.Kind] {
 			return nil, fmt.Errorf("legacy source kind %q count mismatch", source.Kind)
 		}
-		digestAfter, err := hashLegacySource(source.Path)
+		digestAfter, err := hashLegacySource(ctx, source.Path)
 		if err != nil {
 			return nil, err
 		}
@@ -100,14 +101,14 @@ func (s *Store) StageLegacy(ctx context.Context, sources []LegacySource) (map[Le
 	return counts, nil
 }
 
-func hashLegacySource(path string) (string, error) {
+func hashLegacySource(ctx context.Context, path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
+	if _, err := media.CopyStream(ctx, h, f); err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
@@ -116,7 +117,7 @@ func hashLegacySource(path string) (string, error) {
 // VerifyLegacySource only reads migration evidence. Startup must never stage
 // a changed file over an already active runtime.
 func (s *Store) VerifyLegacySource(ctx context.Context, source LegacySource) error {
-	digest, err := hashLegacySource(source.Path)
+	digest, err := hashLegacySource(ctx, source.Path)
 	if err != nil {
 		return err
 	}

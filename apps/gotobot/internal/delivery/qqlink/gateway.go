@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"log"
 	"net/http"
 	"strings"
@@ -14,6 +13,8 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
+
+	"gotobot/internal/media"
 )
 
 // Gateway keeps the official bot service online. Incoming group content is
@@ -92,7 +93,7 @@ func (g *Gateway) connect(parent context.Context) error {
 	var info struct {
 		URL string `json:"url"`
 	}
-	decodeErr := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&info)
+	decodeErr := media.DecodeAPIResponse(resp.Body, &info)
 	resp.Body.Close()
 	authCancel()
 	if resp.StatusCode != 200 || decodeErr != nil || (!strings.HasPrefix(info.URL, "wss://") && !(g.allowTestWS && strings.HasPrefix(info.URL, "ws://127.0.0.1:"))) {

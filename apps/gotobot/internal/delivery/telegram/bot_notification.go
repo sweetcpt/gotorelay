@@ -6,13 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"regexp"
 	"strings"
 	"time"
 
 	"gotobot/internal/scheduler/tasks"
+
+	"gotobot/internal/media"
 )
 
 var (
@@ -70,7 +71,7 @@ func sendBotNotification(ctx context.Context, client *http.Client, token string,
 			} `json:"chat"`
 		} `json:"result"`
 	}
-	if err := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&receipt); err != nil ||
+	if err := media.DecodeAPIResponse(response.Body, &receipt); err != nil ||
 		!receipt.OK || receipt.Result.MessageID <= 0 || receipt.Result.Chat.ID != chatID {
 		return errors.New("Telegram Bot API notification has no matching message receipt")
 	}

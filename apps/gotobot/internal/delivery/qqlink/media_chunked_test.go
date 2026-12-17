@@ -151,10 +151,18 @@ func TestMediaHashesRejectShortRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	if _, _, _, err := hashMedia(f, 4); err == nil {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, _, _, err := hashMedia(ctx, f, 1); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled hash: %v", err)
+	}
+	if _, err := md5Section(ctx, f, 0, 1); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled part hash: %v", err)
+	}
+	if _, _, _, err := hashMedia(t.Context(), f, 4); err == nil {
 		t.Fatal("hashMedia accepted a truncated section")
 	}
-	if _, err := md5Section(f, 0, 4); err == nil {
+	if _, err := md5Section(t.Context(), f, 0, 4); err == nil {
 		t.Fatal("md5Section accepted a truncated section")
 	}
 }

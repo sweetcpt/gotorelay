@@ -1,6 +1,7 @@
 package datadir
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -12,6 +13,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"gotobot/internal/media"
 )
 
 // Migration categories. Every runtime file belongs to exactly one category so
@@ -781,7 +784,7 @@ func copyFileStable(src, dst string, mode os.FileMode, expectedHash string) (int
 		return 0, err
 	}
 	defer sourceFile.Close()
-	written, err := io.Copy(io.MultiWriter(tmp, hasher), sourceFile)
+	written, err := media.CopyStream(context.Background(), io.MultiWriter(tmp, hasher), sourceFile)
 	if err != nil {
 		return 0, err
 	}
@@ -851,7 +854,7 @@ func fileSHA256(path string) (string, error) {
 	}
 	defer file.Close()
 	hasher := sha256.New()
-	if _, err := io.Copy(hasher, file); err != nil {
+	if _, err := media.CopyStream(context.Background(), hasher, file); err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(hasher.Sum(nil)), nil

@@ -17,6 +17,8 @@ import (
 	"sort"
 	"strconv"
 	"time"
+
+	"gotobot/internal/media"
 )
 
 const (
@@ -99,11 +101,11 @@ func rawStringOrInt(raw json.RawMessage) (int64, error) {
 	return 0, errors.New("invalid upload integer")
 }
 
-func hashMedia(f *os.File, size int64) (md5Hex, sha1Hex, md510mHex string, err error) {
+func hashMedia(ctx context.Context, f *os.File, size int64) (md5Hex, sha1Hex, md510mHex string, err error) {
 	m := md5.New()
 	s := sha1.New()
 	var n int64
-	if n, err = io.Copy(io.MultiWriter(m, s), io.NewSectionReader(f, 0, size)); err != nil || n != size {
+	if n, err = media.CopyStream(ctx, io.MultiWriter(m, s), io.NewSectionReader(f, 0, size)); err != nil || n != size {
 		if err == nil {
 			err = io.ErrUnexpectedEOF
 		}
@@ -114,7 +116,7 @@ func hashMedia(f *os.File, size int64) (md5Hex, sha1Hex, md510mHex string, err e
 		prefix = qqMD510MLimit
 	}
 	m10 := md5.New()
-	if n, err = io.Copy(m10, io.NewSectionReader(f, 0, prefix)); err != nil || n != prefix {
+	if n, err = media.CopyStream(ctx, m10, io.NewSectionReader(f, 0, prefix)); err != nil || n != prefix {
 		if err == nil {
 			err = io.ErrUnexpectedEOF
 		}
@@ -254,7 +256,7 @@ func (c *Client) uploadChunked(ctx context.Context, o Operation, f *os.File, inf
 		return "", err
 	}
 	defer release()
-	md5Hex, sha1Hex, md510mHex, err := hashMedia(f, info.Size())
+	md5Hex, sha1Hex, md510mHex, err := hashMedia(ctx, f, info.Size())
 	if err != nil {
 		return "", &RejectedError{Stage: "media read"}
 	}
@@ -290,7 +292,7 @@ func (c *Client) uploadChunked(ctx context.Context, o Operation, f *os.File, inf
 		if err := c.putChunk(ctx, part, f, offset, retry); err != nil {
 			return "", chunkStageError("part", err)
 		}
-		partMD5, readErr := md5Section(f, offset, part.Size)
+		partMD5, readErr := md5Section(ctx, f, offset, part.Size)
 		if readErr != nil {
 			return "", &RejectedError{Stage: "media read"}
 		}
@@ -313,9 +315,9 @@ func (c *Client) uploadChunked(ctx context.Context, o Operation, f *os.File, inf
 	return fileInfo, nil
 }
 
-func md5Section(f *os.File, offset, size int64) (string, error) {
+func md5Section(ctx context.Context, f *os.File, offset, size int64) (string, error) {
 	h := md5.New()
-	if n, err := io.Copy(h, io.NewSectionReader(f, offset, size)); err != nil {
+	if n, err := media.CopyStream(ctx, h, io.NewSectionReader(f, offset, size)); err != nil {
 		return "", err
 	} else if n != size {
 		return "", io.ErrUnexpectedEOF

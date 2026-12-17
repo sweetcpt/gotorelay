@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"gotobot/internal/media"
 )
 
 // RejectedError denotes a confirmed pre-publication failure, safe to retry.
@@ -64,7 +66,7 @@ func (c *Client) GroupProactiveAllowed(ctx context.Context) (bool, error) {
 	var state struct {
 		Allowed bool `json:"allow_proactive_msg"`
 	}
-	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&state) != nil {
+	if resp.StatusCode != http.StatusOK || media.DecodeAPIResponse(resp.Body, &state) != nil {
 		if resp.StatusCode == http.StatusUnauthorized {
 			c.token = ""
 		}
@@ -95,7 +97,7 @@ func (c *Client) authenticate(ctx context.Context) error {
 		Expiry json.RawMessage `json:"expires_in"`
 		Code   int             `json:"code"`
 	}
-	if json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&result) != nil || resp.StatusCode != 200 || result.Token == "" {
+	if media.DecodeAPIResponse(resp.Body, &result) != nil || resp.StatusCode != 200 || result.Token == "" {
 		return &RejectedError{Stage: "auth", HTTP: resp.StatusCode, Code: result.Code}
 	}
 	var seconds int64
@@ -145,7 +147,7 @@ func (c *Client) api(ctx context.Context, stage, endpoint string, body io.Reader
 	}
 	defer resp.Body.Close()
 	var data map[string]json.RawMessage
-	decodeErr := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&data)
+	decodeErr := media.DecodeAPIResponse(resp.Body, &data)
 	var code int
 	if decodeErr == nil {
 		if raw := bytes.TrimSpace(data["code"]); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
@@ -216,7 +218,7 @@ func (c *Client) upload(ctx context.Context, o Operation) (string, error) {
 		_, err := io.WriteString(w, prefix)
 		if err == nil {
 			encoder := base64.NewEncoder(base64.StdEncoding, w)
-			_, err = io.Copy(encoder, f)
+			_, err = media.CopyStream(ctx, encoder, f)
 			closeErr := encoder.Close()
 			if err == nil {
 				err = closeErr

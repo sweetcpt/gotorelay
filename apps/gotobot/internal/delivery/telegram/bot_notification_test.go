@@ -43,6 +43,8 @@ func TestBotNotificationRequiresReceiptAndDoesNotRetry(t *testing.T) {
 		wantError  bool
 	}{
 		{name: "success", body: `{"ok":true,"result":{"message_id":1,"chat":{"id":-1000000001234}}}`},
+		{name: "second JSON", body: `{"ok":true,"result":{"message_id":1,"chat":{"id":-1000000001234}}} {}`, wantError: true},
+		{name: "oversized", body: `{"ok":true,"result":{"message_id":1,"chat":{"id":-1000000001234}}}` + strings.Repeat(" ", 1<<20), wantError: true},
 		{name: "wrong chat", body: `{"ok":true,"result":{"message_id":1,"chat":{"id":-1000000002345}}}`, wantError: true},
 		{name: "no message ID", body: `{"ok":true,"result":{"chat":{"id":-1000000001234}}}`, wantError: true},
 		{name: "connection lost", networkErr: true, wantError: true},

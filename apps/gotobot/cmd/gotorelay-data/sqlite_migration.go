@@ -9,7 +9,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -188,7 +187,7 @@ func verifyCompletedMigration(ctx context.Context, path string, sources []store.
 			return nil, err
 		}
 		h := sha256.New()
-		_, copyErr := io.Copy(h, f)
+		_, copyErr := media.CopyStream(ctx, h, f)
 		if err := errors.Join(copyErr, f.Close()); err != nil {
 			return nil, err
 		}

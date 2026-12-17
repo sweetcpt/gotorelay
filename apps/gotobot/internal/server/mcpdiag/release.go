@@ -1,6 +1,7 @@
 package mcpdiag
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -13,6 +14,8 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+
+	"gotobot/internal/media"
 )
 
 const (
@@ -109,7 +112,7 @@ func executableSHA(path string) (string, error) {
 		return "", errors.New("invalid running executable")
 	}
 	h := sha256.New()
-	n, err := io.Copy(h, io.LimitReader(f, maxExecutableBytes+1))
+	n, err := media.CopyStream(context.Background(), h, io.LimitReader(f, maxExecutableBytes+1))
 	if err != nil || n > maxExecutableBytes || n != st.Size() {
 		return "", errors.New("running executable unreadable or changed")
 	}

@@ -46,7 +46,7 @@ func request(ctx context.Context, method, url, token string, payload any, out an
 	if resp.StatusCode != 200 {
 		return fmt.Errorf("API HTTP %d", resp.StatusCode)
 	}
-	return json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out)
+	return media.DecodeAPIResponse(resp.Body, out)
 }
 
 func save(path string, cfg map[string]any) error {

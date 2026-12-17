@@ -115,7 +115,7 @@ func copySnapshotFile(ctx context.Context, source, destination string) error {
 	if after.Size() != opened.Size() || !after.ModTime().Equal(opened.ModTime()) {
 		return errors.New("source changed during copy")
 	}
-	digest, err := hashLegacySource(source)
+	digest, err := hashLegacySource(ctx, source)
 	if err != nil {
 		return err
 	}
@@ -129,7 +129,7 @@ func copySnapshotFile(ctx context.Context, source, destination string) error {
 	if !finalInfo.Mode().IsRegular() || !os.SameFile(opened, finalInfo) {
 		return errors.New("source replaced during copy")
 	}
-	backupDigest, err := hashLegacySource(destination)
+	backupDigest, err := hashLegacySource(ctx, destination)
 	if err != nil {
 		return err
 	}

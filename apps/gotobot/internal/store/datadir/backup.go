@@ -1,6 +1,7 @@
 package datadir
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -809,7 +810,7 @@ func snapshotCopyFile(src, dst string, mode os.FileMode) (BackupFile, error) {
 
 func copyHash(dst io.Writer, src io.Reader) (string, int64, error) {
 	hasher := newSHA256()
-	written, err := io.Copy(io.MultiWriter(dst, hasher), src)
+	written, err := media.CopyStream(context.Background(), io.MultiWriter(dst, hasher), src)
 	if err != nil {
 		return "", 0, err
 	}

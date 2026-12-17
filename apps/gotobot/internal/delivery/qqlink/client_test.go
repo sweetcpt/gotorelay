@@ -145,6 +145,8 @@ func TestMalformedCodeOrReceiptNeverTreatedAsSuccess(t *testing.T) {
 		switch r.URL.Path {
 		case "/token":
 			_, _ = w.Write([]byte(`{"access_token":"test-token","expires_in":7200}`))
+		case "/v2/groups/too-large/messages":
+			_, _ = w.Write([]byte(`{"id":"receipt-1"}` + strings.Repeat(" ", 1<<20)))
 		case "/v2/groups/bad-code/messages":
 			_, _ = w.Write([]byte(`{"code":"not-an-int","id":"receipt-1"}`))
 		case "/v2/groups/bad-id/messages":
@@ -154,6 +156,14 @@ func TestMalformedCodeOrReceiptNeverTreatedAsSuccess(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
+
+	c := NewClient(Config{AppID: "app", Secret: "secret", Group: "too-large"})
+	c.base = srv.URL
+	c.authURL = srv.URL + "/token"
+	var rejected *RejectedError
+	if _, err := c.Send(t.Context(), Operation{Text: "hi"}); err == nil || errors.As(err, &rejected) {
+		t.Fatalf("oversized HTTP 200 must stay uncertain, got %v", err)
+	}
 
 	c1 := NewClient(Config{AppID: "app", Secret: "secret", Group: "bad-code"})
 	c1.base = srv.URL

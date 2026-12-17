@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Telegram 通知与 QQ 接口校验完整 JSON 响应，拒绝超过 1 MiB 或包含额外内容的回执。QQ 媒体哈希计算可随任务取消，迁移及备份复用缓冲区。
+
 - Instagram 原生采集的三次启动测试现可在 Windows 和 Linux 上使用同一个离线 CLI 测试程序。
 
 - SQLite 在停机前完成在线备份。备份失败或期间有新写入时，保留旧进程运行并中止升级。
