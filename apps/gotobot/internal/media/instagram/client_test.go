@@ -104,3 +104,36 @@ func TestPublicOptInStripsTrackingAndRejectsUnsupportedPaths(t *testing.T) {
 		}
 	}
 }
+
+func TestIndownMixedCarouselKeepsDocumentOrder(t *testing.T) {
+	const imgA = "https://scontent.cdninstagram.com/first.jpg"
+	const imgB = "https://scontent.cdninstagram.com/last.jpg"
+	const vid = "https://scontent.cdninstagram.com/middle.mp4"
+	const alt = "https://scontent.cdninstagram.com/middle-alt.mp4"
+	const cover = "https://scontent.cdninstagram.com/cover.jpg"
+	const mixed = `<div><a href="` + imgA + `">Download photo</a></div>
+ <div><video poster="` + cover + `"><source src="` + vid + `"><source src="` + alt + `"></video>
+ <a href="` + cover + `">Download thumbnail</a><a href="` + vid + `">Download video</a></div>
+ <div><a href="` + imgB + `">Download image</a></div>`
+
+	for _, tc := range []struct{ name, markup string }{
+		{"result", `<a href="https://scontent.cdninstagram.com/unrelated.jpg">Other</a><div id="result">` + mixed + `</div>`},
+		{"no wrapper", mixed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			items := ParseIndownHTML(tc.markup)
+			want := []string{imgA, vid, imgB}
+			if len(items) != len(want) {
+				t.Fatalf("got %d items, want %d: %+v", len(items), len(want), items)
+			}
+			for i, u := range want {
+				if items[i].URL != u {
+					t.Fatalf("item %d = %s, want %s", i, items[i].URL, u)
+				}
+			}
+			if items[0].Kind != "image" || items[1].Kind != "video" || items[2].Kind != "image" {
+				t.Fatalf("wrong kind: %+v", items)
+			}
+		})
+	}
+}

@@ -775,21 +775,24 @@ func ParseIndownHTML(rawHTML string) []MediaItem {
 	var items []MediaItem
 	seen := make(map[string]bool)
 
-	add := func(href, text, kindHint string) {
+	add := func(href, text, kindHint string) bool {
 		href = strings.TrimSpace(href)
-		if !strings.HasPrefix(href, "http") || seen[href] {
-			return
+		if seen[href] {
+			return true
+		}
+		if !strings.HasPrefix(href, "http") {
+			return false
 		}
 		low := strings.ToLower(href)
 		tlow := strings.ToLower(text)
 		for _, tok := range indownSkipTokens {
 			if strings.Contains(tlow, tok) {
-				return
+				return false
 			}
 		}
 		if !strings.Contains(low, "cdninstagram") && !strings.Contains(low, "fbcdn") &&
 			!strings.Contains(low, "indown.io/fetch") && !strings.Contains(low, "dl=1") {
-			return
+			return false
 		}
 		seen[href] = true
 		kind := "image"
@@ -803,41 +806,42 @@ func ParseIndownHTML(rawHTML string) []MediaItem {
 			MediaPK:  pkFromURL(href),
 			Note:     "via indown HTTP POST",
 		})
+		return true
 	}
 
-	// Prioritize <video><source src> so Reels/videos never get skipped or replaced by thumbnails.
-	walkNodes(doc, func(n *html.Node) {
-		if n.Type != html.ElementNode {
-			return
-		}
-		if n.Data == "video" {
-			if src := attrVal(n, "src"); src != "" {
-				add(src, "", "video")
+	// Extract anchors and video elements in the same DOM order. Choose a
+	// single source within a video element, not one entry per rendition.
+	collect := func(resultOnly bool) {
+		var visit func(*html.Node, bool)
+		visit = func(n *html.Node, inResult bool) {
+			if n.Type == html.ElementNode {
+				inResult = inResult || attrVal(n, "id") == "result" || hasClass(n, "result")
+				if !resultOnly || inResult {
+					switch n.Data {
+					case "a":
+						add(attrVal(n, "href"), nodeText(n), "")
+					case "video":
+						if add(attrVal(n, "src"), "", "video") {
+							return
+						}
+						for child := n.FirstChild; child != nil; child = child.NextSibling {
+							if child.Type == html.ElementNode && child.Data == "source" &&
+								add(attrVal(child, "src"), "", "video") {
+								return
+							}
+						}
+					}
+				}
 			}
-			walkNodes(n, func(child *html.Node) {
-				if child.Type == html.ElementNode && child.Data == "source" {
-					add(attrVal(child, "src"), "", "video")
-				}
-			})
+			for child := n.FirstChild; child != nil; child = child.NextSibling {
+				visit(child, inResult)
+			}
 		}
-	})
-
-	// Next check anchors inside #result / .result or download/btn anchors.
-	walkNodes(doc, func(n *html.Node) {
-		if n.Type == html.ElementNode && n.Data == "div" && (attrVal(n, "id") == "result" || hasClass(n, "result")) {
-			walkNodes(n, func(child *html.Node) {
-				if child.Type == html.ElementNode && child.Data == "a" {
-					add(attrVal(child, "href"), nodeText(child), "")
-				}
-			})
-		}
-	})
+		visit(doc, false)
+	}
+	collect(true)
 	if len(items) == 0 {
-		walkNodes(doc, func(n *html.Node) {
-			if n.Type == html.ElementNode && n.Data == "a" {
-				add(attrVal(n, "href"), nodeText(n), "")
-			}
-		})
+		collect(false)
 	}
 	return items
 }
