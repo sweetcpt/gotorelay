@@ -18,6 +18,16 @@ class CIScopeTests(unittest.TestCase):
         self.assertEqual(classify(["apps/gotobot/internal/scheduler/worker/worker.go"]),
                          {"race", "mcp"})
 
+    def test_media_only_change_runs_mcp_fixture(self):
+        self.assertEqual(classify(["apps/gotobot/internal/media/inspect.go"]), {"race", "mcp"})
+
+    def test_cookie_pool_only_change_runs_mcp_fixture(self):
+        self.assertEqual(classify(["apps/gotobot/internal/security/cookiepool/pool.go"]),
+                         {"race", "mcp"})
+
+    def test_unrelated_cli_keeps_race_only(self):
+        self.assertEqual(classify(["apps/gotobot/cmd/link-audit/main.go"]), {"race"})
+
     def test_mcp_and_deploy_changes_select_their_gates(self):
         self.assertEqual(classify(["integrations/chatgpt/oauth-gateway/worker.js"]),
                          {"race", "mcp", "release"})

@@ -44,6 +44,9 @@ def classify(paths: list[str]) -> set[str]:
                 "apps/gotobot/internal/store/",
                 "apps/gotobot/internal/collector/",
                 "apps/gotobot/internal/delivery/",
+                # The offline cross-process MCP fixture imports both domains.
+                "apps/gotobot/internal/media/",
+                "apps/gotobot/internal/security/",
             )):
                 selected.add("mcp")
         elif path.startswith("services/"):
