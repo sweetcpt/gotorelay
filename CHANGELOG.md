@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Telegram 新增 `/get public <链接>`：仅对明确标为公开的 Instagram 帖子/Reel 使用第三方原生下载器，普通 `/get` 保留原登录下载路径；缺项图集不交付，沿用暂停与恢复门禁。
+
 - **CI 按改动补测**：常规保留 Go、Python、WebUI 与安全门禁，按影响选择 race、Docker、MCP 和发布演练；整理重复检查。发布仍要求同一个 master 提交的全量检查、独立安全扫描与产物校验。
 
 - Telegram 通知与 QQ 接口校验完整 JSON 响应，拒绝超过 1 MiB 或包含额外内容的回执。QQ 媒体哈希计算可随任务取消，迁移及备份复用缓冲区。

@@ -3,6 +3,7 @@ package download
 import (
 	"context"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"time"
@@ -13,7 +14,7 @@ import (
 )
 
 func useNativePublicInstagram(task tasks.Task, rawURL string) bool {
-	return task.TelegramManualGet && task.Kind == tasks.KindGet && !task.MCPScoped && task.ProducerID != site.MCPMediaProducer && isInstagramURL(rawURL) && instagrammedia.ClassifyTarget(rawURL).Kind == instagrammedia.KindPost
+	return task.TelegramPublicInstagram && task.Kind == tasks.KindGet && !task.MCPScoped && task.ProducerID != site.MCPMediaProducer && instagrammedia.PublicOptInURL(rawURL) != ""
 }
 
 func (d *Downloader) runNativePublicInstagram(ctx context.Context, rawURL string, task tasks.Task) (Result, error) {
@@ -31,10 +32,15 @@ func (d *Downloader) runNativePublicInstagram(ctx context.Context, rawURL string
 		if d.instagramGate == nil {
 			return Result{}, errors.New("Instagram session gate is unavailable")
 		}
-		state, err := d.instagramGate.readState()
-		if err != nil || state.Status != "ready" {
-			return Result{}, errors.New("Instagram session is not ready")
+		if err := d.instagramGate.acquire(ctx); err != nil {
+			return Result{}, err
 		}
+		defer func() {
+			if err := d.instagramGate.complete(); err != nil {
+				log.Printf("[Instagram] session throttle state update failed: %v", err)
+			}
+			d.instagramGate.release()
+		}()
 	}
 	if d.instagramNative == nil {
 		return Result{}, errors.New("Instagram public downloader is unavailable")
@@ -51,7 +57,7 @@ func (d *Downloader) runNativePublicInstagram(ctx context.Context, rawURL string
 		return Result{}, err
 	}
 	defer os.RemoveAll(stage)
-	files, expected, err := d.instagramNative.DownloadToDir(ctx, rawURL, stage)
+	files, expected, err := d.instagramNative.DownloadToDir(ctx, instagrammedia.PublicOptInURL(rawURL), stage)
 	if err != nil {
 		if ctx.Err() != nil {
 			return Result{}, ctx.Err()

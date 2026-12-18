@@ -84,3 +84,23 @@ func TestDownloadToDirCarouselCompletenessAcrossSources(t *testing.T) {
 		t.Fatalf("expected 2 flat media files in outputDir, got %d (err=%v)", len(entries), err)
 	}
 }
+
+func TestIncompleteResolverListDoesNotShipPartialCarousel(t *testing.T) {
+	for _, source := range []string{SourceInstavideodl, SourceSnapinsta} {
+		result := completeResolverItems(source, "direct", []MediaItem{{Kind: "image", URL: "fixture"}}, 2)
+		if result.Status != "error" || len(result.Items) != 0 {
+			t.Fatalf("%s accepted a partial list: %+v", source, result)
+		}
+	}
+}
+
+func TestPublicOptInStripsTrackingAndRejectsUnsupportedPaths(t *testing.T) {
+	if got := PublicOptInURL("https://instagram.com/reel/AB-c/?igsh=tracking#frag"); got != "https://www.instagram.com/reel/AB-c/" {
+		t.Fatal(got)
+	}
+	for _, raw := range []string{"https://instagram.com/p/", "https://instagram.com/p/code/embed/", "https://instagram.com/stories/user/12/", "http://instagram.com/p/code/", "https://instagram.com:443/p/code/"} {
+		if PublicOptInURL(raw) != "" {
+			t.Fatalf("accepted %s", raw)
+		}
+	}
+}

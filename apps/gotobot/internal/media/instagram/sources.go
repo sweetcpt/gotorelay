@@ -259,10 +259,14 @@ func resolveInstavideodl(ctx context.Context, targetURL, proxy string) ResolveRe
 		}
 
 		var items []MediaItem
+		want := len(payload.Items)
+		if username != "" {
+			want = len(payload.Stories)
+		}
 		addRaw := func(idx int, dlURL, rawURL, kind, filename, id string, w, h int, dur float64, taken int64) {
-			chosen := dlURL
+			chosen := strings.TrimSpace(dlURL)
 			if chosen == "" {
-				chosen = rawURL
+				chosen = strings.TrimSpace(rawURL)
 			}
 			if chosen == "" {
 				return
@@ -325,10 +329,7 @@ func resolveInstavideodl(ctx context.Context, targetURL, proxy string) ResolveRe
 				addRaw(i+1, r.DownloadURL, r.URL, r.Kind, r.Filename, r.ID, r.Width, r.Height, r.Duration, r.TakenAt)
 			}
 		}
-		if len(items) == 0 {
-			return ResolveResult{Source: SourceInstavideodl, Status: "empty", Mode: att.mode, Error: "no downloadable items"}
-		}
-		return ResolveResult{Source: SourceInstavideodl, Status: "ok", Mode: att.mode, Items: items}
+		return completeResolverItems(SourceInstavideodl, att.mode, items, want)
 	}
 	return ResolveResult{Source: SourceInstavideodl, Status: "error", Mode: "none", Error: strings.Join(errs, "; ")}
 }
@@ -404,7 +405,7 @@ func resolveSnapinsta(ctx context.Context, targetURL, proxy string) ResolveResul
 			}
 			var items []MediaItem
 			for i, raw := range payload.Media {
-				if raw.URL == "" {
+				if strings.TrimSpace(raw.URL) == "" {
 					continue
 				}
 				kind := "image"
@@ -424,10 +425,7 @@ func resolveSnapinsta(ctx context.Context, targetURL, proxy string) ResolveResul
 					Note:     "fileType=" + raw.FileType,
 				})
 			}
-			if len(items) == 0 {
-				return ResolveResult{Source: SourceSnapinsta, Status: "empty", Mode: att.mode, Error: "no downloadable media"}
-			}
-			return ResolveResult{Source: SourceSnapinsta, Status: "ok", Mode: att.mode, Items: items}
+			return completeResolverItems(SourceSnapinsta, att.mode, items, len(payload.Media))
 		}
 	}
 	return ResolveResult{Source: SourceSnapinsta, Status: "error", Mode: "none", Error: strings.Join(errs, "; ")}
@@ -962,3 +960,12 @@ func filenameFromURL(rawURL, fallbackStem, kind string) string {
 }
 
 var errUnsupportedSource = errors.New("unsupported instagram source")
+
+// Count the original list, not the subset with nonempty URLs. A partial
+// response cannot be delivered as a complete carousel.
+func completeResolverItems(source, mode string, items []MediaItem, want int) ResolveResult {
+	if want < 1 || len(items) != want {
+		return ResolveResult{Source: source, Mode: mode, Status: "error", Error: "resolver media list is incomplete"}
+	}
+	return ResolveResult{Source: source, Mode: mode, Status: "ok", Items: items}
+}

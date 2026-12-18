@@ -415,7 +415,7 @@ func (s *Server) handleForward(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// This provenance is set by the authenticated Telegram handler, not JSON clients.
-	task.TelegramManualGet = false
+	task.TelegramPublicInstagram = false
 
 	// 标准化频道 ID：Bot API 格式 -100xxx 转 MTProto 裸 ID
 	if task.Target.Kind == tasks.PeerChannel {

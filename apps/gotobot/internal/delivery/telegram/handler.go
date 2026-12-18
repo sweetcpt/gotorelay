@@ -11,6 +11,7 @@ import (
 
 	"gotobot/internal/config"
 	"gotobot/internal/config/site"
+	"gotobot/internal/media/instagram"
 	"gotobot/internal/scheduler/queue"
 	"gotobot/internal/scheduler/taskqueue"
 	"gotobot/internal/scheduler/tasks"
@@ -91,10 +92,16 @@ func (h *Handler) handleCommand(ctx context.Context, msg IncomingMessage, text s
 
 	switch cmd {
 	case "/start", "/help":
-		return "/get <url>\n/tag <site> <tag> [count]\n/allow @username | reply\n/deny @username | reply\n/list\n/config\n/recent", nil
+		return "/get <url>\n/get public <Instagram 帖子或 Reel 链接>（仅公开内容；链接会交给第三方解析）\n/tag <site> <tag> [count]\n/allow @username | reply\n/deny @username | reply\n/list\n/config\n/recent", nil
 	case "/get":
 		if !h.auth.IsAllowed(msg.From.ID) {
 			return fmt.Sprintf("你没有权限使用这个命令\n你的 user_id: %d", msg.From.ID), nil
+		}
+		if len(args) > 0 && strings.EqualFold(args[0], "public") {
+			if len(args) != 2 || instagram.PublicOptInURL(args[1]) == "" {
+				return "用法: /get public <公开 Instagram 帖子或 Reel 链接>。私密内容请用普通 /get。", nil
+			}
+			return h.enqueueGetWithMode(ctx, msg.Chat, msg.From.ID, instagram.PublicOptInURL(args[1]), true)
 		}
 		if len(args) == 0 {
 			return "用法: /get <url>", nil
@@ -136,21 +143,25 @@ func (h *Handler) handleCommand(ctx context.Context, msg IncomingMessage, text s
 }
 
 func (h *Handler) enqueueGet(ctx context.Context, chat tasks.Target, userID int64, rawURL string) (string, error) {
+	return h.enqueueGetWithMode(ctx, chat, userID, rawURL, false)
+}
+
+func (h *Handler) enqueueGetWithMode(ctx context.Context, chat tasks.Target, userID int64, rawURL string, publicInstagram bool) (string, error) {
 	normalizedURL, err := site.NormalizeMediaURL(rawURL)
 	if err != nil {
 		return "仅支持 http/https 链接，请检查 URL", nil
 	}
 	task := tasks.Task{
-		ID:                fmt.Sprintf("%d", time.Now().UnixNano()),
-		Kind:              tasks.KindGet,
-		TelegramManualGet: true,
-		ChatID:            chat.ID,
-		Target:            chat,
-		UserID:            userID,
-		URL:               normalizedURL,
-		Status:            tasks.StatusPending,
-		CreatedAt:         time.Now().UTC(),
-		UpdatedAt:         time.Now().UTC(),
+		ID:                      fmt.Sprintf("%d", time.Now().UnixNano()),
+		Kind:                    tasks.KindGet,
+		TelegramPublicInstagram: publicInstagram,
+		ChatID:                  chat.ID,
+		Target:                  chat,
+		UserID:                  userID,
+		URL:                     normalizedURL,
+		Status:                  tasks.StatusPending,
+		CreatedAt:               time.Now().UTC(),
+		UpdatedAt:               time.Now().UTC(),
 	}
 	planned, err := h.planTask(task)
 	if err != nil {

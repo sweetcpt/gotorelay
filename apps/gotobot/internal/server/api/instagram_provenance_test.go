@@ -11,7 +11,7 @@ import (
 func TestForwardKeepsLegacyInstagramRoute(t *testing.T) {
 	q := queue.New(2)
 	server := New(q, nil, nil, nil, "test-token", nil)
-	req := httptest.NewRequest(http.MethodPost, "/forward", strings.NewReader(`{"url":"https://www.instagram.com/p/FIXTURE/","target":{"kind":"channel","id":123}}`))
+	req := httptest.NewRequest(http.MethodPost, "/forward", strings.NewReader(`{"url":"https://www.instagram.com/p/FIXTURE/","telegram_public_instagram":true,"target":{"kind":"channel","id":123}}`))
 	req.Header.Set("X-Auth-Token", "test-token")
 	reply := httptest.NewRecorder()
 	server.Handler().ServeHTTP(reply, req)
@@ -20,7 +20,7 @@ func TestForwardKeepsLegacyInstagramRoute(t *testing.T) {
 	}
 	select {
 	case task := <-q.Pop():
-		if task.TelegramManualGet {
+		if task.TelegramPublicInstagram {
 			t.Fatal("external request entered Telegram route")
 		}
 	default:

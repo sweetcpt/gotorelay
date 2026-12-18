@@ -206,3 +206,24 @@ func FilterStoryResult(res ResolveResult, storyID string) ResolveResult {
 		Error:  fmt.Sprintf("cannot filter individual story: source returned %d items without media ids", len(res.Items)),
 	}
 }
+
+// PublicOptInURL canonicalizes an explicitly opted-in post/reel before any
+// external resolver sees it. Its shape alone does not establish visibility.
+func PublicOptInURL(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" {
+		return ""
+	}
+	switch strings.ToLower(u.Host) {
+	case "instagram.com", "www.instagram.com", "m.instagram.com":
+	default:
+		return ""
+	}
+	m := publicPostPath.FindStringSubmatch(u.EscapedPath())
+	if m == nil {
+		return ""
+	}
+	return "https://www.instagram.com/" + m[1] + "/" + m[2] + "/"
+}
+
+var publicPostPath = regexp.MustCompile(`^/(p|reel)/([A-Za-z0-9_-]{1,64})/?$`)
