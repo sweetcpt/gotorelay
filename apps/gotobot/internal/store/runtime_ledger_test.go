@@ -786,3 +786,116 @@ func TestSQLiteLedgerRepeatStartupPreservesQuarantinedUncertainCustomError(t *te
 		}
 	}
 }
+
+func TestSQLiteLedgerRecoverQuarantinesUncertainCompletedWithoutRebuildingArtifacts(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "gotorelay.db")
+	s, err := Open(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger, err := tasks.NewSQLiteLedger(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	rec := sqliteRuntimeRecord("uncertain-completed", 2)
+	rec.Status, rec.Error = tasks.StatusFailed, "prior partial uncertain failure"
+	rec.Task.Status, rec.Task.Error = tasks.StatusFailed, rec.Error
+	rec.Queue.State, rec.Queue.UpdatedAt, rec.UpdatedAt = tasks.QueueCompleted, now, now
+	rec.Deliveries[0].Platform, rec.Deliveries[0].Status = tasks.PlatformBilibili, tasks.DeliveryUncertain
+	rec.Deliveries[0].Error, rec.Deliveries[0].UpdatedAt = "timeout waiting for bvid", now
+	d2 := rec.Deliveries[0]
+	d2.Platform, d2.Status, d2.ExternalID, d2.Error = tasks.PlatformTelegram, tasks.DeliverySuccess, "tg-msg-42", ""
+	d2.ReceiptVerifiedAt, d2.UpdatedAt = now.Add(-time.Minute), now.Add(-time.Minute)
+	rec.Deliveries = append(rec.Deliveries, d2)
+	rec.Task.Deliveries = append([]tasks.Delivery(nil), rec.Deliveries...)
+	rec.Artifacts = []tasks.ArtifactRef{verifiedFixture(filepath.Join(t.TempDir(), "clip.mp4"), "clip")}
+	if _, _, err := ledger.CreateOrGet(rec); err != nil {
+		t.Fatal(err)
+	}
+	readRows := func(st *Store, q string, want int) []string {
+		t.Helper()
+		rows, err := st.read.QueryContext(ctx, q, rec.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var out []string
+		for rows.Next() {
+			var v string
+			if err := rows.Scan(&v); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, v)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		if len(out) != want {
+			t.Fatalf("got %d rows, want %d", len(out), want)
+		}
+		return out
+	}
+	same := func(a, b []string) bool {
+		if len(a) != len(b) {
+			return false
+		}
+		for i := range a {
+			if a[i] != b[i] {
+				return false
+			}
+		}
+		return true
+	}
+	snap := func(st *Store) (tk, ar, dl []string) {
+		t.Helper()
+		tk = readRows(st, `SELECT json_array(id,dedupe_key,request_fingerprint,site,account,content_id,status,record_state,priority,retry_count,next_attempt_at,cleanup_after,cleanup_attempts,next_cleanup_at,payload_json,last_error,queue_state,queue_generation,queue_priority_set,queue_backend,queue_external_id,queue_scheduled_at,queue_lease_until,queue_enqueued_at,queue_started_at,queue_finished_at,queue_dispatch_attempts,queue_next_dispatch_at,queue_last_error,queue_updated_at,created_at,updated_at) FROM tasks WHERE id=? ORDER BY id`, 1)
+		ar = readRows(st, `SELECT json_array(id,task_id,file_path,file_size,sha256,managed_by_bot,artifact_owner,artifact_state,delete_policy,retain_until,metadata_json,cleanup_claimed_at,cleaned_at) FROM task_artifacts WHERE task_id=? ORDER BY id`, 1)
+		dl = readRows(st, `SELECT json_array(id,task_id,target_type,target_key,account_id,required,route_state,attempts,manual_decision,remote_paths_json,ordinal,status,external_id,external_url,remote_state,reconciled_by,error_code,error_msg,receipt_at,abandoned_at,abandoned_by,abandon_reason,updated_at) FROM task_deliveries WHERE task_id=? ORDER BY id`, 2)
+		return tk, ar, dl
+	}
+	_, art0, del0 := snap(s)
+	rq, bl, err := ledger.RecoverQueueOnStartup(now.Add(time.Hour))
+	if err != nil || rq != 0 || bl != 1 {
+		t.Fatalf("1st recover: rq=%d bl=%d err=%v", rq, bl, err)
+	}
+	t1, a1, d1 := snap(s)
+	if !same(a1, art0) || !same(d1, del0) {
+		t.Fatalf("1st recover touched artifact or receipt:\na %v -> %v\nd %v -> %v", art0, a1, del0, d1)
+	}
+	var qState string
+	var lease int64
+	if err := s.read.QueryRowContext(ctx, "SELECT queue_state, queue_lease_until FROM tasks WHERE id=?", rec.ID).Scan(&qState, &lease); err != nil {
+		t.Fatal(err)
+	}
+	if qState != string(tasks.QueueBlocked) || lease != 0 {
+		t.Fatalf("expected blocked/lease=0, got %q/%d", qState, lease)
+	}
+	rq, bl, err = ledger.RecoverQueueOnStartup(now.Add(2 * time.Hour))
+	if err != nil || rq != 0 || bl != 1 {
+		t.Fatalf("2nd recover: rq=%d bl=%d err=%v", rq, bl, err)
+	}
+	if t2, a2, d2 := snap(s); !same(t2, t1) || !same(a2, a1) || !same(d2, d1) {
+		t.Fatal("2nd recover mutated ledger (including payload_json check)")
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	sRestart, err := Open(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sRestart.Close()
+	lRestart, err := tasks.NewSQLiteLedger(sRestart)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rq, bl, err = lRestart.RecoverQueueOnStartup(now.Add(3 * time.Hour))
+	if err != nil || rq != 0 || bl != 1 {
+		t.Fatalf("restart recover: rq=%d bl=%d err=%v", rq, bl, err)
+	}
+	if t3, a3, d3 := snap(sRestart); !same(t3, t1) || !same(a3, a1) || !same(d3, d1) {
+		t.Fatal("restart recover mutated ledger")
+	}
+}

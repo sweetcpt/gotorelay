@@ -411,7 +411,11 @@ UNION SELECT task_id FROM task_artifacts WHERE cleanup_claimed_at>0 AND cleaned_
 			record.Queue.LastError = record.Error
 			record.Queue.UpdatedAt = now
 			record.UpdatedAt = now
-			if err := persistRuntimeRecord(ctx, tx, record, false); err != nil {
+			if !interrupted {
+				if err := persistUncertainQuarantineTask(ctx, tx, record); err != nil {
+					return 0, 0, err
+				}
+			} else if err := persistRuntimeRecord(ctx, tx, record, false); err != nil {
 				return 0, 0, err
 			}
 			blocked++
@@ -871,6 +875,37 @@ func loadRuntimeArtifacts(ctx context.Context, q runtimeQueryer, record tasks.Re
 	return artifacts, paths, rows.Err()
 }
 
+func marshalRuntimePayload(record tasks.Record) ([]byte, error) {
+	payloadRecord := record
+	payloadRecord.Status = ""
+	payloadRecord.Error = ""
+	payloadRecord.RetryCount = 0
+	payloadRecord.DedupeKey = ""
+	payloadRecord.RequestFingerprint = ""
+	payloadRecord.Queue = tasks.QueueMetadata{}
+	payloadRecord.Deliveries = sanitizeRuntimeDeliveryEnvelope(payloadRecord.Deliveries)
+	payloadRecord.ArtifactPaths = nil
+	payloadRecord.Artifacts = nil
+	payloadRecord.CleanupAfter = time.Time{}
+	payloadRecord.CleanupAttempts = 0
+	payloadRecord.NextCleanupAt = time.Time{}
+	payloadRecord.Task.Status = ""
+	payloadRecord.Task.Error = ""
+	payloadRecord.Task.RetryCount = 0
+	payloadRecord.Task.Deliveries = sanitizeRuntimeDeliveryEnvelope(payloadRecord.Task.Deliveries)
+	return json.Marshal(payloadRecord)
+}
+
+func persistUncertainQuarantineTask(ctx context.Context, tx *sql.Tx, record tasks.Record) error {
+	payload, err := marshalRuntimePayload(record)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE tasks SET status=?, record_state=?, payload_json=?, last_error=?, queue_state=?, queue_lease_until=0, queue_last_error=?, queue_updated_at=?, updated_at=? WHERE id=?`,
+		runtimeTaskStatus(record), string(record.Status), string(payload), record.Error, string(record.Queue.State), record.Queue.LastError, unixTime(record.Queue.UpdatedAt), unixTime(record.UpdatedAt), record.ID)
+	return err
+}
+
 func persistRuntimeRecord(ctx context.Context, tx *sql.Tx, record tasks.Record, insert bool) error {
 	if record.ID == "" || record.DedupeKey == "" || record.RequestFingerprint == "" {
 		return errors.New("runtime record identity is incomplete")
@@ -890,24 +925,7 @@ func persistRuntimeRecord(ctx context.Context, tx *sql.Tx, record tasks.Record, 
 			return err
 		}
 	}
-	payloadRecord := record
-	payloadRecord.Status = ""
-	payloadRecord.Error = ""
-	payloadRecord.RetryCount = 0
-	payloadRecord.DedupeKey = ""
-	payloadRecord.RequestFingerprint = ""
-	payloadRecord.Queue = tasks.QueueMetadata{}
-	payloadRecord.Deliveries = sanitizeRuntimeDeliveryEnvelope(payloadRecord.Deliveries)
-	payloadRecord.ArtifactPaths = nil
-	payloadRecord.Artifacts = nil
-	payloadRecord.CleanupAfter = time.Time{}
-	payloadRecord.CleanupAttempts = 0
-	payloadRecord.NextCleanupAt = time.Time{}
-	payloadRecord.Task.Status = ""
-	payloadRecord.Task.Error = ""
-	payloadRecord.Task.RetryCount = 0
-	payloadRecord.Task.Deliveries = sanitizeRuntimeDeliveryEnvelope(payloadRecord.Task.Deliveries)
-	payload, err := json.Marshal(payloadRecord)
+	payload, err := marshalRuntimePayload(record)
 	if err != nil {
 		return err
 	}
