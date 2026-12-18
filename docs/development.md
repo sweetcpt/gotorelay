@@ -41,6 +41,24 @@ GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go -C apps/gotobot build -mod=readonly -
 sha256sum "$out/"*
 ```
 
+## One main checkout
+
+Keep one checkout on the default branch (`master`). The published repository
+contains source, configuration examples, documentation, tests, and workflows.
+Use `dev/worktrees/<task>` for manual parallel checkouts; leave client-managed
+worktrees where their client created them. Put local build output and test
+evidence in `artifacts/`, and local history in `_archive/`. These are not
+part of the published source tree. Keep backups, private runtime data, and
+credentials out of commits. The main checkout must not be used as an archive.
+
+Before integrating a change, fetch the expected GitHub remote and fast-forward
+the clean main branch to its latest commit. If the histories diverged, review
+the difference rather than force-pushing or merging unrelated histories.
+Stage explicit paths and review the staged diff before committing. Use
+`git worktree list` to distinguish checkouts from old exports. Do not delete
+an old checkout merely because it looks clean: first verify its changes are
+integrated and follow the repository's worktree cleanup procedure.
+
 ## WebUI browser checks
 
 The same real Dashboard JavaScript and CSS are served by a disposable local
