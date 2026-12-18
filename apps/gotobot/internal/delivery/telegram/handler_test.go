@@ -8,8 +8,9 @@ import (
 
 	"gotobot/internal/config"
 	"gotobot/internal/scheduler/queue"
-	"gotobot/internal/store/state"
 	"gotobot/internal/scheduler/tasks"
+	"gotobot/internal/security"
+	"gotobot/internal/store/state"
 )
 
 type memoryRecentStore struct{ items []tasks.Task }
@@ -155,5 +156,41 @@ func TestEnqueueGetFreezesPlannerSnapshot(t *testing.T) {
 	record, found := ledger.Get(queued.ID)
 	if !found || len(record.Deliveries) != 1 || record.Deliveries[0].TargetID != "routed" {
 		t.Fatalf("ledger record = %#v", record)
+	}
+}
+
+func TestTelegramInstagramPublicOptIn(t *testing.T) {
+	whitelist, err := state.NewWhitelistStore(filepath.Join(t.TempDir(), "whitelist.json"), []int64{3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := queue.New(10)
+	h := &Handler{queue: q, recent: &memoryRecentStore{}, auth: security.New(whitelist)}
+	const link = "https://www.instagram.com/p/FIXTURE/?igsh=tracking"
+	for _, tc := range []struct {
+		text           string
+		user           int64
+		accept, public bool
+	}{
+		{link, 3, true, false}, {"/get " + link, 3, true, false}, {"/get public " + link, 3, true, true},
+		{"/get public " + link, 4, false, false}, {"/get public https://www.instagram.com/stories/user/123/", 3, false, false},
+	} {
+		msg, err := h.HandleMessage(context.Background(), IncomingMessage{Text: tc.text, Chat: tasks.Target{Kind: tasks.PeerUser, ID: 3}, From: tasks.Target{Kind: tasks.PeerUser, ID: tc.user}})
+		if err != nil || (msg == "任务已入队") != tc.accept {
+			t.Fatalf("%q: %q %v", tc.text, msg, err)
+		}
+		select {
+		case item := <-q.Pop():
+			if !tc.accept || item.TelegramPublicInstagram != tc.public {
+				t.Fatalf("%q: incorrect routing", tc.text)
+			}
+			if tc.public && item.URL != "https://www.instagram.com/p/FIXTURE/" {
+				t.Fatalf("unexpected outbound URL: %s", item.URL)
+			}
+		default:
+			if tc.accept {
+				t.Fatal("missing queued item")
+			}
+		}
 	}
 }
