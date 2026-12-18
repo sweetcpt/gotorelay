@@ -17,10 +17,11 @@ import (
 	"gotobot/internal/collector"
 	collectortiktok "gotobot/internal/collector/tiktok"
 	"gotobot/internal/config"
-	"gotobot/internal/security/cookiepool"
-	"gotobot/internal/media/missav"
 	"gotobot/internal/config/site"
+	instagrammedia "gotobot/internal/media/instagram"
+	"gotobot/internal/media/missav"
 	"gotobot/internal/scheduler/tasks"
+	"gotobot/internal/security/cookiepool"
 )
 
 type FileResult struct {
@@ -45,6 +46,7 @@ type Downloader struct {
 	tikTokProbeRunner    func(context.Context, string, ...string) (ExecResult, error)
 	cookiePool           *cookiepool.Pool
 	instagramPoolRuntime *InstagramPoolRuntime
+	instagramNative      *instagrammedia.Client
 }
 
 // SetInstagramPoolRuntime supplies one SQLite-backed request owner shared by
@@ -59,7 +61,7 @@ func (d *Downloader) SetInstagramPoolRuntime(pool *InstagramPoolRuntime) error {
 }
 
 func New(cfg config.Config) *Downloader {
-	d := &Downloader{cfg: cfg}
+	d := &Downloader{cfg: cfg, instagramNative: instagrammedia.NewClient("", cfg.CollectorMaxMediaBytes)}
 	gate, err := newInstagramSessionGate(
 		cfg.InstagramSessionStateFile,
 		cfg.InstagramSessionID,
@@ -135,6 +137,9 @@ func (d *Downloader) downloadURL(ctx context.Context, strategy site.Strategy, ta
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, d.cfg.CommandTimeout)
 		defer cancel()
+	}
+	if useNativePublicInstagram(task, strategy.URL) {
+		return d.runNativePublicInstagram(ctx, strategy.URL, task)
 	}
 	lease, err := d.acquireCookieLease(ctx, strategy)
 	if err != nil {

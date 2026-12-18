@@ -9,13 +9,13 @@ import (
 	"strings"
 	"time"
 
-	"gotobot/internal/security"
 	"gotobot/internal/config"
-	"gotobot/internal/scheduler/queue"
 	"gotobot/internal/config/site"
-	"gotobot/internal/store/state"
+	"gotobot/internal/scheduler/queue"
 	"gotobot/internal/scheduler/taskqueue"
 	"gotobot/internal/scheduler/tasks"
+	"gotobot/internal/security"
+	"gotobot/internal/store/state"
 )
 
 type WhitelistWriter interface {
@@ -141,15 +141,16 @@ func (h *Handler) enqueueGet(ctx context.Context, chat tasks.Target, userID int6
 		return "仅支持 http/https 链接，请检查 URL", nil
 	}
 	task := tasks.Task{
-		ID:        fmt.Sprintf("%d", time.Now().UnixNano()),
-		Kind:      tasks.KindGet,
-		ChatID:    chat.ID,
-		Target:    chat,
-		UserID:    userID,
-		URL:       normalizedURL,
-		Status:    tasks.StatusPending,
-		CreatedAt: time.Now().UTC(),
-		UpdatedAt: time.Now().UTC(),
+		ID:                fmt.Sprintf("%d", time.Now().UnixNano()),
+		Kind:              tasks.KindGet,
+		TelegramManualGet: true,
+		ChatID:            chat.ID,
+		Target:            chat,
+		UserID:            userID,
+		URL:               normalizedURL,
+		Status:            tasks.StatusPending,
+		CreatedAt:         time.Now().UTC(),
+		UpdatedAt:         time.Now().UTC(),
 	}
 	planned, err := h.planTask(task)
 	if err != nil {

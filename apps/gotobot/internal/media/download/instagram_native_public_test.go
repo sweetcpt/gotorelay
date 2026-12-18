@@ -1,0 +1,27 @@
+package download
+
+import (
+	"gotobot/internal/scheduler/tasks"
+	"testing"
+)
+
+func TestNativeInstagramOnlyManualGet(t *testing.T) {
+	post := "https://www.instagram.com/p/XYZ123/"
+	reel := "https://www.instagram.com/reel/XYZ123/"
+	for _, c := range []struct {
+		kind           tasks.Kind
+		manual, scoped bool
+		url            string
+		want           bool
+	}{
+		{tasks.KindGet, true, false, post, true}, {tasks.KindGet, true, false, reel, true},
+		{tasks.KindGet, false, false, post, false}, {tasks.KindGet, false, false, reel, false},
+		{tasks.KindGet, true, true, post, false}, {tasks.KindForward, true, false, reel, false},
+		{tasks.KindGet, true, false, "https://www.instagram.com/stories/person/123/", false},
+		{tasks.KindGet, true, false, "https://www.instagram.com/person/", false},
+	} {
+		if got := useNativePublicInstagram(tasks.Task{Kind: c.kind, TelegramManualGet: c.manual, MCPScoped: c.scoped}, c.url); got != c.want {
+			t.Fatalf("unexpected routing for %+v", c)
+		}
+	}
+}
