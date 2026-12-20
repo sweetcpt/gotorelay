@@ -1,7 +1,7 @@
 biliup==1.2.1
 ffmpeg-python==0.2.0
 m3u8==6.0.0
-PyYAML==6.0.4
+PyYAML==6.0.5
 pytz==2026.1
 requests==2.34.2
 urllib3==2.8.0
