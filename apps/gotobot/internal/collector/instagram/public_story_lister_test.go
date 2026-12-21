@@ -1,0 +1,35 @@
+package instagram
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	instagrammedia "gotobot/internal/media/instagram"
+)
+
+func TestThirdPartyStoriesUsesOnlyCanonicalMediaReferences(t *testing.T) {
+	c := instagrammedia.NewClient("", 0)
+	c.ResolveSource = func(_ context.Context, provider, u, proxy string) instagrammedia.ResolveResult {
+		if provider != instagrammedia.SourceInstavideodl || u != "https://www.instagram.com/stories/demo/" || proxy != "" {
+			t.Fatalf("unexpected resolver route: %q %q %q", provider, u, proxy)
+		}
+		return instagrammedia.ResolveResult{Status: "ok", Items: []instagrammedia.MediaItem{{MediaPK: "123", TakenAt: 1700000000, Kind: "video", URL: "https://example.test/signed"}}}
+	}
+	l := publicStoryLister{client: c}
+	items, err := l.List(t.Context(), "https://www.instagram.com/stories/demo/", 5)
+	if err != nil || len(items) != 1 || items[0].Kind != "instagram_story" || items[0].Media[0].URL != "https://www.instagram.com/stories/demo/123/" || items[0].Media[0].Type != "mp4" {
+		t.Fatalf("unexpected Stories result: %+v %v", items, err)
+	}
+}
+
+func TestThirdPartyStoryModeDoesNotFallBackToGalleryDL(t *testing.T) {
+	cfg := Config{AccountID: "demo", TargetURL: "https://www.instagram.com/demo/", PublicStories: instagrammedia.NewClient("", 0), PoolManifest: "must-not-be-read"}
+	if _, err := NewCollector(cfg); err != nil {
+		t.Fatalf("public Stories mode unexpectedly requires authenticated discovery: %v", err)
+	}
+	cfg.Streams = []string{StreamStories, StreamFeedReels}
+	if _, err := NewCollector(cfg); err == nil || !strings.Contains(err.Error(), "only the Stories stream") {
+		t.Fatalf("unsupported feed can silently fall back: %v", err)
+	}
+}

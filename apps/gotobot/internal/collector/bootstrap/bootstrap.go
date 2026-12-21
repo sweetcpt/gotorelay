@@ -21,11 +21,11 @@ import (
 	"gotobot/internal/collector/x"
 	"gotobot/internal/collector/youtube"
 	"gotobot/internal/config"
+	"gotobot/internal/media"
+	"gotobot/internal/scheduler/tasks"
 	"gotobot/internal/security/cookiepool"
 	"gotobot/internal/security/credentials"
-	"gotobot/internal/media"
 	storepkg "gotobot/internal/store"
-	"gotobot/internal/scheduler/tasks"
 )
 
 type Config struct {
@@ -301,6 +301,18 @@ func buildSource(ctx context.Context, cfg Config, source config.CollectorSourceC
 	case "instagram":
 		if source.TargetURL == "" {
 			source.TargetURL = "https://www.instagram.com/" + strings.TrimPrefix(accountID, "@") + "/"
+		}
+		if source.InstagramPublicThirdParty {
+			if mediaRouter == nil {
+				err = errors.New("public Instagram media router is missing")
+				break
+			}
+			public := newPublicInstagramClient(cfg.Config.CollectorMaxMediaBytes)
+			collector, err = instagram.NewCollector(instagram.Config{AccountID: accountID, TargetURL: source.TargetURL, Limit: source.FetchLimit, Streams: source.InstagramStreams, PublicStories: public})
+			if err == nil {
+				mediaRouter.registerPublicInstagram(accountID, public)
+			}
+			break
 		}
 		// Source streams retain independent cursors/baselines while sharing one
 		// account identity, owner gate and source-level schedule.

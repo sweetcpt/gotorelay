@@ -13,6 +13,7 @@ import (
 
 	"gotobot/internal/collector"
 	"gotobot/internal/collector/socialfeed"
+	instagrammedia "gotobot/internal/media/instagram"
 	"gotobot/internal/security/cookiepool"
 )
 
@@ -36,6 +37,8 @@ type Config struct {
 	Streams        []string
 	// PoolRunner is the shared SQLite runtime injected by main via bootstrap.
 	PoolRunner InstagramPoolRunner
+	// Explicit for verified public profiles only; never enables a Cookie or direct fallback.
+	PublicStories *instagrammedia.Client
 }
 
 type InstagramPoolRunner interface {
@@ -59,7 +62,12 @@ func NewCollector(cfg Config) (collectors.Collector, error) {
 			return nil, errors.New("duplicate Instagram stream")
 		}
 		var lister socialfeed.EntryLister
-		if strings.TrimSpace(cfg.PoolManifest) != "" {
+		if cfg.PublicStories != nil {
+			if stream != StreamStories {
+				return nil, errors.New("Instagram third-party discovery currently supports only the Stories stream")
+			}
+			lister = publicStoryLister{client: cfg.PublicStories}
+		} else if strings.TrimSpace(cfg.PoolManifest) != "" {
 			if cfg.PoolRunner == nil || cfg.PoolRunner.ManifestPath() != cfg.PoolManifest || strings.TrimSpace(cfg.GalleryDLPath) == "" {
 				return nil, errors.New("Instagram SQLite shared pool runner is not configured")
 			}
@@ -78,7 +86,9 @@ func NewCollector(cfg Config) (collectors.Collector, error) {
 		} else {
 			return nil, errors.New("Instagram gallery-dl or yt-dlp path is required")
 		}
-		lister = wrapCookieScope(cfg, lister)
+		if cfg.PublicStories == nil {
+			lister = wrapCookieScope(cfg, lister)
+		}
 		if stream == StreamStories {
 			storyURL, err := instagramStoryURL(cfg.AccountID, cfg.TargetURL)
 			if err != nil {

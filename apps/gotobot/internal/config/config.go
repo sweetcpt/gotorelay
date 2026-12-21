@@ -266,12 +266,13 @@ type CollectorSourceConfig struct {
 	Enabled                   bool     `yaml:"enabled"`
 	// ManualReplay keeps an otherwise paused source available for an explicit,
 	// operator-confirmed historical replay without starting periodic polling.
-	ManualReplay     bool          `yaml:"manual_replay"`
-	IncludeStory     bool          `yaml:"include_story"`
-	InstagramStreams []string      `yaml:"instagram_streams"`
-	FetchLimit       int           `yaml:"fetch_limit"`
-	PollInterval     time.Duration `yaml:"poll_interval"`
-	Jitter           time.Duration `yaml:"jitter"`
+	ManualReplay              bool          `yaml:"manual_replay"`
+	IncludeStory              bool          `yaml:"include_story"`
+	InstagramStreams          []string      `yaml:"instagram_streams"`
+	InstagramPublicThirdParty bool          `yaml:"instagram_public_third_party"`
+	FetchLimit                int           `yaml:"fetch_limit"`
+	PollInterval              time.Duration `yaml:"poll_interval"`
+	Jitter                    time.Duration `yaml:"jitter"`
 }
 
 // LoadOptions supplies the resolved unified data directory. The zero value
