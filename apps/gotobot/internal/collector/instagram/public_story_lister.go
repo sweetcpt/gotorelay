@@ -26,8 +26,12 @@ func (l publicStoryLister) List(ctx context.Context, target string, limit int) (
 		if item.IsVideo {
 			format = "mp4"
 		}
+		var publishedAt time.Time
+		if item.TakenAt > 0 {
+			publishedAt = time.Unix(item.TakenAt, 0).UTC()
+		}
 		out = append(out, socialfeed.Entry{ID: item.Code, Kind: "instagram_story", WebpageURL: item.URL,
-			PublishedAt: time.Unix(item.TakenAt, 0).UTC(),
+			PublishedAt: publishedAt,
 			Media:       []socialfeed.EntryMedia{{ID: item.Code, Type: format, URL: item.URL}}})
 	}
 	return out, nil

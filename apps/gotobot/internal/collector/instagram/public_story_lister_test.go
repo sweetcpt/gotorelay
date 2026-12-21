@@ -23,6 +23,18 @@ func TestThirdPartyStoriesUsesOnlyCanonicalMediaReferences(t *testing.T) {
 	}
 }
 
+func TestThirdPartyStoriesLeavesZeroPublishedAtWhenTimestampMissing(t *testing.T) {
+	c := instagrammedia.NewClient("", 0)
+	c.ResolveSource = func(_ context.Context, _, _, _ string) instagrammedia.ResolveResult {
+		return instagrammedia.ResolveResult{Status: "ok", Items: []instagrammedia.MediaItem{{MediaPK: "DhN-daVB9AG-1", TakenAt: 0, Kind: "video"}}}
+	}
+	l := publicStoryLister{client: c}
+	items, err := l.List(t.Context(), "https://www.instagram.com/stories/demo/", 5)
+	if err != nil || len(items) != 1 || !items[0].PublishedAt.IsZero() {
+		t.Fatalf("expected zero PublishedAt when taken_at missing, got: %+v %v", items, err)
+	}
+}
+
 func TestThirdPartyStoryModeDoesNotFallBackToGalleryDL(t *testing.T) {
 	cfg := Config{AccountID: "demo", TargetURL: "https://www.instagram.com/demo/", PublicStories: instagrammedia.NewClient("", 0), PoolManifest: "must-not-be-read"}
 	if _, err := NewCollector(cfg); err != nil {

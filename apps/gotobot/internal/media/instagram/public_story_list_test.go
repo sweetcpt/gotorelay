@@ -68,6 +68,21 @@ func TestListPublicStoriesAcceptsInstavideodlOpaqueIDsWithoutTimestamp(t *testin
 	}
 }
 
+func TestListPublicStoriesRejectsEmptyResponses(t *testing.T) {
+	for _, res := range []ResolveResult{
+		{Status: "empty"},
+		{Status: "ok", Items: nil},
+	} {
+		c := NewClient("", 0)
+		c.ResolveSource = func(_ context.Context, _, _, _ string) ResolveResult {
+			return res
+		}
+		if _, err := c.ListPublicStories(t.Context(), "demo", 4); err == nil {
+			t.Fatalf("empty provider response accepted: %+v", res)
+		}
+	}
+}
+
 func TestListPublicStoriesDoesNotAdvanceOnInvalidResults(t *testing.T) {
 	c := NewClient("", 0)
 	c.ResolveSource = func(_ context.Context, _, _, _ string) ResolveResult {

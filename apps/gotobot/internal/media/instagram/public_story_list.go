@@ -30,8 +30,8 @@ func (c *Client) ListPublicStories(ctx context.Context, username string, limit i
 		}
 		return nil, errors.New("third-party public Instagram Story lookup failed")
 	}
-	if result.Status == "empty" {
-		return nil, nil
+	if result.Status != "ok" || len(result.Items) == 0 {
+		return nil, errors.New("third-party public Instagram Story lookup returned empty")
 	}
 	if result.Username != "" && !strings.EqualFold(strings.TrimPrefix(result.Username, "@"), username) {
 		return nil, errors.New("third-party Instagram Story owner mismatch")
