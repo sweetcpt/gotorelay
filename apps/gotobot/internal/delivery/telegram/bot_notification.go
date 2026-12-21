@@ -39,7 +39,7 @@ func botNotificationChatID(target tasks.Target, token, account string, bot bool)
 
 func sendBotNotification(ctx context.Context, client *http.Client, token string, chatID int64, text string) error {
 	if err := ctx.Err(); err != nil {
-		return err
+		return textNotSent{cause: err}
 	}
 	body, err := json.Marshal(struct {
 		ChatID int64  `json:"chat_id"`

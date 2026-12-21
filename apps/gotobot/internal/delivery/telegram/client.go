@@ -26,6 +26,7 @@ import (
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
 	"golang.org/x/net/proxy"
+	"golang.org/x/sync/singleflight"
 
 	"gotobot/internal/config"
 	"gotobot/internal/delivery"
@@ -39,13 +40,16 @@ type Client struct {
 	cfg     config.Config
 	handler *Handler
 
-	mu               sync.RWMutex
-	sender           *message.Sender
-	api              *tg.Client
-	peerCache        PeerCache
-	peerAccountID    string
-	peerAccountBot   bool
-	runtimePeerCache PeerCache
+	mu                sync.RWMutex
+	sender            *message.Sender
+	api               *tg.Client
+	peerCache         PeerCache
+	peerAccountID     string
+	peerAccountBot    bool
+	runtimePeerCache  PeerCache
+	channelResolution singleflight.Group
+	channelCooldownMu sync.Mutex
+	channelCooldown   map[string]time.Time
 }
 
 func NewClient(cfg config.Config, handler *Handler) *Client {
@@ -521,7 +525,7 @@ func (c *Client) SendMTProtoText(ctx context.Context, target tasks.Target, text 
 	}
 	peer, err := c.resolvePeer(ctx, target)
 	if err != nil {
-		return err
+		return textNotSent{cause: err}
 	}
 
 	builder := sender.To(peer)
@@ -583,6 +587,15 @@ func (c *Client) resolvePeer(ctx context.Context, target tasks.Target) (tg.Input
 		if err != nil || cached != nil {
 			return cached, err
 		}
+		if target.Kind == tasks.PeerChannel && target.Username == "" && bot && cache != nil {
+			previous, err := cache.GetPeer(ctx, account, kind, target.ID)
+			if err != nil && !errors.Is(err, store.ErrPeerNotFound) {
+				return nil, err
+			}
+			if err == nil && previous.AccountID == account && previous.Kind == kind && previous.ID == target.ID {
+				target.Username = strings.TrimSpace(previous.Username)
+			}
+		}
 		if target.Username == "" && cache != nil && api != nil && !bot {
 			if err := discoverDialogPeers(ctx, api, cache, account, kind, target.ID); err != nil {
 				return nil, err
@@ -594,6 +607,9 @@ func (c *Client) resolvePeer(ctx context.Context, target tasks.Target) (tg.Input
 		}
 	}
 	if target.Username != "" {
+		if target.Kind == tasks.PeerChannel && target.ID > 0 {
+			return c.refreshChannelPeer(ctx, sender, cache, account, target)
+		}
 		peer, err := sender.ResolveDomain(target.Username).AsInputPeer(ctx)
 		if err != nil {
 			return nil, err

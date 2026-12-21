@@ -1,12 +1,25 @@
 package telegram
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/gotd/td/tgerr"
 
 	"gotobot/internal/delivery"
 )
+
+type textNotSent struct{ cause error }
+
+func (e textNotSent) Error() string { return e.cause.Error() }
+func (e textNotSent) Unwrap() error { return e.cause }
+
+// IsTextNotSent distinguishes a peer lookup failure from an ambiguous
+// error returned after sending a message.
+func IsTextNotSent(err error) bool {
+	var failure textNotSent
+	return errors.Is(err, ErrSenderNotReady) || errors.As(err, &failure)
+}
 
 // ClassifyPublishError is used only after a message publish RPC was invoked.
 // Uploading bytes or resolving a peer happens earlier and stays safely retryable.

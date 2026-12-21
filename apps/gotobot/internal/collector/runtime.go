@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"gotobot/internal/delivery/notifyfmt"
 	"log"
 	"strings"
 	"sync"
@@ -692,7 +693,7 @@ func (r *Runtime) alertLINKFailure(ctx context.Context, report RunReport) {
 	}
 	alertCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	if err := r.linkAlert(alertCtx, "collector.link.failed", message); err != nil {
+	if err := r.linkAlert(notifyfmt.WithAlertIdentity(alertCtx, report.SourceKey, failureCode(report.Error)), "collector.link.failed", message); err != nil {
 		log.Printf("%s 管理告警未送达", message)
 	}
 }

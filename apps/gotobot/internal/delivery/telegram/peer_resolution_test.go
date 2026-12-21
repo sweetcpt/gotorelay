@@ -2,8 +2,11 @@ package telegram
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gotd/td/telegram/message"
 	"github.com/gotd/td/tg"
@@ -24,6 +27,14 @@ func TestChannelPeerRequiresValidAccessHash(t *testing.T) {
 	channel, ok := peer.(*tg.InputPeerChannel)
 	if !ok || channel.ChannelID != 123 || channel.AccessHash != 456 {
 		t.Fatalf("wrong peer: %#v", peer)
+	}
+}
+
+func TestTextPeerResolutionFailureIsDefinitelyUnsent(t *testing.T) {
+	c := &Client{sender: message.NewSender(nil)}
+	err := c.SendMTProtoText(context.Background(), tasks.Target{Kind: tasks.PeerChannel, ID: 123}, "offline test")
+	if !IsTextNotSent(err) || !errors.Is(err, errPeerUnresolved) {
+		t.Fatalf("peer resolution error did not preserve unsent status: %v", err)
 	}
 }
 
@@ -123,6 +134,60 @@ func TestChannelUsernameMustMatchFrozenTarget(t *testing.T) {
 			_, err := c.resolvePeer(context.Background(), tasks.Target{Kind: tasks.PeerChannel, ID: 123, Username: "sample"})
 			if (err != nil) != tc.wantError {
 				t.Fatalf("err=%v wantError=%v", err, tc.wantError)
+			}
+		})
+	}
+}
+
+type channelResolveCache struct{ peer store.Peer }
+
+func (c *channelResolveCache) GetPeer(_ context.Context, account, kind string, id int64) (store.Peer, error) {
+	if c.peer.AccountID != account || c.peer.Kind != kind || c.peer.ID != id {
+		return store.Peer{}, store.ErrPeerNotFound
+	}
+	return c.peer, nil
+}
+
+func (c *channelResolveCache) PutPeer(_ context.Context, p store.Peer) error {
+	p.UpdatedAt = time.Now().Unix()
+	c.peer = p
+	return nil
+}
+
+type countingChannelResolver struct {
+	fixedPeerResolver
+	calls atomic.Int32
+}
+
+func (r *countingChannelResolver) ResolveDomain(ctx context.Context, name string) (tg.InputPeerClass, error) {
+	r.calls.Add(1)
+	return r.fixedPeerResolver.ResolveDomain(ctx, name)
+}
+
+func TestExpiredNumericChannelRevalidatesKnownUsernameAndThrottlesMismatch(t *testing.T) {
+	for _, match := range []bool{true, false} {
+		t.Run(map[bool]string{true: "matching", false: "mismatch"}[match], func(t *testing.T) {
+			id := int64(123)
+			resolvedID := id
+			if !match {
+				resolvedID++
+			}
+			cache := &channelResolveCache{peer: store.Peer{AccountID: "bot", Kind: "channel", ID: id, AccessHash: 1, Username: "known", UpdatedAt: time.Now().Add(-2 * peerCacheTTL).Unix()}}
+			resolver := &countingChannelResolver{fixedPeerResolver: fixedPeerResolver{peer: &tg.InputPeerChannel{ChannelID: resolvedID, AccessHash: 999}}}
+			client := &Client{sender: message.NewSender(nil).WithResolver(resolver), peerCache: cache, peerAccountID: "bot", peerAccountBot: true}
+			for j := 0; j < 2; j++ {
+				result, err := client.resolvePeer(context.Background(), tasks.Target{Kind: tasks.PeerChannel, ID: id})
+				if match {
+					channel, ok := result.(*tg.InputPeerChannel)
+					if err != nil || !ok || channel.ChannelID != id || channel.AccessHash != 999 {
+						t.Fatalf("refresh %d: %v %v", j, result, err)
+					}
+				} else if err == nil || result != nil {
+					t.Fatalf("wrong channel not refused: %v %v", result, err)
+				}
+			}
+			if resolver.calls.Load() != 1 {
+				t.Fatalf("ResolveDomain calls = %d", resolver.calls.Load())
 			}
 		})
 	}

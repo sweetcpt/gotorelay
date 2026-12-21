@@ -120,7 +120,7 @@ func (r *Runner) runCollector(ctx context.Context, collector Collector) RunRepor
 	if err != nil {
 		report.Error = err
 		if r.EventDispatcher != nil {
-			_ = r.EventDispatcher(ctx, "fetch.failed", collectorEventMessage(report.SourceKey, "抓取失败："+shortCollectorError(err), "", r.Now(), r.ResolvePerson))
+			_ = r.EventDispatcher(notifyfmt.WithAlertIdentity(ctx, report.SourceKey, failureCode(err)), "fetch.failed", collectorEventMessage(report.SourceKey, "抓取失败："+shortCollectorError(err), "", r.Now(), r.ResolvePerson))
 		}
 		r.recordFailure(state, report.SourceKey, now, err)
 		return report
@@ -136,13 +136,13 @@ func (r *Runner) runCollector(ctx context.Context, collector Collector) RunRepor
 			if isReplayDeliveryError(err) {
 				replayErrs = append(replayErrs, err)
 				if r.EventDispatcher != nil {
-					_ = r.EventDispatcher(ctx, "replay.blocked", collectorEventMessage(report.SourceKey, "回放告警："+shortCollectorError(err), "", r.Now(), r.ResolvePerson))
+					_ = r.EventDispatcher(notifyfmt.WithAlertIdentity(ctx, report.SourceKey, "replay.blocked"), "replay.blocked", collectorEventMessage(report.SourceKey, "回放告警："+shortCollectorError(err), "", r.Now(), r.ResolvePerson))
 				}
 				continue
 			}
 			report.Error = err
 			if r.EventDispatcher != nil {
-				_ = r.EventDispatcher(ctx, "fetch.failed", collectorEventMessage(report.SourceKey, "抓取失败："+shortCollectorError(err), "", r.Now(), r.ResolvePerson))
+				_ = r.EventDispatcher(notifyfmt.WithAlertIdentity(ctx, report.SourceKey, failureCode(err)), "fetch.failed", collectorEventMessage(report.SourceKey, "抓取失败："+shortCollectorError(err), "", r.Now(), r.ResolvePerson))
 			}
 			r.recordFailure(state, report.SourceKey, now, err)
 			return report
@@ -155,9 +155,6 @@ func (r *Runner) runCollector(ctx context.Context, collector Collector) RunRepor
 	}
 	if len(replayErrs) > 0 {
 		report.Error = errors.Join(replayErrs...)
-	}
-	if r.EventDispatcher != nil {
-		_ = r.EventDispatcher(ctx, "fetch.complete", collectorEventMessage(report.SourceKey, fmt.Sprintf("抓到 %d 条新内容", report.Handled), "", r.Now(), r.ResolvePerson))
 	}
 	state.SourceKey = report.SourceKey
 	state.Cursor = strings.TrimSpace(result.Cursor)
@@ -173,6 +170,13 @@ func (r *Runner) runCollector(ctx context.Context, collector Collector) RunRepor
 	if err := r.Store.Save(state); err != nil {
 		report.Error = err
 		return report
+	}
+	if r.EventDispatcher != nil {
+		eventCtx := ctx
+		if report.Error == nil {
+			eventCtx = notifyfmt.WithAlertIdentity(ctx, report.SourceKey, "")
+		}
+		_ = r.EventDispatcher(eventCtx, "fetch.complete", collectorEventMessage(report.SourceKey, fmt.Sprintf("抓到 %d 条新内容", report.Handled), "", r.Now(), r.ResolvePerson))
 	}
 	return report
 }

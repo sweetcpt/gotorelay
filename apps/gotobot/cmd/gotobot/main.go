@@ -197,6 +197,9 @@ func main() {
 	notificationDispatcher := notification.NewDispatcher(accountStore, mtprotoClient)
 	defer notificationDispatcher.Close()
 	notificationDispatcher.SetMinInterval(cfg.NotificationMinInterval)
+	if err := notificationDispatcher.SetAlertPolicy(filepath.Join(cfg.StateDir, "notification-alerts.json"), cfg.NotificationAlertCooldown); err != nil {
+		log.Printf("notification alert state unavailable: %v", err)
+	}
 	taskWorker.SetEventDispatcher(notificationDispatcher)
 	taskWorker.SetDiskNotice(notificationDispatcher.DispatchDiskWarning)
 	taskWorker.SetFixedDeliveryObserver(func(roomKey string, platform tasks.Platform, accountID string, succeeded bool, at time.Time) error {

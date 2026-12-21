@@ -93,7 +93,8 @@ type Config struct {
 	TaskLedgerMaxRecords int `yaml:"task_ledger_max_records"`
 	// 同一聊天两条文字通知之间的最小间隔（默认 5s）。通知走后台队列，
 	// 不阻塞下载、上传或录制。
-	NotificationMinInterval time.Duration `yaml:"notification_min_interval"`
+	NotificationMinInterval   time.Duration `yaml:"notification_min_interval"`
+	NotificationAlertCooldown time.Duration `yaml:"notification_alert_cooldown"`
 	// POST /forward 允许的 media_paths 根目录。
 	ForwardAllowedRoots []string `yaml:"forward_allowed_roots"`
 	BiliupPath          string   `yaml:"biliup_path"`
