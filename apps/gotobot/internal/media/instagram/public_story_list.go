@@ -40,8 +40,8 @@ func (c *Client) ListPublicStories(ctx context.Context, username string, limit i
 	items := make([]PostSummary, 0, len(result.Items))
 	for _, item := range result.Items {
 		id, _, _ := strings.Cut(item.MediaPK, "_")
-		if !digitsOnlyRe.MatchString(id) || len(id) > 32 || item.TakenAt <= 0 {
-			return nil, errors.New("third-party Instagram Story lacks a stable identity or timestamp")
+		if !storyItemIDRe.MatchString(id) || item.TakenAt < 0 {
+			return nil, errors.New("third-party Instagram Story lacks a stable identity")
 		}
 		if seen[id] {
 			continue
@@ -66,7 +66,7 @@ func (c *Client) ListPublicStories(ctx context.Context, username string, limit i
 func (c *Client) DownloadPublicStoryTo(ctx context.Context, rawURL, destination string) error {
 	info := ClassifyTarget(rawURL)
 	if info.Kind != KindStoryItem || !publicStoryHandle.MatchString(info.Username) ||
-		!digitsOnlyRe.MatchString(info.StoryID) ||
+		!storyItemIDRe.MatchString(info.StoryID) ||
 		rawURL != "https://www.instagram.com/stories/"+info.Username+"/"+info.StoryID+"/" {
 		return errors.New("invalid public Instagram Story reference")
 	}

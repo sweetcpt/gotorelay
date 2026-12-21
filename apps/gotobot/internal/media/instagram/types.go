@@ -69,7 +69,10 @@ var reservedProfilePaths = map[string]bool{
 	"web": true, "your_activity": true,
 }
 
-var digitsOnlyRe = regexp.MustCompile(`^[0-9]+$`)
+var (
+	digitsOnlyRe  = regexp.MustCompile(`^[0-9]+$`)
+	storyItemIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+)
 
 // ClassifyTarget mirrors ins-downloader's URL classification and additionally
 // recognizes username-prefixed post/reel URLs such as /<user>/p/<code>/.
@@ -109,7 +112,7 @@ func ClassifyTarget(rawURL string) TargetInfo {
 			return TargetInfo{Kind: KindOther}
 		}
 		user := parts[1]
-		if len(parts) >= 3 && digitsOnlyRe.MatchString(parts[2]) {
+		if len(parts) >= 3 && storyItemIDRe.MatchString(parts[2]) {
 			return TargetInfo{Kind: KindStoryItem, Username: user, StoryID: parts[2], Section: "stories"}
 		}
 		return TargetInfo{Kind: KindStoryFull, Username: user, Section: "stories"}

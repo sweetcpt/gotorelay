@@ -50,10 +50,28 @@ func TestListPublicStoriesUsesExistingResolverAndCanonicalIDs(t *testing.T) {
 	}
 }
 
+func TestListPublicStoriesAcceptsInstavideodlOpaqueIDsWithoutTimestamp(t *testing.T) {
+	c := NewClient("", 0)
+	c.ResolveSource = func(_ context.Context, _, _, _ string) ResolveResult {
+		return ResolveResult{Status: "ok", Username: "instagram", Items: []MediaItem{
+			{MediaPK: "DhN-daVB9AG-1", Kind: "video", TakenAt: 0},
+			{MediaPK: "DhGk5h5NZun-1", Kind: "video", TakenAt: 0},
+			{MediaPK: "DhN-daVB9AG-1", Kind: "video", TakenAt: 0},
+		}}
+	}
+	items, err := c.ListPublicStories(t.Context(), "instagram", 10)
+	if err != nil || len(items) != 2 || items[0].Code != "DhGk5h5NZun-1" || items[1].Code != "DhN-daVB9AG-1" {
+		t.Fatalf("unexpected result: %+v %v", items, err)
+	}
+	if info := ClassifyTarget(items[1].URL); info.Kind != KindStoryItem || info.StoryID != "DhN-daVB9AG-1" {
+		t.Fatalf("canonical URL did not classify as KindStoryItem: %+v", info)
+	}
+}
+
 func TestListPublicStoriesDoesNotAdvanceOnInvalidResults(t *testing.T) {
 	c := NewClient("", 0)
 	c.ResolveSource = func(_ context.Context, _, _, _ string) ResolveResult {
-		return ResolveResult{Status: "ok", Items: []MediaItem{{MediaPK: "234", TakenAt: 0}}}
+		return ResolveResult{Status: "ok", Items: []MediaItem{{MediaPK: "", TakenAt: 0}}}
 	}
 	if _, err := c.ListPublicStories(t.Context(), "demo", 4); err == nil {
 		t.Fatal("incomplete provider response accepted")
