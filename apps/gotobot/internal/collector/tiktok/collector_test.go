@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"gotobot/internal/collector"
-	"gotobot/internal/security/cookiepool"
 	"gotobot/internal/media/processrun"
+	"gotobot/internal/security/cookiepool"
 )
 
 func TestFlatPlaylistScannerUsesStaticAndScopedCookies(t *testing.T) {
@@ -135,7 +135,7 @@ func TestCollectorStartDatePinnedDuplicateAndSort(t *testing.T) {
 	}
 }
 
-func TestCollectorBackfillOver7DaysUnlimited(t *testing.T) {
+func TestCollectorOldCursorRetainsUncoveredHistoryWithinDefaultLimit(t *testing.T) {
 	entries := make([]PlaylistEntry, 0, 125)
 	for i := 1; i <= 125; i++ {
 		entries = append(entries, PlaylistEntry{
@@ -158,17 +158,24 @@ func TestCollectorBackfillOver7DaysUnlimited(t *testing.T) {
 		t.Fatalf("NewCollectorWithScanner: %v", err)
 	}
 
-	// 10 days gap -> playlistEnd must be 0 (unlimited, >100 items allowed).
+	// 10 days gap -> playlistEnd must stay bounded by fetch_limit (default 30), never 0.
 	curJSON, _ := json.Marshal(tikTokCursor{LegacyLastVideoDate: "20260110"})
 	res, err := c.Fetch(context.Background(), collectors.CollectorState{Cursor: string(curJSON)})
 	if err != nil {
 		t.Fatalf("Fetch: %v", err)
 	}
-	if len(scanner.calls) != 1 || scanner.calls[0] != 0 {
-		t.Fatalf("expected unlimited scan (0), got %v", scanner.calls)
+	if len(scanner.calls) != 1 || scanner.calls[0] != defaultRecentPlaylistEnd {
+		t.Fatalf("expected bounded scan (%d), got %v", defaultRecentPlaylistEnd, scanner.calls)
 	}
-	if len(res.Posts) != 125 {
-		t.Fatalf("expected all 125 posts without 100-item cap, got %d", len(res.Posts))
+	if len(res.Posts) != defaultRecentPlaylistEnd {
+		t.Fatalf("expected only %d of the 125 returned posts, got %d", defaultRecentPlaylistEnd, len(res.Posts))
+	}
+	var nextCur tikTokCursor
+	if err := json.Unmarshal([]byte(res.Cursor), &nextCur); err != nil {
+		t.Fatalf("decode cursor: %v", err)
+	}
+	if !nextCur.LastScanPartial || nextCur.LastCoverageAt != "" {
+		t.Fatalf("expected uncovered history to remain partial without advancing LastCoverageAt: %+v", nextCur)
 	}
 
 	args := BuildFlatPlaylistArgs("https://www.tiktok.com/@demo_creator_3", "", "http://127.0.0.1:10808", 0)
@@ -233,7 +240,7 @@ func TestCollectorRateLimitRetryAndPartialScan(t *testing.T) {
 	}
 }
 
-func TestCollectorCoverageMarkerStopsRepeatedFullBackfill(t *testing.T) {
+func TestCollectorKeepsLimitAcrossCoverageMarkerAndPartialScan(t *testing.T) {
 	entry := PlaylistEntry{ID: "1", UploadDate: "20260110"}
 	scanner := &scriptedScanner{results: []PlaylistScanResult{
 		{Entries: []PlaylistEntry{entry}},
@@ -264,12 +271,12 @@ func TestCollectorCoverageMarkerStopsRepeatedFullBackfill(t *testing.T) {
 			t.Fatal("nonzero exit with entries must mark partial coverage")
 		}
 	}
-	if fmt.Sprint(scanner.calls) != "[0 30 0]" {
-		t.Fatalf("expected full, recent, full after partial scan; got %v", scanner.calls)
+	if fmt.Sprint(scanner.calls) != "[30 30 30]" {
+		t.Fatalf("expected all scans bounded by fetch_limit=30 even after partial scan; got %v", scanner.calls)
 	}
 }
 
-func TestCollectorCappedScanWithoutKnownTailRequiresBackfill(t *testing.T) {
+func TestCollectorCappedScanWithoutKnownTailStaysPartial(t *testing.T) {
 	entries := []PlaylistEntry{
 		{ID: "pinned", UploadDate: "20260110"},
 		{ID: "new", UploadDate: "20260111"},
@@ -290,7 +297,145 @@ func TestCollectorCappedScanWithoutKnownTailRequiresBackfill(t *testing.T) {
 	if _, err := c.Fetch(context.Background(), collectors.CollectorState{Cursor: first.Cursor}); err != nil {
 		t.Fatal(err)
 	}
-	if fmt.Sprint(scanner.calls) != "[2 0]" {
-		t.Fatalf("known pinned post must not hide a coverage gap, calls=%v", scanner.calls)
+	if fmt.Sprint(scanner.calls) != "[2 2]" {
+		t.Fatalf("capped scan must stay bounded at fetch_limit=2 without escalating to 0, calls=%v", scanner.calls)
+	}
+	var nextCur tikTokCursor
+	if err := json.Unmarshal([]byte(first.Cursor), &nextCur); err != nil {
+		t.Fatal(err)
+	}
+	if !nextCur.LastScanPartial || nextCur.LastCoverageAt != "" {
+		t.Fatalf("known pinned post must leave coverage gap marked partial, got %+v", nextCur)
+	}
+}
+
+type windowingScanner struct {
+	all   []PlaylistEntry
+	calls []int
+	errs  []error
+}
+
+func (s *windowingScanner) Scan(_ context.Context, _ string, playlistEnd int) (PlaylistScanResult, error) {
+	idx := len(s.calls)
+	s.calls = append(s.calls, playlistEnd)
+	if idx < len(s.errs) && s.errs[idx] != nil {
+		return PlaylistScanResult{Stderr: s.errs[idx].Error(), ReturnCode: 1}, s.errs[idx]
+	}
+	limit := len(s.all)
+	if playlistEnd > 0 && playlistEnd < limit {
+		limit = playlistEnd
+	}
+	out := make([]PlaylistEntry, limit)
+	copy(out, s.all[:limit])
+	return PlaylistScanResult{Entries: out}, nil
+}
+
+func TestCollectorRestartPartialAndOldCursorStayWithinFetchLimit10Of63(t *testing.T) {
+	all := make([]PlaylistEntry, 0, 63)
+	for i := 63; i >= 1; i-- {
+		all = append(all, PlaylistEntry{
+			ID:         fmt.Sprintf("76000000000000000%02d", i),
+			UploadDate: "20261220",
+			Title:      fmt.Sprintf("Video %02d", i),
+		})
+	}
+	scanner := &windowingScanner{
+		all:  all,
+		errs: []error{errors.New("temporary 429 Too Many Requests"), nil, nil},
+	}
+	now := time.Date(2026, 12, 22, 4, 0, 0, 0, time.UTC)
+	newCol := func() collectors.Collector {
+		c, err := NewCollectorWithScanner(Config{
+			AccountID:      "demo_creator",
+			TargetURL:      "https://www.tiktok.com/@demo_creator",
+			Limit:          10,
+			StartDate:      "20260101",
+			MaxRetries:     2,
+			RetryBaseDelay: time.Millisecond,
+			Now:            func() time.Time { return now },
+		}, scanner)
+		if err != nil {
+			t.Fatalf("NewCollectorWithScanner: %v", err)
+		}
+		return c
+	}
+
+	// Simulate restart recovery with an old cursor (>7 days) and LastScanPartial=true.
+	initialCur, _ := json.Marshal(tikTokCursor{
+		LegacyLastVideoDate: "20261101",
+		LastScanPartial:     true,
+		SeenIDs:             []string{all[0].ID}, // pinned/already-seen newest item
+	})
+	firstRes, err := newCol().Fetch(context.Background(), collectors.CollectorState{Cursor: string(initialCur)})
+	if err != nil {
+		t.Fatalf("first Fetch: %v", err)
+	}
+	// Retry + success must BOTH pass playlistEnd=10 (never 0 / 63).
+	if fmt.Sprint(scanner.calls) != "[10 10]" {
+		t.Fatalf("expected retry and recovery scans capped at 10, got %v", scanner.calls)
+	}
+	if len(firstRes.Posts) != 9 {
+		t.Fatalf("expected 9 new posts (10 scanned minus 1 seen), got %d", len(firstRes.Posts))
+	}
+	var afterFirst tikTokCursor
+	if err := json.Unmarshal([]byte(firstRes.Cursor), &afterFirst); err != nil {
+		t.Fatal(err)
+	}
+	if !afterFirst.LastScanPartial || !afterFirst.LastScanLimited {
+		t.Fatalf("expected partial+limited when 53 older items remain uncovered: %+v", afterFirst)
+	}
+	if afterFirst.LastCoverageAt != "" {
+		t.Fatalf("LastCoverageAt must not advance over uncovered history, got %q", afterFirst.LastCoverageAt)
+	}
+	if afterFirst.LegacyLastVideoDate != "20261101" {
+		t.Fatalf("LegacyLastVideoDate must not advance, got %q", afterFirst.LegacyLastVideoDate)
+	}
+
+	// Second restart with persisted cursor: still capped at 10, no duplicate enqueue.
+	secondRes, err := newCol().Fetch(context.Background(), collectors.CollectorState{Cursor: firstRes.Cursor})
+	if err != nil {
+		t.Fatalf("second Fetch: %v", err)
+	}
+	if fmt.Sprint(scanner.calls) != "[10 10 10]" {
+		t.Fatalf("expected restart scan capped at 10, got %v", scanner.calls)
+	}
+	if len(secondRes.Posts) != 0 {
+		t.Fatalf("expected 0 duplicate posts on restart, got %d", len(secondRes.Posts))
+	}
+	var afterSecond tikTokCursor
+	if err := json.Unmarshal([]byte(secondRes.Cursor), &afterSecond); err != nil {
+		t.Fatal(err)
+	}
+	if !afterSecond.LastScanPartial || afterSecond.LastCoverageAt != "" {
+		t.Fatalf("uncovered history must remain partial after restart: %+v", afterSecond)
+	}
+}
+
+func TestCollectorScannerOverrunDoesNotEnqueueBeyondLimitOrAdvanceCoverage(t *testing.T) {
+	entries := []PlaylistEntry{
+		{ID: "3", UploadDate: "20261220"},
+		{ID: "2", UploadDate: "20261219"},
+		{ID: "1", UploadDate: "20261218"},
+	}
+	scanner := &scriptedScanner{results: []PlaylistScanResult{{Entries: entries}}}
+	c, err := NewCollectorWithScanner(Config{
+		AccountID: "creator", TargetURL: "https://www.tiktok.com/@creator", Limit: 2, MaxRetries: 1,
+	}, scanner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := c.Fetch(context.Background(), collectors.CollectorState{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Posts) != 2 || res.Posts[0].Source.ContentID != "2" || res.Posts[1].Source.ContentID != "3" {
+		t.Fatalf("expected only the first two playlist entries, got %+v", res.Posts)
+	}
+	cur, err := decodeTikTokCursor(res.Cursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cur.LastScanTotal != 2 || !cur.LastScanLimited || !cur.LastScanPartial || cur.LastCoverageAt != "" {
+		t.Fatalf("over-limit response must remain partial: %+v", cur)
 	}
 }

@@ -19,14 +19,13 @@ import (
 
 	"gotobot/internal/collector"
 	"gotobot/internal/collector/socialfeed"
-	"gotobot/internal/security/cookiepool"
 	"gotobot/internal/media/processrun"
+	"gotobot/internal/security/cookiepool"
 )
 
 const (
 	defaultStartDate          = "19900101"
 	defaultRecentPlaylistEnd  = 30
-	defaultHistoryScanGapDays = 7
 	defaultScanMaxRetries     = 4
 	defaultScanRetryBaseDelay = 20 * time.Second
 )
@@ -192,16 +191,9 @@ func (c *collector) Fetch(ctx context.Context, stored collectors.CollectorState)
 		return collectors.FetchResult{}, err
 	}
 	now := c.now().UTC()
-	playlistEnd := scanPlaylistEnd(cur.LegacyLastVideoDate, now, c.recentLimit)
-	// A successfully persisted discovery coverage marker is separate from
-	// the historical upload date. Otherwise an old import forces an expensive
-	// full scan forever, even after a complete discovery pass.
-	if covered, err := time.Parse(time.RFC3339, cur.LastCoverageAt); err == nil && !covered.After(now) {
-		playlistEnd = scanPlaylistEnd(covered.UTC().Format("20060102"), now, c.recentLimit)
-	}
-	if cur.LastScanPartial {
-		playlistEnd = 0
-	}
+	// The constructor normalizes the configured limit. Every attempt uses
+	// this same upstream window, even when historical coverage is partial.
+	playlistEnd := c.recentLimit
 
 	var scanResult PlaylistScanResult
 	var scanOK bool
@@ -279,6 +271,13 @@ func (c *collector) Fetch(ctx context.Context, stored collectors.CollectorState)
 		return collectors.FetchResult{}, lastErr
 	}
 
+	// Do not process an over-limit response even if a scanner ignores the
+	// requested window. Excess entries are not coverage evidence.
+	if len(scanResult.Entries) > playlistEnd {
+		scanResult.Entries = scanResult.Entries[:playlistEnd]
+		scanPartial = true
+	}
+
 	seen := make(map[string]struct{}, len(cur.SeenIDs))
 	for _, id := range cur.SeenIDs {
 		seen[id] = struct{}{}
@@ -291,7 +290,12 @@ func (c *collector) Fetch(ctx context.Context, stored collectors.CollectorState)
 	// overlap marker. A pinned/known item at the beginning is not enough.
 	if n := len(scanResult.Entries); n > 0 {
 		tail := scanResult.Entries[n-1]
-		_, knownTail = seen[strings.TrimSpace(tail.ID)]
+		// SeenIDs deduplicate discovered posts, including from partial scans.
+		// Such a scan cannot turn its own capped tail into proof of coverage
+		// when the same window is fetched again after a restart.
+		if !cur.LastScanPartial {
+			_, knownTail = seen[strings.TrimSpace(tail.ID)]
+		}
 		if date := normalizeEntryDate(tail.UploadDate); date != "" && date < c.startDate {
 			knownTail = true
 		}
@@ -559,24 +563,6 @@ func parseFlatPlaylistOutput(raw, targetURL string) []PlaylistEntry {
 		})
 	}
 	return entries
-}
-
-// scanPlaylistEnd returns 0 (unlimited backfill) when lastVideoDate is missing,
-// invalid, or more than 7 days older than today; otherwise returns recentLimit.
-func scanPlaylistEnd(lastVideoDate string, now time.Time, recentLimit int) int {
-	if recentLimit <= 0 {
-		recentLimit = defaultRecentPlaylistEnd
-	}
-	lastDate := parseLegacyDate(lastVideoDate)
-	if lastDate.IsZero() {
-		return 0
-	}
-	today := time.Date(now.UTC().Year(), now.UTC().Month(), now.UTC().Day(), 0, 0, 0, 0, time.UTC)
-	gap := today.Sub(lastDate)
-	if gap > time.Duration(defaultHistoryScanGapDays)*24*time.Hour {
-		return 0
-	}
-	return recentLimit
 }
 
 func decodeTikTokCursor(raw string) (tikTokCursor, error) {
