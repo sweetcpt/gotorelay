@@ -157,3 +157,36 @@ func TestLINKConcurrentRenewal(t *testing.T) {
 		}
 	}
 }
+
+func TestLINKRefreshPreservesExistingRefreshTokenWhenOmitted(t *testing.T) {
+	for _, service := range []string{ServiceMELink, ServiceJOYLink} {
+		t.Run(service, func(t *testing.T) {
+			var saved TokenPair
+			calls := 0
+			c := renewalClient(t, service, testAccess("1999"), func(r *http.Request) (*http.Response, error) {
+				calls++
+				if r.Method == "POST" {
+					return linkReply(200, `{"data":{"accessToken":"replacement"}}`)
+				}
+				if calls == 1 {
+					return linkReply(200, "{}")
+				}
+				return linkReply(200, roomList)
+			}, func(_ context.Context, pair TokenPair) error {
+				saved = pair
+				return nil
+			})
+			c.refreshToken = "keep-this-refresh"
+			rooms, err := c.GetTalkRooms(context.Background(), 1)
+			if err != nil || len(rooms) != 1 {
+				t.Fatalf("rooms %d err %v", len(rooms), err)
+			}
+			if saved.AccessToken != "replacement" || saved.RefreshToken != "keep-this-refresh" {
+				t.Fatalf("expected preserved refresh token on save, got %+v", saved)
+			}
+			if c.refreshToken != "keep-this-refresh" {
+				t.Fatalf("expected preserved refresh token in memory")
+			}
+		})
+	}
+}

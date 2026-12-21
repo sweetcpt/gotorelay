@@ -534,6 +534,9 @@ func (c *Client) refresh(ctx context.Context) error {
 		c.markManualAuth(true)
 		return err
 	}
+	if pair.RefreshToken == "" {
+		pair.RefreshToken = refreshToken
+	}
 	if c.cfg.SaveTokens != nil {
 		if err := c.cfg.SaveTokens(ctx, pair); err != nil {
 			c.markManualAuth(true)
@@ -556,6 +559,7 @@ func (c *Client) login(ctx context.Context) error {
 	username := c.cfg.Username
 	password := c.cfg.Password
 	accessToken := c.accessToken
+	existingRefresh := c.refreshToken
 	c.mu.RUnlock()
 	if strings.TrimSpace(username) == "" || strings.TrimSpace(password) == "" {
 		c.markManualAuth(true)
@@ -603,6 +607,9 @@ func (c *Client) login(ctx context.Context) error {
 	if err != nil {
 		c.markManualAuth(true)
 		return err
+	}
+	if pair.RefreshToken == "" {
+		pair.RefreshToken = existingRefresh
 	}
 	if c.cfg.SaveTokens != nil {
 		if err := c.cfg.SaveTokens(ctx, pair); err != nil {
