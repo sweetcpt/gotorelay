@@ -181,6 +181,10 @@ func (c *V2SourceCollector) Fetch(ctx context.Context, stored collectors.Collect
 	}
 	c.client.BeginRun()
 
+	if err := c.client.EnsureInitialLogin(ctx); err != nil {
+		return collectors.FetchResult{}, err
+	}
+
 	rooms, err := c.client.ListTalkRooms(ctx)
 	if err != nil {
 		return collectors.FetchResult{}, err

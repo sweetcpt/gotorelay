@@ -9,8 +9,11 @@ The legacy LINK REST collector (`v3.api.equal-love.link.cosm.jp` / `api.entertai
 - Legacy REST session/auth, room listing, message pagination, and media URL parsing for sources explicitly switched to `protocol_version: v2`.
 
 ### Keep
-- Existing source IDs: `melink` (＝LOVE LINK, tenant `equal-love`) and `joylink` (≒JOY LINK, tenant `nearly-equal-joy`). Do not merge them.
-- `≠ME` (`not-equal-me`) tenant definition is supported in the protocol layer only and is NOT auto-enabled.
+- Source ID to LINK 2.x tenant mapping (strictly isolated, never merged):
+  - `melink` → `not-equal-me` (`≠ME LINK`)
+  - `joylink` → `nearly-equal-joy` (`≒JOY LINK`)
+  - `lovelink` → `equal-love` (`＝LOVE LINK`)
+- Reuse existing VPS `username_ref` / `password_ref` only for initial `LOGGED_OUT` v2 login so the owner does not have to re-enter credentials. Never reuse legacy v1 tokens and never fall back to password login from `UNKNOWN` / `SAFE_STOPPED` / `REAUTH_REQUIRED`.
 - Single collector entry point (`bootstrap.buildLINK`), production polling defaults (`35m`), SQLite state, archive/replay, idempotent dedup, receipts, and cleanup gates.
 - No Python CLI, full archiver, alarm tool, or new daemon service is added.
 - No Telegram, TikTok, or Instagram changes.

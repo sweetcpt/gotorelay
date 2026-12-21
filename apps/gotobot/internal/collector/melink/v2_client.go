@@ -27,6 +27,11 @@ type V2ClientConfig struct {
 	Profile           string
 	HTTPClient        *http.Client
 	SessionStore      V2SessionStore
+	// Username and Password are optional refs resolved from existing VPS
+	// credentials strictly for initial LOGGED_OUT login; they are never used
+	// to bypass UNKNOWN, SAFE_STOPPED, or REAUTH_REQUIRED states.
+	Username          string
+	Password          string
 	MinInterval       time.Duration
 	Jitter            time.Duration
 	MaxRequestsPerRun int
@@ -44,6 +49,8 @@ type V2Client struct {
 	gatewayURL  string
 	httpClient  *http.Client
 	store       V2SessionStore
+	username    string
+	password    string
 	maxBytes    int64
 	maxAttempts int
 	refreshSkew time.Duration
@@ -137,6 +144,8 @@ func NewV2Client(cfg V2ClientConfig) (*V2Client, error) {
 		gatewayURL:  gatewayURL,
 		httpClient:  httpClient,
 		store:       cfg.SessionStore,
+		username:    strings.TrimSpace(cfg.Username),
+		password:    strings.TrimSpace(cfg.Password),
 		maxBytes:    maxBytes,
 		maxAttempts: maxAttempts,
 		refreshSkew: refreshSkew,
@@ -174,6 +183,52 @@ func (c *V2Client) ResolveTenant(ctx context.Context) (TenantInfo, error) {
 		return TenantInfo{}, &V2Error{Stage: StageGatewayPrecheck, Message: "decode ResolveTenant response", Err: err}
 	}
 	return info, nil
+}
+
+// EnsureInitialLogin logs in with existing VPS credentials (Username/Password)
+// strictly when the v2 session is LOGGED_OUT. It refuses to fall back to
+// password login from UNKNOWN, SAFE_STOPPED, or REAUTH_REQUIRED states.
+func (c *V2Client) EnsureInitialLogin(ctx context.Context) error {
+	c.mu.RLock()
+	state := c.session.State
+	lastReason := c.session.LastErrorReason
+	username := c.username
+	password := c.password
+	c.mu.RUnlock()
+
+	switch state {
+	case SessionStateValid, SessionStateAuthorizing, SessionStateRefreshing:
+		return nil
+	case SessionStateUnknown, SessionStateSafeStopped, SessionStateReauthRequired:
+		reason := lastReason
+		if reason == "" {
+			reason = "password_fallback_blocked"
+		}
+		return &V2Error{
+			Stage:   StageLoginRefresh,
+			Reason:  reason,
+			Message: fmt.Sprintf("refusing password login while session is %s", state),
+		}
+	case SessionStateLoggedOut:
+		if username == "" || password == "" {
+			return nil
+		}
+		info, err := c.ResolveTenant(ctx)
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(info.TenantUUID) == "" {
+			return &V2Error{
+				Stage:   StageGatewayPrecheck,
+				Reason:  "missing_tenant_uuid",
+				Message: "ResolveTenant response missing tenant_uuid",
+			}
+		}
+		_, err = c.LoginWithPassword(ctx, username, password, info.TenantUUID)
+		return err
+	default:
+		return nil
+	}
 }
 
 // LoginWithPassword runs the authorized password login flow and persists the session.

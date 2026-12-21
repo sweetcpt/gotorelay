@@ -408,7 +408,7 @@ func buildLINK(ctx context.Context, cfg Config, source config.CollectorSourceCon
 		return nil, err
 	}
 	if protoVersion == melink.V2ProtocolVersion {
-		return buildLINKV2(cfg, source, client, service)
+		return buildLINKV2(ctx, cfg, source, client, service)
 	}
 	devicePath := source.DeviceStateFile
 	if devicePath == "" {
@@ -479,7 +479,7 @@ func buildLINK(ctx context.Context, cfg Config, source config.CollectorSourceCon
 	return melink.NewCollector(melink.CollectorConfig{Platform: service, AccountID: source.AccountID, Client: melinkClient, RoomIDs: source.RoomIDs, PageSize: source.FetchLimit})
 }
 
-func buildLINKV2(cfg Config, source config.CollectorSourceConfig, client *http.Client, service string) (core.Collector, error) {
+func buildLINKV2(ctx context.Context, cfg Config, source config.CollectorSourceConfig, client *http.Client, service string) (core.Collector, error) {
 	tenant, err := melink.TenantForService(service)
 	if err != nil {
 		return nil, err
@@ -496,6 +496,16 @@ func buildLINKV2(cfg Config, source config.CollectorSourceConfig, client *http.C
 	if err != nil {
 		return nil, err
 	}
+	// Reuse existing VPS account credentials (username_ref/password_ref) only for
+	// initial LOGGED_OUT v2 login. Never feed legacy v1 tokens into v2.
+	username, err := resolveSecret(ctx, cfg.CredentialResolver, source.UsernameRef)
+	if err != nil {
+		return nil, err
+	}
+	password, err := resolveSecret(ctx, cfg.CredentialResolver, source.PasswordRef)
+	if err != nil {
+		return nil, err
+	}
 	gatewayURL := strings.TrimSpace(source.APIBaseURL)
 	if gatewayURL == "" {
 		gatewayURL = strings.TrimSpace(source.BaseURL)
@@ -506,6 +516,8 @@ func buildLINKV2(cfg Config, source config.CollectorSourceConfig, client *http.C
 		Profile:      melink.V2ProfileAndroid,
 		HTTPClient:   client,
 		SessionStore: sessionStore,
+		Username:     username,
+		Password:     password,
 		MinInterval:  cfg.Config.CollectorRequestMinInterval,
 		Jitter:       0,
 	})
@@ -555,7 +567,7 @@ func validateLINKSourceIsolation(cfg config.Config) error {
 		source = effectiveLINKSource(cfg, source)
 		service := melink.NormalizeService(source.Platform)
 		platform := strings.ToLower(strings.TrimSpace(source.Platform))
-		if platform != melink.ServiceMELink && platform != melink.ServiceJOYLink {
+		if platform != melink.ServiceMELink && platform != melink.ServiceJOYLink && platform != melink.ServiceLOVELink {
 			continue
 		}
 		account := strings.ToLower(strings.TrimSpace(source.AccountID))
@@ -583,7 +595,7 @@ func validateLINKSourceIsolation(cfg config.Config) error {
 					return fmt.Errorf("duplicate LINK source %s", current.key)
 				}
 				if current.service != previous.service && current.sessionV2 != "" && current.sessionV2 == previous.sessionV2 {
-					return fmt.Errorf("ME LINK and JOY LINK must not share session_state_file")
+					return fmt.Errorf("LINK sources must not share session_state_file")
 				}
 			}
 			owners = append(owners, current)

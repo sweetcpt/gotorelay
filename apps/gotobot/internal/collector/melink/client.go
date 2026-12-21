@@ -47,6 +47,8 @@ func NormalizeService(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case ServiceJOYLink:
 		return ServiceJOYLink
+	case ServiceLOVELink:
+		return ServiceLOVELink
 	default:
 		return ServiceMELink
 	}

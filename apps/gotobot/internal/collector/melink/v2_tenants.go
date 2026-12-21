@@ -19,6 +19,9 @@ const (
 	TenantSlugEqualLove      = "equal-love"
 	TenantSlugNearlyEqualJoy = "nearly-equal-joy"
 
+	// Canonical GotoRelay platform ID for ＝LOVE LINK (distinct from melink).
+	ServiceLOVELink = "lovelink"
+
 	// Auth profile names from talk-vault-v2 auth/profile.py.
 	V2ProfileAndroid = "android"
 	V2ProfileWeb     = "web"
@@ -36,12 +39,12 @@ var v2Tenants = []V2Tenant{
 	{
 		Slug:        TenantSlugNotEqualMe,
 		DisplayName: "≠ME LINK",
-		Aliases:     []string{"not-equal-me", "notequalme", "nme", "link"},
+		Aliases:     []string{"not-equal-me", "notequalme", "nme", "link", ServiceMELink},
 	},
 	{
 		Slug:        TenantSlugEqualLove,
 		DisplayName: "＝LOVE LINK",
-		Aliases:     []string{"equal-love", "equallove", "love", ServiceMELink},
+		Aliases:     []string{"equal-love", "equallove", "love", ServiceLOVELink},
 	},
 	{
 		Slug:        TenantSlugNearlyEqualJoy,
@@ -70,18 +73,21 @@ func NormalizeV2Tenant(raw string) (V2Tenant, error) {
 	return V2Tenant{}, fmt.Errorf("unknown LINK v2 tenant %q", raw)
 }
 
-// TenantForService maps a GotoRelay source platform to its actual LINK 2.x tenant.
-// Historical note: GotoRelay's "melink" default API/UA targets ＝LOVE LINK (equal-love),
-// and "joylink" targets ≒JOY LINK (nearly-equal-joy). ≠ME (not-equal-me) is never
-// automatically mapped or enabled from melink/joylink.
+// TenantForService maps a GotoRelay source platform to its actual LINK 2.x tenant:
+//   - melink   -> not-equal-me     (≠ME LINK)
+//   - joylink  -> nearly-equal-joy (≒JOY LINK)
+//   - lovelink -> equal-love       (＝LOVE LINK)
+// Do not merge any two tenants or derive one tenant from legacy v1 default URLs.
 func TenantForService(service string) (V2Tenant, error) {
 	switch strings.ToLower(strings.TrimSpace(service)) {
 	case ServiceMELink:
-		return NormalizeV2Tenant(TenantSlugEqualLove)
+		return NormalizeV2Tenant(TenantSlugNotEqualMe)
 	case ServiceJOYLink:
 		return NormalizeV2Tenant(TenantSlugNearlyEqualJoy)
+	case ServiceLOVELink:
+		return NormalizeV2Tenant(TenantSlugEqualLove)
 	default:
-		return V2Tenant{}, fmt.Errorf("unsupported GotoRelay LINK service %q (≠ME is not auto-enabled)", service)
+		return V2Tenant{}, fmt.Errorf("unsupported GotoRelay LINK service %q", service)
 	}
 }
 
