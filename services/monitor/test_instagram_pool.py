@@ -65,7 +65,7 @@ class PoolTest(unittest.TestCase):
         with self.assertRaises(PoolBlocked):
             self.pool().run("profile-a", "retry", lambda _: self.fail("risk pause was bypassed"))
 
-    def test_local_expiry_is_account_specific_and_snapshot_change_requires_resume(self):
+    def test_local_expiry_is_account_specific_and_snapshot_change_keeps_pause(self):
         cookie = self.root / "cookies" / "a.cookies"
         cookie.write_text(cookie.read_text().replace("\t0\tsessionid", "\t1\tsessionid"), encoding="utf-8")
         with self.assertRaisesRegex(PoolBlocked, "auth_expired"):
@@ -75,9 +75,6 @@ class PoolTest(unittest.TestCase):
         self.write_config()
         with self.assertRaisesRegex(PoolBlocked, "auth_expired"):
             self.pool().run("profile-a", "no-resume", lambda _: self.fail("snapshot bypassed recovery"))
-        self.cfg["accounts"][0]["resume_generation"] = 1
-        self.write_config()
-        self.assertEqual(self.pool().run("profile-a", "resumed", lambda p: (p.name, "ok")), "a-old.cookies")
 
     def test_provider_classification_and_no_cookie_updates(self):
         for text, rc, expected in [
@@ -164,9 +161,9 @@ class PoolTest(unittest.TestCase):
         state_path = self.root / "state"
         blocked_cases = [
             ("account_blocked", {"version": 1, "generation": 0, "accounts": {"a": {"generation": 0, "blocked": True}}}, 0, "pool_paused"),
-            ("account_generation_resumed", {"version": 1, "generation": 0, "accounts": {"a": {"generation": 0, "blocked": True}}}, 1, "valid"),
+            ("legacy_generation_ignored", {"version": 1, "generation": 0, "accounts": {"a": {"generation": 0, "blocked": True}}}, 1, "pool_paused"),
             ("global_pause", {"version": 1, "generation": 0, "pause": "challenge", "accounts": {}, "discoveries": {}}, 0, "pool_paused"),
-            ("in_flight", {"version": 1, "generation": 0, "in_flight": {"account": "a"}, "accounts": {}, "discoveries": {}}, 0, "pool_busy"),
+            ("in_flight", {"version": 1, "generation": 0, "in_flight": {"account": "a"}, "accounts": {}, "discoveries": {}}, 0, "valid"),
             ("cooldown", {"version": 1, "generation": 0, "next_request": time.time() + 60, "accounts": {}, "discoveries": {}}, 0, "pool_busy"),
             ("corrupt_state", None, 0, "pool_paused"),
         ]
@@ -306,7 +303,7 @@ class PoolTest(unittest.TestCase):
         with self.assertRaisesRegex(PoolBlocked, "discovery_already_claimed"):
             self.pool().run("profile-a", "discover:profile-a:stories", lambda _: self.fail("duplicate poll"), 3600)
 
-    def test_busy_and_crash_are_distinct(self):
+    def test_busy_rejects_concurrency_and_crash_releases_lock(self):
         script = (
             "import os,sys; from instagram_pool import InstagramPool; "
             "InstagramPool(sys.argv[1],spacing=(0,0)).run('profile-a','fake',"
@@ -325,10 +322,6 @@ class PoolTest(unittest.TestCase):
             if child.poll() is None:
                 child.kill()
             child.communicate()
-        with self.assertRaisesRegex(PoolBlocked, "interrupted"):
-            self.pool().run("profile-b", "restart", lambda _: self.fail("orphan was ignored"))
-        self.cfg["resume_generation"] = 1
-        self.write_config()
         self.assertEqual(self.pool().run("profile-b", "recovered", lambda p: (p.name, "ok")), "b.cookies")
 
 

@@ -69,7 +69,7 @@ func actionSchema(c mcpapi.ActionCapabilities) map[string]any {
 			p[f] = map[string]any{"type": "string", "maxLength": 1024}
 		}
 	}
-	for _, f := range []string{"enabled", "required", "no_orphan_verified"} {
+	for _, f := range []string{"enabled", "required"} {
 		if enabledFields[f] {
 			p[f] = map[string]any{"type": "boolean"}
 		}
@@ -77,11 +77,6 @@ func actionSchema(c mcpapi.ActionCapabilities) map[string]any {
 	for _, f := range []string{"number", "number2"} {
 		if enabledFields[f] {
 			p[f] = map[string]any{"type": "integer", "minimum": 0, "maximum": 86400}
-		}
-	}
-	for _, f := range []string{"previous_generation", "next_generation"} {
-		if enabledFields[f] {
-			p[f] = map[string]any{"type": "integer", "minimum": 0, "maximum": (int64(1) << 53) - 1}
 		}
 	}
 	for _, f := range []string{"targets", "values"} {

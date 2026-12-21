@@ -1,133 +1,67 @@
 package store
 
 import (
-	"context"
-	"errors"
 	"path/filepath"
 	"testing"
-	"time"
 )
 
-func TestPlatformSessionRuntimeClaimRestartAndExplicitInterruptionRecovery(t *testing.T) {
-	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "sessions.db")
-	s, err := Open(ctx, path)
+func TestInstagramStartupClearsOnlyAbandonedWork(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "gotorelay.db")
+	db, err := Open(ctx, path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	fingerprint := sessionFingerprint("login-A")
-	if _, err = s.EnsurePlatformSession(ctx, "instagram_shared", 0); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = s.EnsurePlatformAccount(ctx, "instagram_shared", "a", fingerprint, 0); err != nil {
-		t.Fatal(err)
-	}
-	claim, err := s.ClaimPlatformSession(ctx, "instagram_shared", "a", fingerprint, 0, 0, "download:fixture", 0)
+	_, err = db.write.ExecContext(ctx, `
+CREATE TABLE IF NOT EXISTS platform_session_runtime (
+ pool_name TEXT PRIMARY KEY REFERENCES platform_sessions(pool_name) ON DELETE CASCADE,
+ token TEXT NOT NULL DEFAULT '',
+ account_id TEXT NOT NULL DEFAULT '',
+ operation_key TEXT NOT NULL DEFAULT '',
+ pool_generation INTEGER NOT NULL DEFAULT 0,
+ account_generation INTEGER NOT NULL DEFAULT 0,
+ next_request_at INTEGER NOT NULL DEFAULT 0,
+ interrupted INTEGER NOT NULL DEFAULT 0 CHECK(interrupted IN (0,1)),
+ started_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE platform_session_discoveries(pool_name TEXT,operation_key TEXT,claimed_at INTEGER,PRIMARY KEY(pool_name,operation_key));
+INSERT INTO platform_sessions(pool_name,status,generation,pause_reason) VALUES('instagram_shared','paused',1,'interrupted');
+INSERT INTO platform_session_runtime(pool_name,token,interrupted,pool_generation) VALUES('instagram_shared','abandoned',1,1);
+INSERT INTO platform_session_accounts(pool_name,account_id,fingerprint,generation) VALUES('instagram_shared','a','fixture',1);
+INSERT INTO platform_session_discoveries VALUES('instagram_shared','discover:a',123);
+INSERT INTO ops_accounts(account_id,platform,display_name,purpose,enabled,status) VALUES('a','instagram','original','test',1,'active');
+INSERT INTO tasks(id,dedupe_key,request_fingerprint,site,account,content_id,status,payload_json,created_at,updated_at) VALUES('task','key','fp','instagram','a','item','queued','{}',1,1);`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = s.Close(); err != nil {
+	if err = db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	s, err = Open(ctx, path)
+	db, err = Open(ctx, path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
-	if _, err = s.ClaimPlatformSession(ctx, "instagram_shared", "a", fingerprint, 0, 0, "download:fixture", 0); !errors.Is(err, ErrPlatformSessionBusy) {
-		t.Fatalf("restart bypassed in-flight marker: %v", err)
-	}
-	if err = s.ResetPlatformSessionInterruption(ctx, "instagram_shared", 0); !errors.Is(err, ErrPlatformSessionInterrupted) {
-		t.Fatalf("unpaused operation was reset: %v", err)
-	}
-	if err = s.PausePlatformSession(ctx, "instagram_shared", 0, "interrupted"); err != nil {
-		t.Fatal(err)
-	}
-	if err = s.ResumePlatformSession(ctx, "instagram_shared", 0, 1); !errors.Is(err, ErrPlatformSessionBusy) {
-		t.Fatalf("operator resume bypassed interrupted state: %v", err)
-	}
-	if err = s.ResetPlatformSessionInterruption(ctx, "instagram_shared", 0); err != nil {
-		t.Fatal(err)
-	}
-	if err = s.ResumePlatformSession(ctx, "instagram_shared", 0, 1); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = s.ClaimPlatformSession(ctx, "instagram_shared", "a", fingerprint, 0, 0, "download:fixture", 0); !errors.Is(err, ErrPlatformSessionStaleGeneration) {
-		t.Fatalf("stale claim admitted: %v", err)
-	}
-	next, err := s.ClaimPlatformSession(ctx, "instagram_shared", "a", fingerprint, 1, 0, "download:fixture", 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = s.CompletePlatformSession(ctx, claim, false, 0); !errors.Is(err, ErrPlatformSessionLeaseLost) {
-		t.Fatalf("stale completion mutated new claim: %v", err)
-	}
-	if err = s.CompletePlatformSession(ctx, next, false, 0); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestPlatformSessionRuntimeDiscoveryClaimAndAccountPause(t *testing.T) {
-	ctx := context.Background()
-	s := newSessionTestStore(t)
-	fa, fb := sessionFingerprint("a"), sessionFingerprint("b")
-	if _, err := s.EnsurePlatformSession(ctx, "instagram_shared", 4); err != nil {
-		t.Fatal(err)
-	}
-	for id, fingerprint := range map[string]string{"a": fa, "b": fb} {
-		if _, err := s.EnsurePlatformAccount(ctx, "instagram_shared", id, fingerprint, 0); err != nil {
+	defer db.Close()
+	for range 2 {
+		if err = db.MigratePlatformSessionRuntime(ctx); err != nil {
 			t.Fatal(err)
 		}
-	}
-	claim, err := s.ClaimPlatformSession(ctx, "instagram_shared", "a", fa, 4, 0, "discover:creator:stories", time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = s.ClaimPlatformSession(ctx, "instagram_shared", "b", fb, 4, 0, "download:fixture", 0); !errors.Is(err, ErrPlatformSessionBusy) {
-		t.Fatalf("parallel account bypassed pool lock: %v", err)
-	}
-	if err = s.CompletePlatformSession(ctx, claim, false, 0); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = s.ClaimPlatformSession(ctx, "instagram_shared", "b", fb, 4, 0, "discover:creator:stories", time.Hour); !errors.Is(err, ErrPlatformSessionDiscoveryClaimed) {
-		t.Fatalf("same discovery replayed: %v", err)
-	}
-	if err = s.PausePlatformAccount(ctx, "instagram_shared", "a", 4, 0, "auth_expired"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = s.ClaimPlatformSession(ctx, "instagram_shared", "a", fa, 4, 0, "download:fixture", 0); !errors.Is(err, ErrPlatformSessionPaused) {
-		t.Fatalf("blocked login bypassed pause: %v", err)
-	}
-	other, err := s.ClaimPlatformSession(ctx, "instagram_shared", "b", fb, 4, 0, "download:fixture", 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = s.CompletePlatformSession(ctx, other, false, 0); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestPlatformSessionRuntimeUncertainStopsUntilOperatorRecovery(t *testing.T) {
-	ctx := context.Background()
-	s := newSessionTestStore(t)
-	fingerprint := sessionFingerprint("a")
-	if _, err := s.EnsurePlatformSession(ctx, "instagram_shared", 0); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.EnsurePlatformAccount(ctx, "instagram_shared", "a", fingerprint, 0); err != nil {
-		t.Fatal(err)
-	}
-	claim, err := s.ClaimPlatformSession(ctx, "instagram_shared", "a", fingerprint, 0, 0, "download:fixture", 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = s.CompletePlatformSession(ctx, claim, true, 0); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = s.ClaimPlatformSession(ctx, "instagram_shared", "a", fingerprint, 0, 0, "download:fixture", 0); err == nil {
-		t.Fatal("uncertain request restarted")
-	}
-	if err = s.ResumePlatformSession(ctx, "instagram_shared", 0, 1); !errors.Is(err, ErrPlatformSessionBusy) {
-		t.Fatalf("recovery bypassed interrupted marker: %v", err)
+		var ok bool
+		err = db.read.QueryRowContext(ctx, `SELECT
+ EXISTS(SELECT 1 FROM platform_sessions WHERE pool_name='instagram_shared' AND generation=1 AND status='active' AND pause_reason='') AND
+ EXISTS(SELECT 1 FROM platform_session_runtime WHERE pool_name='instagram_shared' AND token='' AND interrupted=0) AND
+ EXISTS(SELECT 1 FROM platform_session_accounts WHERE account_id='a' AND fingerprint='fixture' AND generation=1) AND
+ EXISTS(SELECT 1 FROM platform_session_discoveries WHERE operation_key='discover:a' AND claimed_at=123) AND
+ EXISTS(SELECT 1 FROM ops_accounts WHERE account_id='a' AND display_name='original') AND
+ EXISTS(SELECT 1 FROM tasks WHERE id='task' AND status='queued' AND payload_json='{}')`).Scan(&ok)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = db.CheckPlatformPacing(ctx, "instagram_shared", "download:after_restart", 0); err != nil {
+			t.Fatal(err)
+		}
+		if !ok {
+			t.Fatal("startup failed to release stale occupancy or changed business data")
+		}
 	}
 }

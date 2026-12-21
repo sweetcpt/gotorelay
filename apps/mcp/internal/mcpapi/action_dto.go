@@ -13,9 +13,6 @@ type ActionRequest struct {
 	Enabled            *bool    `json:"enabled,omitempty"`
 	Number             *int     `json:"number,omitempty"`
 	Number2            *int     `json:"number2,omitempty"`
-	PreviousGeneration *int64   `json:"previous_generation,omitempty"`
-	NextGeneration     *int64   `json:"next_generation,omitempty"`
-	NoOrphanVerified   *bool    `json:"no_orphan_verified,omitempty"`
 	Values             []string `json:"values,omitempty"`
 	Targets            []string `json:"targets,omitempty"`
 	Required           *bool    `json:"required,omitempty"`

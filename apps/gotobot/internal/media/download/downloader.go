@@ -65,7 +65,6 @@ func New(cfg config.Config) *Downloader {
 	gate, err := newInstagramSessionGate(
 		cfg.InstagramSessionStateFile,
 		cfg.InstagramSessionID,
-		cfg.InstagramSessionResumeGeneration,
 		cfg.InstagramRequestSleepMin,
 		cfg.InstagramRequestSleepMax,
 	)

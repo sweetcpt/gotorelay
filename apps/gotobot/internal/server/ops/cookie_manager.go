@@ -96,7 +96,6 @@ type CookieEntry struct {
 	LoginCheckedAt   time.Time                        `json:"login_checked_at,omitempty"`
 	PoolManaged      bool                             `json:"pool_managed,omitempty"`
 	PoolStatus       string                           `json:"pool_status,omitempty"`
-	PoolGeneration   int                              `json:"pool_generation,omitempty"`
 	PoolBindings     []string                         `json:"pool_bindings,omitempty"`
 	CanReplace       bool                             `json:"can_replace"`
 }
@@ -398,7 +397,7 @@ func (m *CookieManager) RecoverCookieUsage(targetID, slotID, scopeID string) err
 	m.mu.Lock()
 	if target, ok := m.targets[strings.TrimSpace(targetID)]; ok && target.poolManaged {
 		m.mu.Unlock()
-		return fmt.Errorf("Instagram shared-pool recovery is managed by its generation gate")
+		return fmt.Errorf("Instagram risk pauses cannot be cleared by a Cookie reset")
 	}
 	pool := m.pool
 	m.mu.Unlock()

@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func TestProjectLegacyPlatformSessionPreservesPauseGeneration(t *testing.T) {
+func TestProjectLegacyPlatformSessionPreservesPause(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
 	s, err := Open(ctx, filepath.Join(root, "db"))
@@ -32,7 +32,7 @@ func TestProjectLegacyPlatformSessionPreservesPauseGeneration(t *testing.T) {
 	if err = s.read.QueryRowContext(ctx, `SELECT status,generation,pause_reason,paused_at FROM platform_sessions WHERE pool_name='main'`).Scan(&status, &generation, &reason, &pausedAt); err != nil {
 		t.Fatal(err)
 	}
-	if status != "paused" || generation != 4 || reason != "rate_limited" || pausedAt <= 0 {
+	if status != "paused" || generation != 1 || reason != "rate_limited" || pausedAt <= 0 {
 		t.Fatalf("status=%q generation=%d reason=%q paused=%d", status, generation, reason, pausedAt)
 	}
 }

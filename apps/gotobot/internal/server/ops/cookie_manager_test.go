@@ -552,10 +552,10 @@ func TestCookieManagerListsInstagramSharedPoolAccountsAndReplacesThroughLockedHe
 	if err := db.MigratePlatformSessionRuntime(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.EnsurePlatformSession(t.Context(), "instagram_shared", 0); err != nil {
+	if _, err := db.EnsurePlatformSession(t.Context(), "instagram_shared"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.EnsurePlatformAccount(t.Context(), "instagram_shared", "primary", strings.Repeat("a", 64), 0); err != nil {
+	if _, err := db.EnsurePlatformAccount(t.Context(), "instagram_shared", "primary", strings.Repeat("a", 64)); err != nil {
 		t.Fatal(err)
 	}
 	runner := &fakeCookieCommandRunner{stdout: `{"status":"valid"}`, inputOutput: `{"backup_file_name":"primary.cookies.bak.1_cookie_update"}`}
@@ -638,13 +638,13 @@ func TestCookieManagerUsesSQLitePoolPauseBeforeCookieProbe(t *testing.T) {
 	if err := db.MigratePlatformSessionRuntime(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.EnsurePlatformSession(t.Context(), "instagram_shared", 1); err != nil {
+	if _, err := db.EnsurePlatformSession(t.Context(), "instagram_shared"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.EnsurePlatformAccount(t.Context(), "instagram_shared", "a", strings.Repeat("a", 64), 1); err != nil {
+	if _, err := db.EnsurePlatformAccount(t.Context(), "instagram_shared", "a", strings.Repeat("a", 64)); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.PausePlatformSession(t.Context(), "instagram_shared", 1, "rate_limited"); err != nil {
+	if err := db.PausePlatformSession(t.Context(), "instagram_shared", "rate_limited"); err != nil {
 		t.Fatal(err)
 	}
 	runner := &fakeCookieCommandRunner{stdout: `{"status":"valid"}`}

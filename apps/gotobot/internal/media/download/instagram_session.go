@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"gotobot/internal/security/cookiepool"
@@ -25,19 +26,17 @@ type instagramSessionState struct {
 	Reason               string  `json:"reason"`
 	PausedAt             string  `json:"paused_at"`
 	NextRequestNotBefore float64 `json:"next_request_not_before"`
-	ResumeGeneration     int     `json:"resume_generation"`
 }
 
 type instagramSessionGate struct {
-	stateFile        string
-	lockDir          string
-	sessionID        string
-	resumeGeneration int
-	requestSleepMin  time.Duration
-	requestSleepMax  time.Duration
+	mu              sync.Mutex
+	stateFile       string
+	sessionID       string
+	requestSleepMin time.Duration
+	requestSleepMax time.Duration
 }
 
-func newInstagramSessionGate(stateFile, sessionID string, resumeGeneration int, sleepMin, sleepMax time.Duration) (*instagramSessionGate, error) {
+func newInstagramSessionGate(stateFile, sessionID string, sleepMin, sleepMax time.Duration) (*instagramSessionGate, error) {
 	stateFile = strings.TrimSpace(stateFile)
 	sessionID = strings.TrimSpace(sessionID)
 	if stateFile == "" && sessionID == "" {
@@ -45,9 +44,6 @@ func newInstagramSessionGate(stateFile, sessionID string, resumeGeneration int, 
 	}
 	if stateFile == "" || sessionID == "" {
 		return nil, errors.New("instagram session gate requires both state file and session id")
-	}
-	if resumeGeneration < 0 {
-		return nil, errors.New("instagram session resume generation must not be negative")
 	}
 	if !filepath.IsAbs(stateFile) {
 		return nil, errors.New("instagram session state file must be absolute")
@@ -62,12 +58,10 @@ func newInstagramSessionGate(stateFile, sessionID string, resumeGeneration int, 
 		return nil, errors.New("instagram request sleep max must be >= min")
 	}
 	g := &instagramSessionGate{
-		stateFile:        filepath.Clean(stateFile),
-		lockDir:          filepath.Clean(stateFile) + ".lock",
-		sessionID:        sessionID,
-		resumeGeneration: resumeGeneration,
-		requestSleepMin:  sleepMin,
-		requestSleepMax:  sleepMax,
+		stateFile:       filepath.Clean(stateFile),
+		sessionID:       sessionID,
+		requestSleepMin: sleepMin,
+		requestSleepMax: sleepMax,
 	}
 	if err := os.MkdirAll(filepath.Dir(g.stateFile), 0o700); err != nil {
 		return nil, fmt.Errorf("create instagram session state directory: %w", err)
@@ -77,10 +71,9 @@ func newInstagramSessionGate(stateFile, sessionID string, resumeGeneration int, 
 
 func (g *instagramSessionGate) initialState() instagramSessionState {
 	return instagramSessionState{
-		Version:          instagramSessionStateVersion,
-		SessionID:        g.sessionID,
-		Status:           "ready",
-		ResumeGeneration: g.resumeGeneration,
+		Version:   instagramSessionStateVersion,
+		SessionID: g.sessionID,
+		Status:    "ready",
 	}
 }
 
@@ -138,54 +131,22 @@ func (g *instagramSessionGate) acquire(ctx context.Context) error {
 	if g == nil {
 		return nil
 	}
-	lockDeadline := time.Now().Add(15 * time.Minute)
-	for {
-		if err := os.Mkdir(g.lockDir, 0o700); err == nil {
-			break
-		} else if !errors.Is(err, os.ErrExist) {
-			return fmt.Errorf("create instagram session lock: %w", err)
-		}
-		if time.Now().After(lockDeadline) {
-			return errors.New("instagram session lock remained busy for 15 minutes; manual inspection required")
-		}
-		timer := time.NewTimer(2 * time.Second)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
-		}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !g.mu.TryLock() {
+		return errors.New("instagram session busy")
 	}
 	state, err := g.readState()
 	if err != nil {
 		g.release()
 		return err
 	}
-	if g.resumeGeneration < state.ResumeGeneration {
-		g.release()
-		return errors.New("instagram session resume generation is older than persisted state")
-	}
 	if state.Status == "paused" {
-		if g.resumeGeneration <= state.ResumeGeneration {
-			g.release()
-			return errors.New("instagram session is paused and requires explicit manual recovery")
-		}
-		state.Status = "ready"
-		state.Reason = ""
-		state.PausedAt = ""
-		state.NextRequestNotBefore = 0
-		state.ResumeGeneration = g.resumeGeneration
-		if err := g.writeState(state); err != nil {
-			g.release()
-			return err
-		}
-	} else if g.resumeGeneration > state.ResumeGeneration {
-		state.ResumeGeneration = g.resumeGeneration
-		if err := g.writeState(state); err != nil {
-			g.release()
-			return err
-		}
-	} else if _, err := os.Stat(g.stateFile); errors.Is(err, os.ErrNotExist) {
+		g.release()
+		return errors.New("instagram session paused")
+	}
+	if _, err := os.Stat(g.stateFile); errors.Is(err, os.ErrNotExist) {
 		if err := g.writeState(state); err != nil {
 			g.release()
 			return err
@@ -251,5 +212,5 @@ func (g *instagramSessionGate) release() {
 	if g == nil {
 		return
 	}
-	_ = os.Remove(g.lockDir)
+	g.mu.Unlock()
 }

@@ -362,35 +362,29 @@ class MonitorSafetyTests(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, expected):
                         monitor.gallery_dl_download("gallery-dl", "https://www.instagram.com/stories/test/", None, tmp)
 
-    def test_instagram_risk_pause_persists_until_explicit_generation_bump(self):
+    def test_instagram_risk_pause_persists_across_restart(self):
         with tempfile.TemporaryDirectory() as tmp:
             cookie_dir = Path(tmp) / "cookies"
             cookie_dir.mkdir()
             (cookie_dir / "a.cookies").write_text("dummy", encoding="utf-8")
             state = Path(tmp) / "state.json"
             cfg = {"cookies_dir": str(cookie_dir), "session_id": "main",
-                   "session_state_file": str(state), "manual_resume_generation": 0}
+                   "session_state_file": str(state)}
             session = monitor.InstagramSession(cfg)
             session.pause("rate_limited")
             with self.assertRaisesRegex(RuntimeError, "已暂停"):
                 monitor.InstagramSession(cfg).acquire()
-            cfg["manual_resume_generation"] = 1
-            recovered = monitor.InstagramSession(cfg)
-            recovered.acquire()
-            recovered.release()
-            self.assertEqual(json.loads(state.read_text(encoding="utf-8"))["status"], "ready")
 
-    def test_instagram_ready_generation_is_persisted_before_future_pause(self):
+    def test_instagram_challenge_persists(self):
         with tempfile.TemporaryDirectory() as tmp:
             cookie_dir = Path(tmp) / "cookies"
             cookie_dir.mkdir()
             (cookie_dir / "a.cookies").write_text("dummy", encoding="utf-8")
             state = Path(tmp) / "state.json"
             cfg = {"cookies_dir": str(cookie_dir), "session_id": "main",
-                   "session_state_file": str(state), "manual_resume_generation": 3}
+                   "session_state_file": str(state)}
             session = monitor.InstagramSession(cfg)
             session.acquire()
-            self.assertEqual(json.loads(state.read_text(encoding="utf-8"))["resume_generation"], 3)
             session.pause("challenge_or_checkpoint")
             session.release()
             with self.assertRaisesRegex(RuntimeError, "已暂停"):

@@ -40,22 +40,19 @@ var (
 // subset of these fields and rejects all others. Object aliases come from reads.
 // Never add raw configuration, commands, credentials, headers, or file paths.
 type Request struct {
-	Action             string   `json:"action"`
-	Object             string   `json:"object,omitempty"`
-	Related            string   `json:"related,omitempty"`
-	Name               string   `json:"name,omitempty"`
-	Platform           string   `json:"platform,omitempty"`
-	PublicID           string   `json:"public_id,omitempty"`
-	URL                string   `json:"url,omitempty"`
-	Enabled            *bool    `json:"enabled,omitempty"`
-	Number             *int     `json:"number,omitempty"`
-	Number2            *int     `json:"number2,omitempty"`
-	PreviousGeneration *int64   `json:"previous_generation,omitempty"`
-	NextGeneration     *int64   `json:"next_generation,omitempty"`
-	NoOrphanVerified   *bool    `json:"no_orphan_verified,omitempty"`
-	Values             []string `json:"values,omitempty"`
-	Targets            []string `json:"targets,omitempty"`
-	Required           *bool    `json:"required,omitempty"`
+	Action   string   `json:"action"`
+	Object   string   `json:"object,omitempty"`
+	Related  string   `json:"related,omitempty"`
+	Name     string   `json:"name,omitempty"`
+	Platform string   `json:"platform,omitempty"`
+	PublicID string   `json:"public_id,omitempty"`
+	URL      string   `json:"url,omitempty"`
+	Enabled  *bool    `json:"enabled,omitempty"`
+	Number   *int     `json:"number,omitempty"`
+	Number2  *int     `json:"number2,omitempty"`
+	Values   []string `json:"values,omitempty"`
+	Targets  []string `json:"targets,omitempty"`
+	Required *bool    `json:"required,omitempty"`
 }
 
 // Change is a safe human-facing diff: never raw serialized store records.

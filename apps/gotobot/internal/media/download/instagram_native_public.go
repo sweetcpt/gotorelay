@@ -3,7 +3,6 @@ package download
 import (
 	"context"
 	"errors"
-	"log"
 	"os"
 	"path/filepath"
 	"time"
@@ -20,28 +19,6 @@ func useNativePublicInstagram(task tasks.Task, rawURL string) bool {
 func (d *Downloader) runNativePublicInstagram(ctx context.Context, rawURL string, task tasks.Task) (Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	if d.cfg.InstagramPoolManifest != "" {
-		if d.instagramPoolRuntime == nil {
-			return Result{}, errors.New("Instagram shared pool is unavailable")
-		}
-		current, configured, status, err := d.instagramPoolRuntime.InstagramRecoveryState(ctx)
-		if err != nil || current != configured || status != "active" {
-			return Result{}, errors.New("Instagram shared pool is not active")
-		}
-	} else {
-		if d.instagramGate == nil {
-			return Result{}, errors.New("Instagram session gate is unavailable")
-		}
-		if err := d.instagramGate.acquire(ctx); err != nil {
-			return Result{}, err
-		}
-		defer func() {
-			if err := d.instagramGate.complete(); err != nil {
-				log.Printf("[Instagram] session throttle state update failed: %v", err)
-			}
-			d.instagramGate.release()
-		}()
-	}
 	if d.instagramNative == nil {
 		return Result{}, errors.New("Instagram public downloader is unavailable")
 	}

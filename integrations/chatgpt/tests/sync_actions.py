@@ -38,13 +38,13 @@ def derive(registry):
     for name, scope, risk, direct in re.findall(r'^\s*"([^"]+)":\s*\{"[^"]+",\s*(Scope\w+),\s*(Risk\w+),\s*(?:nil|\[\]string\{[^}]*\}),\s*(true|false)\},', policy, re.M):
         actions.append({"action": name, "scope": {"ScopeTask":"write:tasks","ScopeRedeliver":"write:tasks:redeliver","ScopeResolve":"write:tasks:resolve","ScopeMonitor":"write:monitor","ScopeRecording":"write:recording","ScopeConfig":"write:config","ScopeProbe":"write:probe"}[scope], "risk": {"RiskManagement":"management","RiskDelivery":"may_deliver","RiskProbe":"probe"}[risk], "direct_allowed":direct=="true"})
     actions.sort(key=lambda a:a["action"])
-    assert len(actions) == 27
+    assert len(actions) == 26
     preview = tools["preview_operation"]["inputSchema"]
     assert set(preview["properties"]["action"]["enum"]) == {a["action"] for a in actions}
     expected_annotations = {"list_action_capabilities":True,"preview_operation":True,"get_operation":True,"list_operations":True,"prepare_operation":False,"execute_operation":False, **{name: False for name in TASK_TOOLS}}
     for n, readonly in expected_annotations.items():
         assert tools[n]["annotations"]["readOnlyHint"] is readonly, n
-    result = {"default_mode":"read-only","opt_in":True,"read_tools":42,"action_tools":9,"action_count":27,"actions":actions,"registry_note":"Fixture-specific grant enums in action-tools-list.json; real configured grants may be narrower.","owner_approval":"Separate local owner credential. Never a model tool.","tools":{}}
+    result = {"default_mode":"read-only","opt_in":True,"read_tools":42,"action_tools":9,"action_count":26,"actions":actions,"registry_note":"Fixture-specific grant enums in action-tools-list.json; real configured grants may be narrower.","owner_approval":"Separate local owner credential. Never a model tool.","tools":{}}
     spec = {"openapi":"3.1.0","info":{"title":"GotoRelay local opt-in action API","version":"1.0.0","description":"Disabled by default. Separate local write and owner approval credentials. Exact server-side grants and HMAC plan validation; no generic request routes."},"servers":[{"url":"http://127.0.0.1:8767"}],"paths":{},"components":{"securitySchemes":{"WriteToken":{"type":"apiKey","in":"header","name":"X-MCP-Write-Token"},"OwnerToken":{"type":"apiKey","in":"header","name":"X-MCP-Owner-Approval-Token"}}}}
     def without_fixture(schema):
         schema = copy.deepcopy(schema)
@@ -98,7 +98,7 @@ def main():
             path.write_text(dump(data),encoding="utf-8")
         else:
             assert load(path)==data, f"actual action schema differs: {path.name}"
-    print("Verified optional registry: 51 tools (42 reads + 9 action tools); 27 actions; separate owner OpenAPI",flush=True)
+    print("Verified optional registry: 51 tools (42 reads + 9 action tools); 26 actions; separate owner OpenAPI",flush=True)
 
 if __name__=="__main__":
     main()

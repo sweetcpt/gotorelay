@@ -199,7 +199,7 @@ func TestRealActionE2E(t *testing.T) {
 				m := v.(map[string]any)
 				capByName[m["action"].(string)] = m
 			}
-			if len(capByName) != 27 {
+			if len(capByName) != 26 {
 				t.Fatalf("capability count %d", len(capByName))
 			}
 			object := func(a string) string { return capByName[a]["objects"].([]any)[0].(string) }
@@ -326,8 +326,6 @@ func TestRealActionE2E(t *testing.T) {
 			run("rename_person", map[string]any{"name": "Renamed Person"}, "succeeded")
 			run("bind_source", map[string]any{"related": related("bind_source")[0]}, "succeeded")
 			run("create_source", map[string]any{"platform": "x", "public_id": "new_public", "name": "New Source", "enabled": false}, "succeeded")
-			call("preview_operation", map[string]any{"action": "recover_instagram_pool", "object": object("recover_instagram_pool"), "previous_generation": 1, "next_generation": 2}, true)
-			run("recover_instagram_pool", map[string]any{"previous_generation": 1, "next_generation": 2, "no_orphan_verified": true}, "succeeded")
 			run("set_monitor_config", map[string]any{"number": 7, "number2": 18}, "succeeded")
 			run("set_source_enabled", map[string]any{"object": object("run_collector"), "enabled": false}, "succeeded")
 			call("preview_operation", map[string]any{"action": "run_collector", "object": object("run_collector")}, true)

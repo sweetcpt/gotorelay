@@ -14,16 +14,16 @@ import (
 	"sync/atomic"
 	"time"
 
-	"gotobot/internal/server/api"
 	"gotobot/internal/collector"
+	"gotobot/internal/delivery/telegram"
 	"gotobot/internal/media/download"
+	"gotobot/internal/scheduler/taskqueue"
+	"gotobot/internal/scheduler/tasks"
+	"gotobot/internal/scheduler/worker"
+	"gotobot/internal/server/api"
 	"gotobot/internal/server/mcpaction"
 	"gotobot/internal/server/mcpquery/taskread"
 	"gotobot/internal/server/ops"
-	"gotobot/internal/scheduler/taskqueue"
-	"gotobot/internal/scheduler/tasks"
-	"gotobot/internal/delivery/telegram"
-	"gotobot/internal/scheduler/worker"
 )
 
 const writeToken = "fixture-write-only-not-production-0123456789"
@@ -132,33 +132,7 @@ func (n fixtureSender) SendReplayMedia(context.Context, tasks.Target, string, st
 	return errors.New("replay forbidden")
 }
 
-type fixtureInstagramRecovery struct {
-	generation atomic.Int64
-}
-
-func (p *fixtureInstagramRecovery) InstagramRecoveryState(context.Context) (int64, int64, string, error) {
-	generation := p.generation.Load()
-	if generation == 2 {
-		return generation, 2, "active", nil
-	}
-	return generation, 2, "paused", nil
-}
-
-func (p *fixtureInstagramRecovery) RecoverPool(_ context.Context, previous, next int64, verified bool) error {
-	if !verified || previous != 1 || next != 2 || !p.generation.CompareAndSwap(previous, next) {
-		return errors.New("fixture generation mismatch")
-	}
-	return nil
-}
-
-func (p *fixtureInstagramRecovery) RecoverAccount(context.Context, string, int64, int64, bool) error {
-	return errors.New("fixture only allows pool recovery")
-}
-
 func wireActions(root string, d *ops.Dashboard, manager *ops.Manager, ledger *tasks.Ledger, registry *ops.SourceRegistry, source ops.Source, state *collectors.StateStore, archive *collectors.ArchiveStore) (*fixtureBoundary, *api.Server, []mcpaction.Grant, func()) {
-	instagram := &fixtureInstagramRecovery{}
-	instagram.generation.Store(1)
-	d.SetInstagramPoolRecovery(instagram)
 	b := &fixtureBoundary{root: root, ledger: ledger}
 	check(os.WriteFile(filepath.Join(root, "collector-fixture.mp4"), []byte("offline synthetic collector media"), 0600))
 	p := func(n string) string { return filepath.Join(root, n) }
@@ -217,7 +191,6 @@ func wireActions(root string, d *ops.Dashboard, manager *ops.Manager, ledger *ta
 		{Action: "create_source", Objects: []string{"new:source"}},
 		{Action: "set_source_enabled", Objects: []string{src, other}, Related: []string{t}},
 		{Action: "set_monitor_config", Objects: []string{"x"}},
-		{Action: "recover_instagram_pool", Objects: []string{"instagram_shared"}},
 		{Action: "add_recorder_room", Objects: []string{"new:showroom_room"}},
 		{Action: "update_streamlink_target", Objects: []string{fixtureAlias("slt_", "fixture-stream")}},
 		{Action: "set_streamlink_settings", Objects: []string{"streamlink"}},

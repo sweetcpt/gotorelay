@@ -191,7 +191,7 @@ def fixture():
                 "format_valid": True, "size_bytes": 128, "updated_at": "2026-11-26T10:00:00Z",
                 "can_check": False, "can_delete": False, "can_replace": True,
                 "login_supported": True, "login_status": "unverified", "login_message": "尚未验证",
-                "pool_managed": True, "pool_status": "paused", "pool_generation": 0,
+                "pool_managed": True, "pool_status": "paused",
                 "pool_bindings": ["instagram:profile-a"],
                 "usage_scopes": [], "compatible_scopes": ["download.instagram"], "usage_states": {},
                 "check_target": "https://www.instagram.com/",
@@ -1054,7 +1054,7 @@ def run_cookie_manager_desktop_and_mobile(page, state, viewport, base, screensho
     page.wait_for_function("document.querySelector('[data-cookie-id=\"instagram:primary\"]')?.dataset.loginStatus === 'unverified'")
     card = page.locator("[data-cookie-id='instagram:primary']")
     assert state["calls"]["cookie_uploads"] and state["calls"]["cookie_uploads"][-1] == {"target": "instagram", "slot": "primary", "scope": ""}
-    assert "共享池 · 全局暂停" in card.inner_text(), "credential replacement must leave pool pause and generation unchanged"
+    assert "共享池 · 全局暂停" in card.inner_text(), "credential replacement must leave pool pause unchanged"
     assert page.locator("#cookie-account-name").get_attribute("list") == "cookie-account-aliases"
     if viewport < 600:
         overflow = page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")

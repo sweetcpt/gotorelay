@@ -305,7 +305,6 @@
                       "create_source",
                       "probe_showroom",
                       "probe_streamlink",
-                      "recover_instagram_pool",
                       "redeliver_target",
                       "rename_person",
                       "resolve_task",
@@ -334,14 +333,6 @@
                     "maxLength": 1024,
                     "type": "string"
                   },
-                  "next_generation": {
-                    "maximum": 9007199254740991,
-                    "minimum": 0,
-                    "type": "integer"
-                  },
-                  "no_orphan_verified": {
-                    "type": "boolean"
-                  },
                   "number": {
                     "maximum": 86400,
                     "minimum": 0,
@@ -360,11 +351,6 @@
                   "platform": {
                     "maxLength": 1024,
                     "type": "string"
-                  },
-                  "previous_generation": {
-                    "maximum": 9007199254740991,
-                    "minimum": 0,
-                    "type": "integer"
                   },
                   "public_id": {
                     "maxLength": 1024,
@@ -776,7 +762,6 @@
                           "create_source",
                           "probe_showroom",
                           "probe_streamlink",
-                          "recover_instagram_pool",
                           "redeliver_target",
                           "rename_person",
                           "resolve_task",
@@ -805,14 +790,6 @@
                         "maxLength": 1024,
                         "type": "string"
                       },
-                      "next_generation": {
-                        "maximum": 9007199254740991,
-                        "minimum": 0,
-                        "type": "integer"
-                      },
-                      "no_orphan_verified": {
-                        "type": "boolean"
-                      },
                       "number": {
                         "maximum": 86400,
                         "minimum": 0,
@@ -831,11 +808,6 @@
                       "platform": {
                         "maxLength": 1024,
                         "type": "string"
-                      },
-                      "previous_generation": {
-                        "maximum": 9007199254740991,
-                        "minimum": 0,
-                        "type": "integer"
                       },
                       "public_id": {
                         "maxLength": 1024,

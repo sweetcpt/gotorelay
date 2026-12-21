@@ -30,7 +30,6 @@ type Definition struct {
 }
 
 var definitions = map[string]Definition{
-	"recover_instagram_pool":   {"recover_instagram_pool", ScopeMonitor, RiskManagement, []string{"previous_generation", "next_generation", "no_orphan_verified"}, false},
 	"submit_media":             {"submit_media", ScopeTask, RiskDelivery, []string{"url", "related", "targets"}, false},
 	"redeliver_target":         {"redeliver_target", ScopeRedeliver, RiskDelivery, []string{"related"}, false},
 	"resolve_task":             {"resolve_task", ScopeResolve, RiskManagement, []string{"related", "name"}, false},
@@ -126,7 +125,7 @@ func ValidateRequest(r Request) error {
 	if !ok || !SafeID(r.Object) {
 		return ErrInvalid
 	}
-	supplied := map[string]bool{"related": r.Related != "", "name": r.Name != "", "platform": r.Platform != "", "public_id": r.PublicID != "", "url": r.URL != "", "enabled": r.Enabled != nil, "number": r.Number != nil, "number2": r.Number2 != nil, "values": r.Values != nil, "targets": r.Targets != nil, "required": r.Required != nil, "previous_generation": r.PreviousGeneration != nil, "next_generation": r.NextGeneration != nil, "no_orphan_verified": r.NoOrphanVerified != nil}
+	supplied := map[string]bool{"related": r.Related != "", "name": r.Name != "", "platform": r.Platform != "", "public_id": r.PublicID != "", "url": r.URL != "", "enabled": r.Enabled != nil, "number": r.Number != nil, "number2": r.Number2 != nil, "values": r.Values != nil, "targets": r.Targets != nil, "required": r.Required != nil}
 	for f, present := range supplied {
 		if present && !contains(d.Fields, f) {
 			return ErrInvalid

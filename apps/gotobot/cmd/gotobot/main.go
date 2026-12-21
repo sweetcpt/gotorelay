@@ -151,7 +151,6 @@ func main() {
 
 	taskQueue := queue.New(cfg.QueueCapacity)
 	downloader := download.New(cfg)
-	var instagramPool *download.InstagramPoolRuntime
 	var poolRunner instagram.InstagramPoolRunner
 	if cfg.InstagramPoolManifest != "" {
 		pool, err := download.NewInstagramPoolRuntime(runtimeStore, cfg.InstagramPoolManifest)
@@ -161,7 +160,6 @@ func main() {
 		if err = downloader.SetInstagramPoolRuntime(pool); err != nil {
 			log.Fatal(err)
 		}
-		instagramPool = pool
 		poolRunner = pool
 	}
 	if err := downloader.InitializeMCPScopedMedia(context.Background()); err != nil {
@@ -239,9 +237,6 @@ func main() {
 	taskWorker.SetUploadRegistry(uploadRegistry)
 
 	dashboard := ops.NewDashboard(opsStore, cfg.OpsEventToken)
-	if instagramPool != nil {
-		dashboard.SetInstagramPoolRecovery(instagramPool)
-	}
 	dashboard.SetMCPPriorityPath(cfg.TransferPriorityFile)
 	if cfg.PythonMonitorControlEnabled {
 		pyControl, controlErr := ops.NewPythonMonitorControl(ops.PythonMonitorControlConfig{Enabled: true, Directory: cfg.PythonMonitorControlDir, Owner: cfg.PythonMonitorControlOwner, HMACKey: cfg.PythonMonitorControlKey, RequestTTL: cfg.PythonMonitorRequestTTL, HeartbeatTTL: cfg.PythonMonitorHeartbeatTTL, ResultWait: cfg.PythonMonitorResultWait})

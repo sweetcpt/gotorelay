@@ -33,12 +33,11 @@ func (s *Store) ProjectLegacyPlatformSession(ctx context.Context) (int, error) {
 			return 0, err
 		}
 		var state struct {
-			Version          int    `json:"version"`
-			SessionID        string `json:"session_id"`
-			Status           string `json:"status"`
-			Reason           string `json:"reason"`
-			PausedAt         string `json:"paused_at"`
-			ResumeGeneration int    `json:"resume_generation"`
+			Version   int    `json:"version"`
+			SessionID string `json:"session_id"`
+			Status    string `json:"status"`
+			Reason    string `json:"reason"`
+			PausedAt  string `json:"paused_at"`
 		}
 		if err = json.Unmarshal([]byte(raw), &state); err != nil {
 			_ = rows.Close()
@@ -46,13 +45,9 @@ func (s *Store) ProjectLegacyPlatformSession(ctx context.Context) (int, error) {
 		}
 		state.SessionID = strings.TrimSpace(state.SessionID)
 		state.Status = strings.TrimSpace(state.Status)
-		if state.Version != 1 || state.SessionID == "" || state.SessionID != key || (state.Status != "ready" && state.Status != "paused") || state.ResumeGeneration < 0 {
+		if state.Version != 1 || state.SessionID == "" || state.SessionID != key || (state.Status != "ready" && state.Status != "paused") {
 			_ = rows.Close()
 			return 0, errors.New("invalid platform session state")
-		}
-		generation := state.ResumeGeneration
-		if generation < 1 {
-			generation = 1
 		}
 		status := "active"
 		if state.Status == "paused" {
@@ -67,7 +62,7 @@ func (s *Store) ProjectLegacyPlatformSession(ctx context.Context) (int, error) {
 			}
 			pausedAt = parsed.Unix()
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO platform_sessions(pool_name,status,generation,pause_reason,paused_at,resumed_at) VALUES(?,?,?,?,?,0)`, state.SessionID, status, generation, state.Reason, pausedAt)
+		_, err = tx.ExecContext(ctx, `INSERT INTO platform_sessions(pool_name,status,pause_reason,paused_at,resumed_at) VALUES(?,?,?,?,0)`, state.SessionID, status, state.Reason, pausedAt)
 		if err != nil {
 			_ = rows.Close()
 			return 0, err

@@ -13,7 +13,6 @@
 | bind_source | write:monitor | Person/SourceRegistry；per_ + related src_，去重 CAS | 批准 |
 | create_source | write:monitor | SourceRegistry；new:source，规范 X/IG 公开身份，默认禁用；不自动启动 | 批准 |
 | set_source_enabled | write:monitor | SourceRegistry CAS；src_ + enabled，已挂接 owner 动态 gate，未知 owner 不声称生效 | 批准 |
-| recover_instagram_pool | write:monitor | 精确授权 instagram_shared。要求上一个和下一个 generation、孤儿进程核验及独立批准，已配置的 generation 必须与请求一致。| 批准 |
 | set_monitor_config | write:monitor | 已有 X/IG/YT SourcesStore；number=fetch limit，number2=cooldown minutes，仅保存/回读 | 批准 |
 | add_recorder_room | write:recording | ShowroomBilibiliStore；new:showroom_room + public_id，保存并读回，需另行安全重启 | 批准 |
 | update_streamlink_target | write:recording | StreamlinkTargetStore；slt_ + name / number=retry seconds / number2=retry attempts；不改变 URL 或启停 | 批准 |

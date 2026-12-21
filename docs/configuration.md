@@ -28,7 +28,7 @@ Go 使用 `--user-cookie` 显式选择账号文件，不依赖 biliup 进程的�
 
 ## Instagram
 
-Use the same private manifest and state path in Go and Monitor. In Go set `instagram_pool_manifest`, `instagram_pool_script`, and `instagram_pool_python`. In Monitor set `instagram.pool_manifest`. The Monitor owns discovery while Go downloads. Keep the manifest, state, and login cookies on the same host, permission them for the two services, and preserve the state when you deploy. The [Instagram guide](instagram-safe-collection.md) covers account aliases, cookie snapshots, pause and recovery, and legacy configuration.
+Use the same private manifest and state path in Go and Monitor. In Go set `instagram_pool_manifest`, `instagram_pool_script`, and `instagram_pool_python`. In Monitor set `instagram.pool_manifest`. Assign discovery to a single owner per source. Keep the manifest, state, and login cookies on the same host, permission them for the two services, and preserve the state when you deploy. The [Instagram guide](instagram-safe-collection.md) covers account aliases, cookie snapshots, risk pauses and startup cleanup, and legacy configuration.
 
 ## Transfer priority
 

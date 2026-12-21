@@ -1,6 +1,6 @@
 # Instagram 安全增量采集配置
 
-由 `idol-monitor` 发现 Stories、Feed 和 Reels，再用稳定来源 ID 向 Go 提交原帖。Go 任务账本负责幂等，下载器负责实际媒体下载。共享池模式下，两个组件通过同一个 [Python 会话入口](../services/monitor/instagram_pool.py) 获取锁、选择账号并记录结果。发现端保留 Feed/Reels 首轮 baseline。下载维持原图、合并视频和原帖多媒体处理路径。
+Go 原生发现和下载共用一个账号池。每个来源只允许一个发现进程，首次采集建立 baseline，后续内容由 Go 任务账本去重并投递。
 
 旧 Python `Rotator` 按 Cookie 文件排序，在内存中记录轮换进度。2026-11-08 的 `9c949721` 允许鉴权失败后切到下一份并提前复查。11-09 的 `3c2a2ae3`、`27d5125c` 改的是调度间隔，仍保留旧轮换。正式主线直到 `f9e3df94` 才改为固定单会话，使认证异常及平台风控触发时停止继续请求。本次的多账号模式保留该停止规则，正常任务则可稳定分给不同已授权账号。
 
@@ -12,10 +12,9 @@
 {
   "cookie_dir": "/srv/gotorelay-private/instagram-cookies",
   "state_file": "/srv/gotorelay-private/state/instagram-pool-state.json",
-  "resume_generation": 0,
   "accounts": [
-    {"id": "login-a", "cookie": "a.cookies", "snapshots": ["a-previous.cookies"], "resume_generation": 0},
-    {"id": "login-b", "cookie": "b.cookies", "resume_generation": 0}
+    {"id": "login-a", "cookie": "a.cookies", "snapshots": ["a-previous.cookies"]},
+    {"id": "login-b", "cookie": "b.cookies"}
   ],
   "bindings": {"creator-source-id": "login-a", "another-source-id": "login-b", "manual-download": "login-a"}
 }
@@ -43,9 +42,9 @@ instagram_request_sleep_min: 30s
 instagram_request_sleep_max: 60s
 ```
 
-共享池采用同一主机的文件锁和原子落盘，两个服务必须使用同一个本地文件系统和同一运行用户，或核实文件权限允许两方读写。启用时移除旧 `session_id`、`session_state_file` 及 Go 对应键；保持 Go 原生 Instagram 发现关闭，此模式拒绝开启它及其手动回放。旧 Instagram WebUI 文件编辑与联网探测在共享模式停用。gallery-dl 通过 `extractor.cookies-update=false` 避免改写凭据文件。共享状态记录账号使用、结果、节流时间、运行中的任务摘要和发现窗口。进程退出释放内核锁；未完成标记仍暂停整个池，避免上一提取进程尚未退出时继续访问。
+Go 在进程内串行访问共享池，SQLite 保存暂停、请求冷却和发现窗口。Python 凭据管理与 Go 使用相同的本地 `.pool-lock`。Go 遇忙立即返回，Python 最多等待 2 秒。文件描述符关闭或进程退出即释放锁，文件存在不表示占用。启动自动清除旧版中断和占用标记。
 
-显式会话过期只暂停所用账号。从控制台离线核对同一账号的新快照，修改对应 `cookie` 并提高该账号的 `resume_generation`。限流、挑战、含义不明的拒绝和提取协议变化暂停整个池。临时命令或网络失败仍按原账号和正常任务重试策略处理。只有核实平台状态，或确认退出进程没有遗留 gallery-dl 子进程后，才提高顶层 `resume_generation`。不得通过换账号、清空状态、改绑定或移动状态文件跳过暂停。重新启动服务不会解除暂停。
+401 只暂停所用账号。429、挑战、拒绝访问和来源变化暂停整个池。网络失败继续使用原账号和正常重试策略。Telegram 显式选择的公开帖子或 Reel 下载不使用账号池或 Cookie。
 
 发布时在无活动 Instagram 作业窗口备份两份服务配置、旧会话状态、seen、baseline 和 Go 任务账本。用同一个提交更新 Monitor 与 Go，先离线检查 manifest、两份配置和权限，确认旧暂停原因已处理后启用，再检查自然任务和逐目标回执。不要重放历史任务做验收。回滚时同时恢复上一个 Go 和 Monitor 版本及其配对配置，保留当前池状态以便审计。不要回滚或覆盖已产生新任务的账本、seen 或 baseline。更改 manifest 路径、Cookie 归属、账号分配或 state 路径时，以暂停两端的维护窗口完成切换。
 
@@ -55,7 +54,7 @@ instagram_request_sleep_max: 60s
 
 以下字段加入现有 `instagram:` 块。Cookie 内容仍只放在现有 Cookie 文件中；`session_id` 只是本地非敏感别名。
 
-示例中的 `/opt/...` 是部署路径示意；两进程必须能读写同一 state/lock，不能各自配置一个同名但不共享的文件。启动会检查 gallery-dl 的版本/帮助是否有效，以及是否提供 `--post-range`、`--simulate`、`--resolve-json`、`--cookies`，不以历史版本号代替能力检查。
+示例中的 `/opt/...` 是部署路径示意；旧版固定会话仅供单进程独占使用。启动会检查 gallery-dl 的版本/帮助是否有效，以及是否提供 `--post-range`、`--simulate`、`--resolve-json`、`--cookies`，不以历史版本号代替能力检查。
 
 ```yaml
 instagram:
@@ -65,8 +64,6 @@ instagram:
 
   session_id: instagram-main
   session_state_file: /opt/tg-bot-go/state/instagram-session.json
-  manual_resume_generation: 0
-  session_lock_wait_seconds: 900
   baseline_file: /opt/idol-monitor/state/instagram-baseline.json
 
   stories_interval_hours: [6, 12]
@@ -89,27 +86,21 @@ Go downloader 必须指向同一份 state 文件和同一个 `session_id`：
 ```yaml
 instagram_session_state_file: /opt/tg-bot-go/state/instagram-session.json
 instagram_session_id: instagram-main
-instagram_session_resume_generation: 0
 instagram_request_sleep_min: 30s
 instagram_request_sleep_max: 60s
 ```
 
 Cookie usage 中 `download.instagram` 必须只绑定一个物理 Instagram Cookie。未来启用 native Instagram collector 时，每个 `collector:instagram:<account_id>` scope 也只能绑定一个物理 Cookie。
 
-## 人工恢复
+## 风控暂停
 
-`401`、`403`、`429`、`login_required`、challenge/checkpoint 或 GraphQL 接口异常会把会话持久化为 `paused`。确认账号状态正常、Cookie 是否仍有效并处理完风控后，人工执行两件事：
-
-1. 在 Cookie usage 控制面恢复对应 Instagram scope；
-2. 将两份配置中的 resume generation 同时加 1：`manual_resume_generation` 与 `instagram_session_resume_generation`。
-
-服务重启本身不会解除暂停。
+认证失败和平台风控状态会持久保存。先离线核对原因，禁止通过切换账号、重启或更新凭据绕过暂停。
 
 ## 调度与单轮边界
 
 - Stories：每账号默认 6–12 小时随机一次；
 - Feed + Reels：每账号默认 12–24 小时随机一次；
-- 同一进程任务串行执行；跨进程由共享 `.lock` 目录串行；
+- 同一进程任务串行执行，共享池与 Python 管理工具通过系统文件锁互斥。
 - discovery 使用 `--post-range` 及 `extractor.instagram.max-posts` 限帖子数，不使用 `--range` 限媒体文件数，避免因媒体数量上限截断 Carousel；
 - discovery 使用 `--simulate --resolve-json`，不会预下载媒体；GotoBot 对原帖 URL 执行媒体下载；
 - `sleep-request=30-60` 是谨慎初始值，只表示 gallery-dl 数据提取请求之间的等待范围，不代表“安全阈值”；

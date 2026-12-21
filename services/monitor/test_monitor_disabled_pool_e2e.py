@@ -58,7 +58,7 @@ class DisabledMonitorPoolE2ETests(unittest.TestCase):
             )
             self.assertEqual(result, (0, '[{"id": "fixture-story"}]\n'))
             state = json.loads(state_path.read_text(encoding="utf-8"))
-            self.assertIsNone(state["in_flight"])
+            self.assertNotIn("in_flight", state)
             self.assertEqual(len(state["discoveries"]), 1)
             self.assertNotIn("synthetic-session-value", state_path.read_text(encoding="utf-8"))
 

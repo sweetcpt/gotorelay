@@ -216,14 +216,13 @@ type Config struct {
 
 	// Shared with idol-monitor so Instagram discovery and TG media download use
 	// one serialized login session and one persistent manual-stop state.
-	InstagramSessionStateFile        string        `yaml:"instagram_session_state_file"`
-	InstagramSessionID               string        `yaml:"instagram_session_id"`
-	InstagramSessionResumeGeneration int           `yaml:"instagram_session_resume_generation"`
-	InstagramPoolManifest            string        `yaml:"instagram_pool_manifest"`
-	InstagramPoolScript              string        `yaml:"instagram_pool_script"`
-	InstagramPoolPython              string        `yaml:"instagram_pool_python"`
-	InstagramRequestSleepMin         time.Duration `yaml:"instagram_request_sleep_min"`
-	InstagramRequestSleepMax         time.Duration `yaml:"instagram_request_sleep_max"`
+	InstagramSessionStateFile string        `yaml:"instagram_session_state_file"`
+	InstagramSessionID        string        `yaml:"instagram_session_id"`
+	InstagramPoolManifest     string        `yaml:"instagram_pool_manifest"`
+	InstagramPoolScript       string        `yaml:"instagram_pool_script"`
+	InstagramPoolPython       string        `yaml:"instagram_pool_python"`
+	InstagramRequestSleepMin  time.Duration `yaml:"instagram_request_sleep_min"`
+	InstagramRequestSleepMax  time.Duration `yaml:"instagram_request_sleep_max"`
 }
 
 // CollectorSourceConfig is the non-secret source declaration consumed by the
@@ -468,9 +467,6 @@ func LoadWithOptions(path string, opts LoadOptions) (Config, error) {
 	}
 	if cfg.InstagramRequestSleepMax < cfg.InstagramRequestSleepMin {
 		return cfg, fmt.Errorf("instagram_request_sleep_max must be >= instagram_request_sleep_min")
-	}
-	if cfg.InstagramSessionResumeGeneration < 0 {
-		return cfg, fmt.Errorf("instagram_session_resume_generation must not be negative")
 	}
 	if cfg.InstagramPoolManifest != "" {
 		if !filepath.IsAbs(cfg.InstagramPoolManifest) || (cfg.InstagramPoolScript != "" && !filepath.IsAbs(cfg.InstagramPoolScript)) {

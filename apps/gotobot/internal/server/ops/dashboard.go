@@ -69,13 +69,12 @@ type TelegramTargetVerifier interface {
 // is the primary boundary; Nginx Basic Auth is an optional extra layer. Every
 // modifying operation is additionally gated by same-origin and CSRF checks.
 type Dashboard struct {
-	instagramPoolRecovery InstagramPoolRecovery
-	mcpShowroomProbe      ShowroomLiveProbe
-	mcpAccountProbe       AccountProbe
-	mcpPriorityPath       string
-	mcpPriorityMu         sync.Mutex
-	store                 *Store
-	token                 string
+	mcpShowroomProbe ShowroomLiveProbe
+	mcpAccountProbe  AccountProbe
+	mcpPriorityPath  string
+	mcpPriorityMu    sync.Mutex
+	store            *Store
+	token            string
 
 	manager                *Manager
 	ledger                 *tasks.Ledger
@@ -1899,8 +1898,6 @@ func (d *Dashboard) adminAPI(w http.ResponseWriter, r *http.Request) {
 		d.y2aAPI(w, r, childPath(path, "y2a"))
 	case path == "cookies" || strings.HasPrefix(path, "cookies/"):
 		d.cookieManagerAPI(w, r, childPath(path, "cookies"))
-	case path == "instagram/recovery":
-		d.instagramRecoveryAPI(w, r)
 	case path == "instagram/cookies" || strings.HasPrefix(path, "instagram/cookies/"):
 		d.instagramCookiesAPI(w, r, childPath(path, "instagram/cookies"))
 	case path == "overview":

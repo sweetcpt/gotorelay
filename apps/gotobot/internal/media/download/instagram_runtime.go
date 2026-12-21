@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"gotobot/internal/media"
@@ -31,6 +32,7 @@ type InstagramPoolRequest struct {
 // InstagramPoolRuntime owns the shared state of discovery and downloads.
 // A single runtime instance is injected into both independent Go subsystems.
 type InstagramPoolRuntime struct {
+	mu           sync.Mutex
 	store        *store.Store
 	manifestPath string
 	runner       func(context.Context, string, ...string) (ExecResult, error)
@@ -79,20 +81,17 @@ func runInstagramCommand(ctx context.Context, executable string, args ...string)
 }
 
 type instagramPoolManifest struct {
-	CookieDir        string `json:"cookie_dir"`
-	StateFile        string `json:"state_file"`
-	ResumeGeneration int64  `json:"resume_generation"`
-	Accounts         []struct {
-		ID               string `json:"id"`
-		Cookie           string `json:"cookie"`
-		ResumeGeneration int64  `json:"resume_generation"`
+	CookieDir string `json:"cookie_dir"`
+	StateFile string `json:"state_file"`
+	Accounts  []struct {
+		ID     string `json:"id"`
+		Cookie string `json:"cookie"`
 	} `json:"accounts"`
 	Bindings map[string]string `json:"bindings"`
 }
 
 type instagramPoolAccount struct {
 	id, cookie, fingerprint string
-	generation              int64
 }
 
 func (p *InstagramPoolRuntime) chooseAccount(source string) (instagramPoolManifest, instagramPoolAccount, error) {
@@ -104,8 +103,8 @@ func (p *InstagramPoolRuntime) chooseAccount(source string) (instagramPoolManife
 	if err = json.Unmarshal(raw, &m); err != nil {
 		return m, instagramPoolAccount{}, errors.New("Instagram pool manifest invalid")
 	}
-	if !filepath.IsAbs(m.CookieDir) || !filepath.IsAbs(m.StateFile) || m.ResumeGeneration < 0 || len(m.Accounts) == 0 {
-		return m, instagramPoolAccount{}, errors.New("Instagram pool paths or generations invalid")
+	if !filepath.IsAbs(m.CookieDir) || !filepath.IsAbs(m.StateFile) || len(m.Accounts) == 0 {
+		return m, instagramPoolAccount{}, errors.New("Instagram pool paths invalid")
 	}
 	directory := filepath.Clean(m.CookieDir)
 	state := filepath.Clean(m.StateFile)
@@ -115,7 +114,7 @@ func (p *InstagramPoolRuntime) chooseAccount(source string) (instagramPoolManife
 	options := make(map[string]instagramPoolAccount, len(m.Accounts))
 	seenIdentities := make(map[string]bool)
 	for _, entry := range m.Accounts {
-		if !regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`).MatchString(entry.ID) || entry.ResumeGeneration < 0 || options[entry.ID].id != "" ||
+		if !regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`).MatchString(entry.ID) || options[entry.ID].id != "" ||
 			filepath.Base(entry.Cookie) != entry.Cookie || !strings.HasSuffix(entry.Cookie, ".cookies") {
 			return m, instagramPoolAccount{}, errors.New("Instagram pool account invalid")
 		}
@@ -152,7 +151,7 @@ func (p *InstagramPoolRuntime) chooseAccount(source string) (instagramPoolManife
 		}
 		seenIdentities[identity] = true
 		digest := sha256.Sum256([]byte(identity))
-		options[entry.ID] = instagramPoolAccount{id: entry.ID, cookie: path, fingerprint: hex.EncodeToString(digest[:]), generation: entry.ResumeGeneration}
+		options[entry.ID] = instagramPoolAccount{id: entry.ID, cookie: path, fingerprint: hex.EncodeToString(digest[:])}
 	}
 	source = strings.ToLower(strings.TrimSpace(source))
 	if source == "" {
@@ -186,7 +185,7 @@ func (p *InstagramPoolRuntime) chooseAccount(source string) (instagramPoolManife
 	return m, account, nil
 }
 
-// Re-read under the shared lock before touching either generation store.
+// Re-read after acquiring the Python-compatible file lock.
 // A concurrent profile edit must not silently change the selected login.
 func (p *InstagramPoolRuntime) verifyLockedBinding(source string, before instagramPoolManifest, account instagramPoolAccount) error {
 	current, selected, err := p.chooseAccount(source)
@@ -209,7 +208,7 @@ func (p *InstagramPoolRuntime) RunInstagram(ctx context.Context, source, operati
 	return out.Stdout, nil
 }
 
-// Run applies SQLite admission, stable Cookie binding, and a persistent claim
+// Run applies pacing and stable Cookie binding
 // to an actual short-lived gallery-dl command. Result is bounded and sanitized.
 // Failure classifications are fixed code values; raw stderr is never returned.
 func (p *InstagramPoolRuntime) Run(ctx context.Context, req InstagramPoolRequest, executable string, args ...string) (ExecResult, error) {
@@ -227,6 +226,10 @@ func (p *InstagramPoolRuntime) Run(ctx context.Context, req InstagramPoolRequest
 			return ExecResult{}, errors.New("caller Cookie override rejected")
 		}
 	}
+	if !p.mu.TryLock() {
+		return ExecResult{}, store.ErrPlatformSessionBusy
+	}
+	defer p.mu.Unlock()
 	manifest, account, err := p.chooseAccount(req.Source)
 	if err != nil {
 		return ExecResult{}, err
@@ -243,30 +246,20 @@ func (p *InstagramPoolRuntime) Run(ctx context.Context, req InstagramPoolRequest
 		return ExecResult{}, err
 	}
 	const pool = "instagram_shared"
-	state, err := p.store.EnsurePlatformSession(ctx, pool, manifest.ResumeGeneration)
+	state, err := p.store.EnsurePlatformSession(ctx, pool)
 	if err != nil {
 		return ExecResult{}, err
 	}
-	saved, err := p.store.EnsurePlatformAccount(ctx, pool, account.id, account.fingerprint, account.generation)
+	saved, err := p.store.EnsurePlatformAccount(ctx, pool, account.id, account.fingerprint)
 	if err != nil {
 		return ExecResult{}, err
 	}
-	if state.Generation != manifest.ResumeGeneration || saved.Generation != account.generation {
-		return ExecResult{}, errors.New("Instagram generation stale or requires explicit recovery")
+	if state.Status != "active" || saved.Status != "active" {
+		return ExecResult{}, store.ErrPlatformSessionPaused
 	}
-	if err = p.store.CheckPlatformAccount(ctx, pool, account.id, account.fingerprint, manifest.ResumeGeneration, account.generation); err != nil {
+	if err = p.store.CheckPlatformPacing(ctx, pool, req.Operation, req.DiscoveryInterval); err != nil {
 		return ExecResult{}, err
 	}
-	claim, err := p.store.ClaimPlatformSession(ctx, pool, account.id, account.fingerprint, manifest.ResumeGeneration, account.generation, req.Operation, req.DiscoveryInterval)
-	if err != nil {
-		return ExecResult{}, err
-	}
-	completed := false
-	defer func() {
-		if !completed {
-			_ = p.store.CompletePlatformSession(context.Background(), claim, true, 0)
-		}
-	}()
 	// The validated binding inserts the only Cookie argument.
 	command := append([]string{"--cookies", account.cookie, "-o", "extractor.cookies-update=false"}, args...)
 	runner := p.runner
@@ -291,26 +284,22 @@ func (p *InstagramPoolRuntime) Run(ctx context.Context, req InstagramPoolRequest
 		}
 	}
 	if outcome == "auth_expired" {
-		err = p.store.PausePlatformAccount(context.Background(), pool, account.id, manifest.ResumeGeneration, account.generation, outcome)
+		err = p.store.PausePlatformAccount(context.Background(), pool, account.id, outcome)
 	}
 	if outcome != "" && outcome != "auth_expired" {
-		err = p.store.PausePlatformSession(context.Background(), pool, manifest.ResumeGeneration, outcome)
+		err = p.store.PausePlatformSession(context.Background(), pool, outcome)
 	}
-	// On a failed pause write, the deferred completion quarantines the lease
-	// in SQLite instead of releasing it.
 	if err != nil {
 		return ExecResult{}, fmt.Errorf("persist Instagram pause: %w", err)
 	}
-	unconfirmed := errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(ctx.Err(), context.Canceled)
-	// Any child termination not acknowledged by the runner stays quarantined.
 	delay := p.minDelay
 	if span := p.maxDelay - p.minDelay; span > 0 {
 		delay += time.Duration(rand.Int63n(int64(span) + 1))
 	}
-	if e := p.store.CompletePlatformSession(context.Background(), claim, unconfirmed, delay); e != nil {
+	if e := p.store.SetPlatformCooldown(context.Background(), pool, delay); e != nil {
 		return ExecResult{}, e
 	}
-	completed = true
+
 	if runErr != nil || strings.Contains(strings.ToLower(result.Stderr), "[error]") {
 		if outcome != "" {
 			return ExecResult{}, &InstagramPoolOutcomeError{Code: outcome}

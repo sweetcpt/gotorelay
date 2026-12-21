@@ -34,12 +34,6 @@ def _absolute(value):
     return path.resolve()
 
 
-def _generation(value):
-    if type(value) is not int or value < 0:
-        raise ValueError("invalid Instagram pool recovery generation")
-    return value
-
-
 def _cookie(directory, name):
     if not isinstance(name, str) or not name.endswith(".cookies") or Path(name).name != name:
         raise ValueError("invalid Instagram Cookie filename")
@@ -77,7 +71,7 @@ def _load_manifest(path):
         if identity in identities or any(_cookie(directory, f)[1] != identity for f in snapshots):
             raise ValueError("Instagram Cookie account and snapshot identities disagree")
         identities.add(identity)
-        accounts[key] = (cookie, _generation(entry.get("resume_generation", 0)), identity, unexpired)
+        accounts[key] = (cookie, identity, unexpired)
     raw_bindings = conf.get("bindings", {})
     bindings = {key.strip().lower(): value for key, value in raw_bindings.items()}
     if (not accounts or len(bindings) != len(raw_bindings) or "" in bindings
@@ -86,7 +80,7 @@ def _load_manifest(path):
     state = _absolute(conf["state_file"])
     if state == path or state.is_relative_to(directory):
         raise ValueError("Instagram pool state must be outside the Cookie directory and manifest")
-    return state, _generation(conf.get("resume_generation", 0)), accounts, bindings
+    return state, accounts, bindings
 
 
 @contextmanager
@@ -234,36 +228,26 @@ def _request_instagram_login(path, opener=None):
     return status, data
 
 
-def _readonly_pool_state(state_path, generation, account_id, account_generation):
+def _readonly_pool_state(state_path, account_id):
     try:
         state = json.loads(state_path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return "ready"
     except (OSError, ValueError, TypeError):
         return "pool_paused"
-    if (not isinstance(state, dict) or state.get("version") != 1 or type(state.get("generation")) is not int
-            or state["generation"] < 0 or state["generation"] > generation
+    if (not isinstance(state, dict) or state.get("version") != 1
             or not isinstance(state.get("accounts", {}), dict)
             or not isinstance(state.get("discoveries", {}), dict)):
         return "pool_paused"
-    if state.get("in_flight"):
-        return "pool_busy"
-    if state.get("pause") and generation <= state["generation"]:
+    if state.get("pause") and state["pause"] not in ("interrupted", "generation_review"):
         return "pool_paused"
     saved = state.get("accounts", {}).get(account_id, {})
     if not isinstance(saved, dict):
         return "pool_paused"
-    saved_generation = saved.get("generation", account_generation)
-    try:
-        saved_generation = _generation(saved_generation)
-    except ValueError:
-        return "pool_paused"
-    if saved_generation > account_generation:
-        return "pool_paused"
     blocked = saved.get("blocked", False)
     if type(blocked) is not bool:
         return "pool_paused"
-    if blocked and account_generation <= saved_generation:
+    if blocked:
         return "pool_paused"
     try:
         wait = float(state.get("next_request", 0) or 0) - time.time()
@@ -276,23 +260,23 @@ def _readonly_pool_state(state_path, generation, account_id, account_generation)
     return "ready"
 
 
-def check_cookie_login(manifest, account_id, expected_filename, opener=None, lock_wait=15, state_gate=True):
+def check_cookie_login(manifest, account_id, expected_filename, opener=None, lock_wait=2, state_gate=True):
     """Run one explicit Instagram probe under the same pool lock as collection.
 
     state_gate=False is reserved for the Go SQLite owner, which performs the
-    authoritative pause/generation check before invoking this Cookie-only probe.
+    authoritative pause check before invoking this Cookie-only probe.
     """
     pool = InstagramPool(manifest, spacing=(0, 0), lock_wait=lock_wait)
     with _locked(pool.lock, pool.lock_wait):
-        state_path, generation, accounts, _ = _load_manifest(pool.manifest)
+        state_path, accounts, _ = _load_manifest(pool.manifest)
         if state_path != pool.state:
             return {"status": "pool_paused"}
         selected = accounts.get(account_id)
         if selected is None or selected[0].name != expected_filename:
             return {"status": "unknown"}
-        cookie, account_generation, _, unexpired = selected
+        cookie, _, unexpired = selected
         if state_gate:
-            gate = _readonly_pool_state(state_path, generation, account_id, account_generation)
+            gate = _readonly_pool_state(state_path, account_id)
             if gate != "ready":
                 return {"status": gate}
         if not unexpired:
@@ -360,17 +344,17 @@ def _atomic_write_private(path, raw):
             pass
 
 
-def replace_account_cookie(manifest, account_id, expected_filename, raw, lock_wait=15):
+def replace_account_cookie(manifest, account_id, expected_filename, raw, lock_wait=2):
     """Replace one pool member under the shared lock without changing recovery state."""
     pool = InstagramPool(manifest, spacing=(0, 0), lock_wait=lock_wait)
     with _locked(pool.lock, pool.lock_wait):
-        state_path, _, accounts, _ = _load_manifest(pool.manifest)
+        state_path, accounts, _ = _load_manifest(pool.manifest)
         if state_path != pool.state:
             raise ValueError("Instagram pool state path changed")
         selected = accounts.get(account_id)
         if selected is None or selected[0].name != expected_filename:
             raise ValueError("Instagram account mapping changed")
-        path, _, current_identity, _ = selected
+        path, current_identity, _ = selected
         info = path.lstat()
         if path.is_symlink() or not path.is_file() or info.st_size > 16 * 1024 * 1024:
             raise ValueError("Instagram Cookie file is unavailable")
@@ -387,17 +371,17 @@ def replace_account_cookie(manifest, account_id, expected_filename, raw, lock_wa
         return {"backup_file_name": backup_name}
 
 
-def rollback_account_cookie(manifest, account_id, expected_filename, backup_name, lock_wait=15):
+def rollback_account_cookie(manifest, account_id, expected_filename, backup_name, lock_wait=2):
     """Restore a pool member from its backup under the same pool lock."""
     pool = InstagramPool(manifest, spacing=(0, 0), lock_wait=lock_wait)
     with _locked(pool.lock, pool.lock_wait):
-        state_path, _, accounts, _ = _load_manifest(pool.manifest)
+        state_path, accounts, _ = _load_manifest(pool.manifest)
         if state_path != pool.state:
             raise ValueError("Instagram pool state path changed")
         selected = accounts.get(account_id)
         if selected is None or selected[0].name != expected_filename:
             raise ValueError("Instagram account mapping changed")
-        path, _, current_identity, _ = selected
+        path, current_identity, _ = selected
         if (not isinstance(backup_name, str) or Path(backup_name).name != backup_name
                 or not backup_name.startswith(path.name + ".bak.") or "_cookie_update" not in backup_name):
             raise ValueError("Instagram Cookie backup name is invalid")
@@ -430,59 +414,52 @@ def classify_outcome(stderr, returncode):
 
 
 class InstagramPool:
-    def __init__(self, manifest, spacing=(30, 60), lock_wait=900):
+    def __init__(self, manifest, spacing=(30, 60), lock_wait=2):
         self.manifest = _absolute(manifest)
-        self.state, _, _, _ = _load_manifest(self.manifest)
+        self.state, _, _ = _load_manifest(self.manifest)
         low, high = spacing
         if not all(math.isfinite(n) for n in (low, high, lock_wait)) or not 0 <= low <= high <= 3600 or lock_wait <= 0:
             raise ValueError("invalid Instagram pool timing")
         self.spacing = spacing
-        self.lock_wait = lock_wait
+        self.lock_wait = min(lock_wait, 2)
         self.state.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.lock = self.state.with_name(self.state.name + ".pool-lock")
 
-    def _read(self, generation):
+    def _read(self):
         try:
             raw = self.state.read_text(encoding="utf-8")
         except FileNotFoundError:
-            return {"version": 1, "generation": generation, "accounts": {}, "discoveries": {}}
+            return {"version": 1, "accounts": {}, "discoveries": {}}
         state = json.loads(raw)
-        if (state["version"] != 1 or _generation(state["generation"]) > generation
+        if (state["version"] != 1
                 or not isinstance(state["accounts"], dict) or not isinstance(state["discoveries"], dict)):
             raise PoolBlocked("invalid_state")
-        if generation > state["generation"]:
-            state.update(generation=generation, pause="", in_flight=None)
-        if state.get("in_flight"):
-            state.update(pause="interrupted", in_flight=None)
-            _write(self.state, state)
+        state.pop("in_flight", None)
+        if state.get("pause") in ("interrupted", "generation_review"):
+            state.pop("pause")
         if state.get("pause"):
             reason = state["pause"]
-            raise PoolBlocked(reason if reason in GLOBAL_STOPS | {"interrupted"} else "invalid_state")
+            raise PoolBlocked(reason if reason in GLOBAL_STOPS else "invalid_state")
         return state
 
     def run(self, source, operation, invoke, discovery_interval=0):
         source = source.strip().lower()
         with _locked(self.lock, self.lock_wait):
-            state_path, generation, accounts, bindings = _load_manifest(self.manifest)
+            state_path, accounts, bindings = _load_manifest(self.manifest)
             if state_path != self.state:
                 raise PoolBlocked("state_path_changed")
-            state = self._read(generation)
+            state = self._read()
             # Assign before considering health. Retries never switch accounts.
             account = bindings.get(source) or max(accounts, key=lambda key: _hash(source + "\0" + key))
-            cookie, resume, identity, unexpired = accounts[account]
+            cookie, identity, unexpired = accounts[account]
             saved = state["accounts"].setdefault(account, {})
             fingerprint = _hash(identity)
             if saved.get("login", fingerprint) != fingerprint:
                 raise PoolBlocked("account_identity_changed")
-            previous_resume = _generation(saved.get("generation", resume))
-            if previous_resume > resume:
-                raise PoolBlocked("stale_account_generation")
-            if previous_resume < resume:
-                saved.update(generation=resume, blocked=False)
             if saved.get("blocked"):
                 raise PoolBlocked("auth_expired")
             if not unexpired:
-                saved.update(login=fingerprint, generation=resume, blocked=True, last_outcome="auth_expired",
+                saved.update(login=fingerprint, blocked=True, last_outcome="auth_expired",
                              last_failure=time.time())
                 _write(self.state, state)
                 raise PoolBlocked("auth_expired")
@@ -498,14 +475,12 @@ class InstagramPool:
             if wait > 0:
                 time.sleep(wait)
             now = time.time()
-            saved.update(login=fingerprint, generation=resume, last_used=now)
+            saved.update(login=fingerprint, last_used=now)
             if discovery_interval:
                 # Discovery claims span submission time and survive Monitor restarts.
                 state["discoveries"] = {k: v for k, v in state["discoveries"].items() if now - v < 7 * 86400}
                 state["discoveries"][op_digest] = now
-            state["in_flight"] = {"account": account, "operation": op_digest, "started": now}
             _write(self.state, state)
-            # An unexpected exception leaves the durable in-flight marker intact.
             result, outcome = invoke(cookie)
             finished = time.time()
             saved.update(last_outcome=outcome, last_finished=finished)
@@ -514,7 +489,7 @@ class InstagramPool:
                 saved["blocked"] = True
             elif outcome in GLOBAL_STOPS:
                 state["pause"] = outcome
-            state.update(in_flight=None, next_request=time.time() + random.uniform(*self.spacing))
+            state.update(next_request=time.time() + random.uniform(*self.spacing))
             _write(self.state, state)
             return result
 

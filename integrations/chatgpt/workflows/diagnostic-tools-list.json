@@ -12633,7 +12633,6 @@
                   "create_source",
                   "probe_showroom",
                   "probe_streamlink",
-                  "recover_instagram_pool",
                   "redeliver_target",
                   "rename_person",
                   "resolve_task",
@@ -12662,14 +12661,6 @@
                 "maxLength": 1024,
                 "type": "string"
               },
-              "next_generation": {
-                "maximum": 9007199254740991,
-                "minimum": 0,
-                "type": "integer"
-              },
-              "no_orphan_verified": {
-                "type": "boolean"
-              },
               "number": {
                 "maximum": 86400,
                 "minimum": 0,
@@ -12691,7 +12682,6 @@
                   "new:source",
                   "room_63279b341cbc88be",
                   "slt_5a48b1d73631c010",
-                  "instagram_shared",
                   "fixture-redeliver",
                   "fixture-z-history",
                   "fixture-001",
@@ -12714,11 +12704,6 @@
               "platform": {
                 "maxLength": 1024,
                 "type": "string"
-              },
-              "previous_generation": {
-                "maximum": 9007199254740991,
-                "minimum": 0,
-                "type": "integer"
               },
               "public_id": {
                 "maxLength": 1024,
@@ -13134,7 +13119,6 @@
               "create_source",
               "probe_showroom",
               "probe_streamlink",
-              "recover_instagram_pool",
               "redeliver_target",
               "rename_person",
               "resolve_task",
@@ -13163,14 +13147,6 @@
             "maxLength": 1024,
             "type": "string"
           },
-          "next_generation": {
-            "maximum": 9007199254740991,
-            "minimum": 0,
-            "type": "integer"
-          },
-          "no_orphan_verified": {
-            "type": "boolean"
-          },
           "number": {
             "maximum": 86400,
             "minimum": 0,
@@ -13192,7 +13168,6 @@
               "new:source",
               "room_63279b341cbc88be",
               "slt_5a48b1d73631c010",
-              "instagram_shared",
               "fixture-redeliver",
               "fixture-z-history",
               "fixture-001",
@@ -13215,11 +13190,6 @@
           "platform": {
             "maxLength": 1024,
             "type": "string"
-          },
-          "previous_generation": {
-            "maximum": 9007199254740991,
-            "minimum": 0,
-            "type": "integer"
           },
           "public_id": {
             "maxLength": 1024,

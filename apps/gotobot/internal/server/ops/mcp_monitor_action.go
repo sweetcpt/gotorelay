@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"gotobot/internal/collector"
-	"gotobot/internal/server/mcpaction"
 	"gotobot/internal/scheduler/tasks"
+	"gotobot/internal/server/mcpaction"
 )
 
 func (s *MCPReadService) MonitorActionSupported(action string) bool {
@@ -18,9 +18,6 @@ func (s *MCPReadService) MonitorActionSupported(action string) bool {
 		return false
 	}
 	switch action {
-	case "recover_instagram_pool":
-		_, ok := s.d.instagramPoolRecovery.(instagramRecoveryState)
-		return ok && s.d.manager != nil
 	case "create_person", "rename_person":
 		return s.d.sourcesTargets != nil
 	case "bind_source":
@@ -170,8 +167,6 @@ func (s *MCPReadService) PreviewMonitorAction(ctx context.Context, r mcpaction.R
 		return p, e
 	}
 	switch r.Action {
-	case "recover_instagram_pool":
-		return s.previewInstagramRecovery(ctx, r, p)
 	case "create_person", "rename_person", "bind_source":
 		people, e := s.d.sourcesTargets.People()
 		if e != nil {
@@ -335,14 +330,6 @@ func (s *MCPReadService) ApplyMonitorAction(ctx context.Context, r mcpaction.Req
 		return mcpaction.Outcome{}, mcpaction.ErrUnavailable
 	}
 	switch r.Action {
-	case "recover_instagram_pool":
-		if err := s.d.recoverInstagram(ctx, "", *r.PreviousGeneration, *r.NextGeneration, *r.NoOrphanVerified, "mcp:"+id); err != nil {
-			if errors.Is(err, errInstagramRecoveryAudit) {
-				return mcpaction.Outcome{}, mcpaction.ErrUnavailable
-			}
-			return mcpaction.Outcome{}, mcpaction.ErrUncertain
-		}
-		return cfgApplied(r.Object, "instagram_generation_recovered", true), nil
 	case "create_person":
 		v, e := s.d.sourcesTargets.CreatePersonIfRevision(Person{ID: "mcp-" + id, DisplayName: r.Name, Enabled: true}, p.Revision, s.peopleRevision)
 		if e != nil {

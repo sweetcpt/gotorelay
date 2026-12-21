@@ -19,21 +19,18 @@ import (
 )
 
 type legacyInstagramPoolManifest struct {
-	CookieDir        string                               `json:"cookie_dir"`
-	StateFile        string                               `json:"state_file"`
-	ResumeGeneration int64                                `json:"resume_generation"`
-	Accounts         []legacyInstagramPoolManifestAccount `json:"accounts"`
-	Bindings         map[string]string                    `json:"bindings"`
+	CookieDir string                               `json:"cookie_dir"`
+	StateFile string                               `json:"state_file"`
+	Accounts  []legacyInstagramPoolManifestAccount `json:"accounts"`
+	Bindings  map[string]string                    `json:"bindings"`
 }
 
 type legacyInstagramPoolManifestAccount struct {
-	ID               string `json:"id"`
-	Cookie           string `json:"cookie"`
-	ResumeGeneration int64  `json:"resume_generation"`
+	ID     string `json:"id"`
+	Cookie string `json:"cookie"`
 }
 
 type legacyInstagramPoolAccountState struct {
-	Generation  *int64  `json:"generation"`
 	Blocked     bool    `json:"blocked"`
 	Login       string  `json:"login"`
 	LastOutcome string  `json:"last_outcome"`
@@ -44,9 +41,7 @@ type legacyInstagramPoolAccountState struct {
 
 type legacyInstagramPoolState struct {
 	Version     int                                        `json:"version"`
-	Generation  int64                                      `json:"generation"`
 	Pause       string                                     `json:"pause"`
-	InFlight    json.RawMessage                            `json:"in_flight"`
 	NextRequest float64                                    `json:"next_request"`
 	Accounts    map[string]legacyInstagramPoolAccountState `json:"accounts"`
 	Discoveries map[string]float64                         `json:"discoveries"`
@@ -85,8 +80,8 @@ func (s *Store) ProjectLegacyInstagramPoolManifest(ctx context.Context) (int, er
 	if err := json.Unmarshal([]byte(raw), &manifest); err != nil {
 		return 0, errors.New("invalid legacy Instagram pool manifest")
 	}
-	if !filepath.IsAbs(manifest.CookieDir) || !filepath.IsAbs(manifest.StateFile) || manifest.ResumeGeneration < 0 || len(manifest.Accounts) == 0 || manifest.Bindings == nil {
-		return 0, errors.New("legacy Instagram pool manifest paths or generations invalid")
+	if !filepath.IsAbs(manifest.CookieDir) || !filepath.IsAbs(manifest.StateFile) || len(manifest.Accounts) == 0 || manifest.Bindings == nil {
+		return 0, errors.New("legacy Instagram pool manifest paths invalid")
 	}
 	cookieDir := filepath.Clean(manifest.CookieDir)
 	statePath := filepath.Clean(manifest.StateFile)
@@ -102,7 +97,7 @@ func (s *Store) ProjectLegacyInstagramPoolManifest(ctx context.Context) (int, er
 	seenFingerprints := make(map[string]struct{}, len(manifest.Accounts))
 	accounts := make([]legacyInstagramPoolManifestAccount, 0, len(manifest.Accounts))
 	for _, account := range manifest.Accounts {
-		if !instagramPoolAccountIDPattern.MatchString(account.ID) || account.ResumeGeneration < 0 || filepath.Base(account.Cookie) != account.Cookie || !strings.HasSuffix(account.Cookie, ".cookies") {
+		if !instagramPoolAccountIDPattern.MatchString(account.ID) || filepath.Base(account.Cookie) != account.Cookie || !strings.HasSuffix(account.Cookie, ".cookies") {
 			return 0, errors.New("legacy Instagram pool account entry invalid")
 		}
 		if _, exists := seenIDs[account.ID]; exists {
@@ -138,7 +133,7 @@ func (s *Store) ProjectLegacyInstagramPoolManifest(ctx context.Context) (int, er
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return 0, err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO platform_sessions(pool_name,status,generation) VALUES('instagram_shared','active',?)`, manifest.ResumeGeneration); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO platform_sessions(pool_name,status) VALUES('instagram_shared','active')`); err != nil {
 		return 0, err
 	}
 	for _, account := range accounts {
@@ -146,7 +141,7 @@ func (s *Store) ProjectLegacyInstagramPoolManifest(ctx context.Context) (int, er
 		if err != nil {
 			return 0, err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO platform_session_accounts(pool_name,account_id,fingerprint,status,generation) VALUES('instagram_shared',?,?,'active',?)`, account.ID, fingerprint, account.ResumeGeneration); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO platform_session_accounts(pool_name,account_id,fingerprint,status) VALUES('instagram_shared',?,?,'active')`, account.ID, fingerprint); err != nil {
 			return 0, err
 		}
 	}
@@ -162,9 +157,6 @@ func (s *Store) ProjectLegacyInstagramPoolManifest(ctx context.Context) (int, er
 	return expected, nil
 }
 
-// ProjectLegacyInstagramPoolState moves pause, in-flight, cooldown, account
-// block and discovery markers into SQLite without clearing or advancing any
-// generation. A mismatch is retained as a fail-closed generation review.
 func (s *Store) ProjectLegacyInstagramPoolState(ctx context.Context) (int, error) {
 	if err := s.MigratePlatformSessionRuntime(ctx); err != nil {
 		return 0, err
@@ -184,12 +176,12 @@ func (s *Store) ProjectLegacyInstagramPoolState(ctx context.Context) (int, error
 	if expected != 1 {
 		return 0, errors.New("Instagram pool state must contain one root record")
 	}
-	var poolStatus, poolPause, runtimeToken, runtimeAccount, runtimeOperation string
-	var poolGeneration, nextRequestAt, interrupted int64
-	if err := tx.QueryRowContext(ctx, `SELECT status,pause_reason,generation FROM platform_sessions WHERE pool_name='instagram_shared'`).Scan(&poolStatus, &poolPause, &poolGeneration); err != nil {
+	var poolStatus, poolPause string
+	var nextRequestAt int64
+	if err := tx.QueryRowContext(ctx, `SELECT status,pause_reason FROM platform_sessions WHERE pool_name='instagram_shared'`).Scan(&poolStatus, &poolPause); err != nil {
 		return 0, fmt.Errorf("Instagram pool manifest must be projected first: %w", err)
 	}
-	if err := tx.QueryRowContext(ctx, `SELECT token,account_id,operation_key,next_request_at,interrupted FROM platform_session_runtime WHERE pool_name='instagram_shared'`).Scan(&runtimeToken, &runtimeAccount, &runtimeOperation, &nextRequestAt, &interrupted); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT next_request_at FROM platform_session_runtime WHERE pool_name='instagram_shared'`).Scan(&nextRequestAt); err != nil {
 		return 0, err
 	}
 	var discoveryCount, accountRuntimeCount int
@@ -199,7 +191,7 @@ func (s *Store) ProjectLegacyInstagramPoolState(ctx context.Context) (int, error
 	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM platform_session_accounts WHERE pool_name='instagram_shared' AND (status!='active' OR pause_reason!='' OR paused_at>0 OR last_outcome!='' OR last_success_at>0 OR last_failure_at>0 OR last_used_at>0)`).Scan(&accountRuntimeCount); err != nil {
 		return 0, err
 	}
-	if poolStatus != "active" || poolPause != "" || runtimeToken != "" || runtimeAccount != "" || runtimeOperation != "" || nextRequestAt != 0 || interrupted != 0 || discoveryCount != 0 || accountRuntimeCount != 0 {
+	if poolStatus != "active" || poolPause != "" || nextRequestAt != 0 || discoveryCount != 0 || accountRuntimeCount != 0 {
 		return 0, errors.New("SQLite Instagram runtime already contains state; refusing to overwrite it with legacy JSON")
 	}
 	var raw string
@@ -207,10 +199,9 @@ func (s *Store) ProjectLegacyInstagramPoolState(ctx context.Context) (int, error
 		return 0, err
 	}
 	var state legacyInstagramPoolState
-	if err := json.Unmarshal([]byte(raw), &state); err != nil || state.Version != 1 || state.Generation < 0 || state.Accounts == nil || state.Discoveries == nil || math.IsNaN(state.NextRequest) || math.IsInf(state.NextRequest, 0) || state.NextRequest < 0 || state.NextRequest > float64(time.Now().Add(time.Hour).Unix()) {
+	if err := json.Unmarshal([]byte(raw), &state); err != nil || state.Version != 1 || state.Accounts == nil || state.Discoveries == nil || math.IsNaN(state.NextRequest) || math.IsInf(state.NextRequest, 0) || state.NextRequest < 0 || state.NextRequest > float64(time.Now().Add(time.Hour).Unix()) {
 		return 0, errors.New("invalid legacy Instagram pool state")
 	}
-	manifestGeneration := poolGeneration
 	var knownAccounts int
 	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM platform_session_accounts WHERE pool_name='instagram_shared'`).Scan(&knownAccounts); err != nil {
 		return 0, err
@@ -225,12 +216,8 @@ func (s *Store) ProjectLegacyInstagramPoolState(ctx context.Context) (int, error
 			return 0, errors.New("legacy Instagram pool pause reason is invalid")
 		}
 	}
-	inFlight := len(state.InFlight) > 0 && string(state.InFlight) != "null"
-	if inFlight && pauseReason == "" {
-		pauseReason = "interrupted"
-	}
-	if state.Generation != manifestGeneration && pauseReason == "" {
-		pauseReason = "generation_review"
+	if pauseReason == "interrupted" || pauseReason == "generation_review" {
+		pauseReason = ""
 	}
 	poolStatus = "active"
 	var pausedAt int64
@@ -238,27 +225,20 @@ func (s *Store) ProjectLegacyInstagramPoolState(ctx context.Context) (int, error
 		poolStatus = "paused"
 		pausedAt = time.Now().UTC().Unix()
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE platform_sessions SET status=?,generation=?,pause_reason=?,paused_at=? WHERE pool_name='instagram_shared'`, poolStatus, state.Generation, pauseReason, pausedAt); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE platform_sessions SET status=?,pause_reason=?,paused_at=? WHERE pool_name='instagram_shared'`, poolStatus, pauseReason, pausedAt); err != nil {
 		return 0, err
 	}
 	for accountID, saved := range state.Accounts {
 		var fingerprint string
-		var manifestAccountGeneration int64
-		if err := tx.QueryRowContext(ctx, `SELECT fingerprint,generation FROM platform_session_accounts WHERE pool_name='instagram_shared' AND account_id=?`, accountID).Scan(&fingerprint, &manifestAccountGeneration); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT fingerprint FROM platform_session_accounts WHERE pool_name='instagram_shared' AND account_id=?`, accountID).Scan(&fingerprint); err != nil {
 			return 0, fmt.Errorf("legacy Instagram state references unknown account %q: %w", accountID, err)
 		}
-		savedGeneration := manifestAccountGeneration
-		if saved.Generation != nil {
-			savedGeneration = *saved.Generation
-		}
-		if savedGeneration < 0 || (saved.Login != "" && saved.Login != fingerprint) {
-			return 0, fmt.Errorf("legacy Instagram account %q identity or generation invalid", accountID)
+		if saved.Login != "" && saved.Login != fingerprint {
+			return 0, fmt.Errorf("legacy Instagram account %q identity invalid", accountID)
 		}
 		status, reason := "active", ""
 		if saved.Blocked {
 			status, reason = "paused", "auth_expired"
-		} else if savedGeneration != manifestAccountGeneration {
-			status, reason = "paused", "generation_review"
 		}
 		if saved.LastOutcome != "" && !validPlatformPauseReason(saved.LastOutcome) && saved.LastOutcome != "failed" && saved.LastOutcome != "ok" && saved.LastOutcome != "timeout" && saved.LastOutcome != "launch_failed" {
 			return 0, fmt.Errorf("legacy Instagram account %q outcome invalid", accountID)
@@ -267,12 +247,12 @@ func (s *Store) ProjectLegacyInstagramPoolState(ctx context.Context) (int, error
 		if status == "paused" {
 			pausedAt = time.Now().UTC().Unix()
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE platform_session_accounts SET generation=?,status=?,pause_reason=?,paused_at=?,last_outcome=?,last_success_at=?,last_failure_at=?,last_used_at=? WHERE pool_name='instagram_shared' AND account_id=?`, savedGeneration, status, reason, pausedAt, saved.LastOutcome, legacyUnixSeconds(saved.LastSuccess), legacyUnixSeconds(saved.LastFailure), legacyUnixSeconds(saved.LastUsed), accountID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE platform_session_accounts SET status=?,pause_reason=?,paused_at=?,last_outcome=?,last_success_at=?,last_failure_at=?,last_used_at=? WHERE pool_name='instagram_shared' AND account_id=?`, status, reason, pausedAt, saved.LastOutcome, legacyUnixSeconds(saved.LastSuccess), legacyUnixSeconds(saved.LastFailure), legacyUnixSeconds(saved.LastUsed), accountID); err != nil {
 			return 0, err
 		}
 	}
 	nextRequestAt = int64(state.NextRequest * float64(time.Second))
-	if _, err := tx.ExecContext(ctx, `UPDATE platform_session_runtime SET next_request_at=?,interrupted=?,token='',account_id='',operation_key='',started_at=0 WHERE pool_name='instagram_shared'`, nextRequestAt, boolInt(inFlight)); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE platform_session_runtime SET next_request_at=? WHERE pool_name='instagram_shared'`, nextRequestAt); err != nil {
 		return 0, err
 	}
 	for operation, claimedAt := range state.Discoveries {

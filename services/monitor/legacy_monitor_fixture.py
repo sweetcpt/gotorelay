@@ -5,6 +5,7 @@ Public identities come from people[].bindings. Login cookies remain in
 server-side monitor configuration. Every accepted item carries stable
 site/account/content_id metadata for tgbot delivery routing.
 """
+import threading
 import hashlib, html, json, logging, os, random, re, shutil, subprocess, sys, time
 import urllib.request, urllib.parse
 from datetime import datetime, timedelta, timezone
@@ -268,13 +269,7 @@ class InstagramSession:
         if not state_file:
             raise ValueError("Instagram 必须配置 session_state_file，用于跨进程限频与风控暂停")
         self.state_file = Path(state_file)
-        self.lock_dir = Path(state_file + ".lock")
-        self.resume_generation = int(cfg.get("manual_resume_generation", 0) or 0)
-        if self.resume_generation < 0:
-            raise ValueError("Instagram manual_resume_generation 不能为负数")
-        self.lock_wait_seconds = float(cfg.get("session_lock_wait_seconds", 900) or 900)
-        if self.lock_wait_seconds <= 0:
-            raise ValueError("Instagram session_lock_wait_seconds 必须为正数")
+        self.lock = threading.Lock()
         self.cookie_file = self._select_cookie_file(cfg)
         self._ensure_parent()
 
@@ -307,7 +302,6 @@ class InstagramSession:
             "reason": "",
             "paused_at": "",
             "next_request_not_before": 0,
-            "resume_generation": self.resume_generation,
         }
 
     def _read_state(self):
@@ -333,44 +327,15 @@ class InstagramSession:
             os.fsync(f.fileno())
         os.replace(tmp, self.state_file)
 
-    def _apply_explicit_resume_if_needed(self):
-        state = self._read_state()
-        stored = int(state.get("resume_generation", 0) or 0)
-        if self.resume_generation < stored:
-            raise RuntimeError("Instagram manual_resume_generation 比持久状态旧；停止以避免错误恢复")
-        if state.get("status") == "paused" and self.resume_generation > stored:
-            state.update({
-                "status": "ready",
-                "reason": "",
-                "paused_at": "",
-                "next_request_not_before": 0,
-                "resume_generation": self.resume_generation,
-            })
-            self._write_state(state)
-            log.warning("Instagram 会话已由显式 manual_resume_generation 恢复")
-        elif state.get("status") == "ready" and self.resume_generation > stored:
-            state["resume_generation"] = self.resume_generation
-            self._write_state(state)
-        elif not self.state_file.exists():
-            self._write_state(state)
-
     def acquire(self):
-        deadline = time.monotonic() + self.lock_wait_seconds
-        while True:
-            try:
-                os.mkdir(self.lock_dir)
-                break
-            except FileExistsError as exc:
-                if time.monotonic() >= deadline:
-                    raise RuntimeError("Instagram 会话锁持续占用；可能仍有下载或存在残留锁，需人工核对") from exc
-                time.sleep(2)
-            except OSError as exc:
-                raise RuntimeError("Instagram 会话锁创建失败") from exc
+        if not self.lock.acquire(blocking=False):
+            raise RuntimeError("Instagram 会话正在使用")
         try:
-            self._apply_explicit_resume_if_needed()
+            if not self.state_file.exists():
+                self._write_state(self._read_state())
             state = self._read_state()
             if state.get("status") == "paused":
-                raise RuntimeError("Instagram 会话已暂停，需人工核对后提高 manual_resume_generation 才能恢复")
+                raise RuntimeError("Instagram 会话已暂停")
             wait_until = float(state.get("next_request_not_before", 0) or 0)
             delay = wait_until - time.time()
             if delay > 0:
@@ -400,10 +365,7 @@ class InstagramSession:
         return changed
 
     def release(self):
-        try:
-            os.rmdir(self.lock_dir)
-        except FileNotFoundError:
-            pass
+        self.lock.release()
 
 
 class InstagramBaselineStore:

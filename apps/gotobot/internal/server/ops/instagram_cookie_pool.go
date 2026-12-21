@@ -17,31 +17,26 @@ import (
 )
 
 type instagramPoolManifest struct {
-	CookieDir        string                         `json:"cookie_dir"`
-	StateFile        string                         `json:"state_file"`
-	ResumeGeneration int                            `json:"resume_generation"`
-	Accounts         []instagramPoolManifestAccount `json:"accounts"`
-	Bindings         map[string]string              `json:"bindings"`
+	CookieDir string                         `json:"cookie_dir"`
+	StateFile string                         `json:"state_file"`
+	Accounts  []instagramPoolManifestAccount `json:"accounts"`
+	Bindings  map[string]string              `json:"bindings"`
 }
 
 type instagramPoolManifestAccount struct {
-	ID               string `json:"id"`
-	Cookie           string `json:"cookie"`
-	ResumeGeneration int    `json:"resume_generation"`
+	ID     string `json:"id"`
+	Cookie string `json:"cookie"`
 }
 
 type instagramPoolRuntimeState struct {
 	Version     int                                  `json:"version"`
-	Generation  int                                  `json:"generation"`
 	Pause       string                               `json:"pause"`
-	InFlight    json.RawMessage                      `json:"in_flight"`
 	NextRequest float64                              `json:"next_request"`
 	Accounts    map[string]instagramPoolAccountState `json:"accounts"`
 }
 
 type instagramPoolAccountState struct {
-	Generation int  `json:"generation"`
-	Blocked    bool `json:"blocked"`
+	Blocked bool `json:"blocked"`
 }
 
 func loadInstagramPoolManifest(manifestPath string) (instagramPoolManifest, error) {
@@ -54,7 +49,7 @@ func loadInstagramPoolManifest(manifestPath string) (instagramPoolManifest, erro
 		return instagramPoolManifest{}, fmt.Errorf("Instagram shared-pool manifest is unavailable")
 	}
 	manifest := instagramPoolManifest{Bindings: make(map[string]string)}
-	if err := json.Unmarshal(raw, &manifest); err != nil || !filepath.IsAbs(manifest.CookieDir) || filepath.Clean(manifest.CookieDir) != manifest.CookieDir || !filepath.IsAbs(manifest.StateFile) || filepath.Clean(manifest.StateFile) != manifest.StateFile || manifest.ResumeGeneration < 0 {
+	if err := json.Unmarshal(raw, &manifest); err != nil || !filepath.IsAbs(manifest.CookieDir) || filepath.Clean(manifest.CookieDir) != manifest.CookieDir || !filepath.IsAbs(manifest.StateFile) || filepath.Clean(manifest.StateFile) != manifest.StateFile {
 		return instagramPoolManifest{}, fmt.Errorf("Instagram shared-pool manifest is invalid")
 	}
 	if len(manifest.Accounts) == 0 || manifest.Bindings == nil {
@@ -63,7 +58,7 @@ func loadInstagramPoolManifest(manifestPath string) (instagramPoolManifest, erro
 	accountIDs := make(map[string]struct{}, len(manifest.Accounts))
 	cookieNames := make(map[string]struct{}, len(manifest.Accounts))
 	for _, account := range manifest.Accounts {
-		if !safeInstagramCookieSlotID(account.ID) || !safeInstagramPoolCookieName(account.Cookie) || account.ResumeGeneration < 0 {
+		if !safeInstagramCookieSlotID(account.ID) || !safeInstagramPoolCookieName(account.Cookie) {
 			return instagramPoolManifest{}, fmt.Errorf("Instagram shared-pool manifest is invalid")
 		}
 		if _, exists := accountIDs[account.ID]; exists {
@@ -122,22 +117,21 @@ func (m *CookieManager) listInstagramPoolEntriesLocked(target cookieTarget) ([]C
 		info, statErr := os.Lstat(path)
 		present := statErr == nil && info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0
 		entry := CookieEntry{
-			ID:             cookieEntryID("instagram", account.ID),
-			TargetID:       "instagram",
-			SlotID:         account.ID,
-			Name:           account.ID,
-			Platform:       "instagram",
-			Label:          "Instagram · " + account.ID,
-			Kind:           "pool",
-			FileName:       account.Cookie,
-			Present:        present,
-			CanCheck:       false,
-			CanDelete:      false,
-			CanReplace:     present,
-			PoolManaged:    true,
-			PoolGeneration: account.ResumeGeneration,
-			PoolStatus:     instagramPoolStatus(poolState, stateErr, manifest.ResumeGeneration, account),
-			CheckTarget:    "https://www.instagram.com/",
+			ID:          cookieEntryID("instagram", account.ID),
+			TargetID:    "instagram",
+			SlotID:      account.ID,
+			Name:        account.ID,
+			Platform:    "instagram",
+			Label:       "Instagram · " + account.ID,
+			Kind:        "pool",
+			FileName:    account.Cookie,
+			Present:     present,
+			CanCheck:    false,
+			CanDelete:   false,
+			CanReplace:  present,
+			PoolManaged: true,
+			PoolStatus:  instagramPoolStatus(poolState, stateErr, account),
+			CheckTarget: "https://www.instagram.com/",
 		}
 		for sourceID, boundAccount := range manifest.Bindings {
 			if boundAccount == account.ID {
@@ -245,9 +239,9 @@ func (m *CookieManager) checkInstagramPoolLogin(ctx context.Context, accountID s
 	if stateErr != nil {
 		return "unknown", cookieLoginMessage("unknown")
 	}
-	status := instagramPoolStatus(state, nil, manifest.ResumeGeneration, instagramPoolManifestAccount{ID: accountID, ResumeGeneration: findInstagramPoolAccountGeneration(manifest, accountID)})
+	status := instagramPoolStatus(state, nil, instagramPoolManifestAccount{ID: accountID})
 	switch status {
-	case "paused", "in_flight", "generation_review", "blocked", "resume_pending":
+	case "paused", "blocked":
 		return "pool_paused", cookieLoginMessage("pool_paused")
 	case "cooling":
 		return "pool_busy", cookieLoginMessage("pool_busy")
@@ -296,7 +290,7 @@ func readInstagramPoolRuntimeState(path string) (instagramPoolRuntimeState, erro
 		}
 		return state, err
 	}
-	if json.Unmarshal(raw, &state) != nil || state.Version != 1 || state.Generation < 0 {
+	if json.Unmarshal(raw, &state) != nil || state.Version != 1 {
 		return instagramPoolRuntimeState{}, fmt.Errorf("invalid Instagram pool state")
 	}
 	if state.Accounts == nil {
@@ -309,7 +303,7 @@ func (m *CookieManager) readInstagramPoolRuntimeState(manifest instagramPoolMani
 	if m.instagramPoolStore == nil {
 		return readInstagramPoolRuntimeState(manifest.StateFile)
 	}
-	state := instagramPoolRuntimeState{Version: 1, Accounts: map[string]instagramPoolAccountState{}, Generation: manifest.ResumeGeneration}
+	state := instagramPoolRuntimeState{Version: 1, Accounts: map[string]instagramPoolAccountState{}}
 	ctx := context.Background()
 	session, err := m.instagramPoolStore.GetPlatformSession(ctx, "instagram_shared")
 	if err != nil {
@@ -317,70 +311,45 @@ func (m *CookieManager) readInstagramPoolRuntimeState(manifest instagramPoolMani
 			return instagramPoolRuntimeState{}, err
 		}
 	} else {
-		state.Generation = int(session.Generation)
 		if session.Status == "paused" {
 			state.Pause = session.PauseReason
 			if state.Pause == "" {
-				state.Pause = "interrupted"
+				state.Pause = "unknown"
 			}
 		}
 	}
-	runtimeState, err := m.instagramPoolStore.GetPlatformSessionRuntime(ctx, "instagram_shared")
+	runtimeState, err := m.instagramPoolStore.NextPlatformRequest(ctx, "instagram_shared")
 	if err != nil {
 		return instagramPoolRuntimeState{}, err
 	}
-	if runtimeState.Interrupted || runtimeState.Token != "" {
-		state.InFlight = json.RawMessage(`{}`)
-	}
-	state.NextRequest = float64(runtimeState.NextRequestAt) / float64(time.Second)
+	state.NextRequest = float64(runtimeState) / float64(time.Second)
 	for _, account := range manifest.Accounts {
 		saved, err := m.instagramPoolStore.GetPlatformAccount(ctx, "instagram_shared", account.ID)
 		if err != nil {
 			if errors.Is(err, storepkg.ErrPlatformSessionNotFound) {
-				state.Accounts[account.ID] = instagramPoolAccountState{Generation: account.ResumeGeneration}
+				state.Accounts[account.ID] = instagramPoolAccountState{}
 				continue
 			}
 			return instagramPoolRuntimeState{}, err
 		}
-		state.Accounts[account.ID] = instagramPoolAccountState{Generation: int(saved.Generation), Blocked: saved.Status != "active"}
+		state.Accounts[account.ID] = instagramPoolAccountState{Blocked: saved.Status != "active"}
 	}
 	return state, nil
 }
 
-func findInstagramPoolAccountGeneration(manifest instagramPoolManifest, accountID string) int {
-	for _, account := range manifest.Accounts {
-		if account.ID == accountID {
-			return account.ResumeGeneration
-		}
-	}
-	return -1
-}
-
-func instagramPoolStatus(state instagramPoolRuntimeState, stateErr error, manifestGeneration int, account instagramPoolManifestAccount) string {
+func instagramPoolStatus(state instagramPoolRuntimeState, stateErr error, account instagramPoolManifestAccount) string {
 	if stateErr != nil {
 		return "unknown"
 	}
-	if state.Generation != manifestGeneration {
-		return "generation_review"
-	}
-	if state.Pause != "" {
+	if state.Pause != "" && state.Pause != "interrupted" && state.Pause != "generation_review" {
 		return "paused"
-	}
-	if len(state.InFlight) > 0 && string(state.InFlight) != "null" {
-		return "in_flight"
 	}
 	if state.NextRequest > float64(time.Now().Unix()) {
 		return "cooling"
 	}
 	if saved, ok := state.Accounts[account.ID]; ok {
-		if saved.Generation > account.ResumeGeneration {
-			return "generation_review"
-		}
-		if saved.Blocked && account.ResumeGeneration <= saved.Generation {
+		if saved.Blocked {
 			return "blocked"
-		}
-		if account.ResumeGeneration > saved.Generation {
-			return "resume_pending"
 		}
 	}
 	return "ready"

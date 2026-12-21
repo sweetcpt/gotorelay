@@ -2817,7 +2817,7 @@
     let cookieListUnavailable = !Array.isArray(cookieEntries);
     let cookieScopesUnavailable = !Array.isArray(cookieScopes);
     if(cookieListUnavailable)cookieEntries=[];if(cookieScopesUnavailable)cookieScopes=[];
-    const cookiePanel = panel('采集 / 下载 Cookie 账号', 'Instagram 共享池账号由现有 manifest 管理；替换凭据会保留恢复副本并清除旧登录检查结果，沿用共享锁且不解除暂停或提高恢复 generation。真实登录态与采集 / 下载工具能力分开检查。', 'span-12');
+    const cookiePanel = panel('采集 / 下载 Cookie 账号', 'Instagram 共享池账号由现有 manifest 管理；替换凭据会保留恢复副本并清除旧登录检查结果，沿用共享锁且不解除风控暂停。真实登录态与采集 / 下载工具能力分开检查。', 'span-12');
     cookiePanel.root.id = 'cookie-manager';
     if(cookieListUnavailable||cookieScopesUnavailable)cookiePanel.body.append(node('div','Cookie 列表或用途读取失败，请刷新后重试；当前无法确认已有配置。','safety-note'));
     const refreshCookies = button('刷新 Cookie', async function () {
@@ -2947,7 +2947,7 @@
         drawCookieEntries();
         const poolAccount=cookieEntries.find(function(entry){return entry.target_id===targetID&&String(entry.slot_id||'')===String(slotID||'')&&entry.pool_managed;});
         showNotice(notice, poolAccount
-          ? 'Instagram 凭据已通过共享池锁替换；旧登录检查已清除，池暂停状态和恢复 generation 未更改。'
+          ? 'Instagram 凭据已通过共享池锁替换；旧登录检查已清除，风控暂停状态未更改。'
           : targetID + ' · ' + slotID + ' Cookie 已校验并分配所选用途；真实登录态尚未验证。', false);
       } catch (error) { showNotice(notice, error.message, true); }
     }
@@ -2971,7 +2971,7 @@
     }
 
     function instagramPoolStatusLabel(status) {
-      const labels={ready:'可用',cooling:'请求冷却中',in_flight:'请求进行中',paused:'全局暂停',blocked:'账号暂停',resume_pending:'等待恢复流程',generation_review:'需要人工核对 generation',unknown:'状态无法读取'};
+      const labels={ready:'可用',cooling:'请求冷却中',paused:'全局暂停',blocked:'账号暂停',unknown:'状态无法读取'};
       return labels[status] || status || '状态未知';
     }
 
@@ -3007,7 +3007,6 @@
         loginFact.append(node('span','实际登录态'),node('strong',cookieLoginStatusLabel(entry.login_status)));
         if(entry.login_message) loginFact.title=entry.login_message;
         summaryFacts.append(loginFact);
-        if(entry.pool_managed){const genFact=node('div',null,'fact');genFact.append(node('span','共享池恢复 generation'),node('strong',String(entry.pool_generation||0)));summaryFacts.append(genFact);}
         card.append(summaryFacts);
         const more = node('details', null, 'editor');
         more.append(node('summary', '用途与详情'));
@@ -3023,7 +3022,7 @@
           const bindings=entry.pool_bindings||[];
           usageBox.append(node('div','Instagram 共享池来源绑定（只读）','item-label'));
           usageBox.append(node('div',bindings.length?bindings.join('、'):'未显式绑定来源；共享池按现有稳定分配规则选择账号','item-sub'));
-          usageBox.append(node('div','来源绑定、暂停和恢复 generation 由共享池 manifest 管理。','item-sub'));
+          usageBox.append(node('div','账号清单管理来源绑定，替换凭据不会解除风控暂停。','item-sub'));
         }else{
         usageBox.append(node('div', '用途（可多选）', 'item-label'));
         const usageHint = node('div', '同一用途内按稳定顺序轮询；不同用途互不影响。兼容用途以 Cookie 内容中的站点域名判断。', 'item-sub');

@@ -58,7 +58,7 @@ func makeInstagramRuntimeFixture(t *testing.T) (*store.Store, *InstagramPoolRunt
 }
 
 func TestInstagramSQLiteRuntimeExecutesBoundCookieAndBlocksParallel(t *testing.T) {
-	db, runtime, _ := makeInstagramRuntimeFixture(t)
+	_, runtime, _ := makeInstagramRuntimeFixture(t)
 	_, _, err := runtime.chooseAccount("creator")
 	if err != nil {
 		t.Fatal(err)
@@ -68,10 +68,6 @@ func TestInstagramSQLiteRuntimeExecutesBoundCookieAndBlocksParallel(t *testing.T
 	runtime.runner = func(_ context.Context, exe string, args ...string) (ExecResult, error) {
 		if exe != "offline-fixture-gallery" || len(args) < 2 || args[0] != "--cookies" || filepath.Base(args[1]) != "a.cookies" {
 			t.Errorf("wrong executable / stable Cookie binding: %q %v", exe, args)
-		}
-		runtimeState, err := db.GetPlatformSessionRuntime(context.Background(), "instagram_shared")
-		if err != nil || runtimeState.Token == "" {
-			t.Errorf("SQLite durable claim missing during Go execution: state=%+v err=%v", runtimeState, err)
 		}
 		close(entered)
 		<-release
@@ -92,10 +88,6 @@ func TestInstagramSQLiteRuntimeExecutesBoundCookieAndBlocksParallel(t *testing.T
 	}
 	close(release)
 	wg.Wait()
-	runtimeState, err := db.GetPlatformSessionRuntime(context.Background(), "instagram_shared")
-	if err != nil || runtimeState.Token != "" || runtimeState.Interrupted {
-		t.Fatalf("confirmed execution did not release SQLite claim: state=%+v err=%v", runtimeState, err)
-	}
 	if _, err := runtime.Run(context.Background(), req, "offline-fixture-gallery", "--cookies", "other"); err == nil {
 		t.Fatal("Cookie override allowed")
 	}
@@ -213,94 +205,7 @@ func TestInstagramSQLiteDownloaderRunsActualGalleryPathWithInjectedPool(t *testi
 	}
 }
 
-func changeInstagramFixtureGeneration(t *testing.T, manifest string, pool, account int64) {
-	t.Helper()
-	raw, err := os.ReadFile(manifest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var state map[string]any
-	if err = json.Unmarshal(raw, &state); err != nil {
-		t.Fatal(err)
-	}
-	state["resume_generation"] = pool
-	accounts := state["accounts"].([]any)
-	accounts[0].(map[string]any)["resume_generation"] = account
-	output, err := json.Marshal(state)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = os.WriteFile(manifest, output, 0600); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestInstagramSQLiteExplicitPoolRecoveryUpdatesSQLiteOnly(t *testing.T) {
-	db, runtime, manifest := makeInstagramRuntimeFixture(t)
-	runtime.runner = func(context.Context, string, ...string) (ExecResult, error) {
-		return ExecResult{Stderr: "429 Too Many Requests"}, errors.New("fixture rate limit")
-	}
-	req := InstagramPoolRequest{Source: "creator", Operation: "download:fixture"}
-	if _, err := runtime.Run(context.Background(), req, "offline-gallery"); err == nil {
-		t.Fatal("risk did not pause pool")
-	}
-	if err := runtime.RecoverPool(context.Background(), 0, 1, false); err == nil {
-		t.Fatal("recovery without operator verification accepted")
-	}
-	changeInstagramFixtureGeneration(t, manifest, 1, 0)
-	generation, configured, status, err := runtime.InstagramRecoveryState(t.Context())
-	if err != nil || generation != 0 || configured != 1 || status != "paused" {
-		t.Fatalf("unexpected recovery preview state: %d, %d, %q, %v", generation, configured, status, err)
-	}
-	// Simulate interruption after SQLite committed the new generation. The
-	// legacy JSON file is deliberately not rewritten or consulted.
-	if err := db.ResumePlatformSession(t.Context(), "instagram_shared", 0, 1); err != nil {
-		t.Fatal(err)
-	}
-	if err := runtime.RecoverPool(context.Background(), 0, 1, true); err != nil {
-		t.Fatal(err)
-	}
-	if err := runtime.RecoverPool(t.Context(), 0, 1, true); err != nil {
-		t.Fatalf("committed recovery could not be retried: %v", err)
-	}
-	state, err := db.GetPlatformSession(context.Background(), "instagram_shared")
-	if err != nil || state.Status != "active" || state.Generation != 1 {
-		t.Fatalf("explicit recovery failed: %+v %v", state, err)
-	}
-	runtime.runner = func(context.Context, string, ...string) (ExecResult, error) { return ExecResult{}, nil }
-	if _, err := runtime.Run(context.Background(), req, "offline-gallery"); err != nil {
-		t.Fatalf("new generation rejected after explicit recovery: %v", err)
-	}
-}
-
-func TestInstagramSQLiteExplicitAccountRecoveryDoesNotRotateLogin(t *testing.T) {
-	db, runtime, manifest := makeInstagramRuntimeFixture(t)
-	runtime.runner = func(context.Context, string, ...string) (ExecResult, error) {
-		return ExecResult{Stderr: "401 login_required"}, errors.New("fixture expired login")
-	}
-	req := InstagramPoolRequest{Source: "creator", Operation: "download:fixture"}
-	if _, err := runtime.Run(context.Background(), req, "offline-gallery"); err == nil {
-		t.Fatal("auth expiry unreported")
-	}
-	account, err := db.GetPlatformAccount(context.Background(), "instagram_shared", "a")
-	if err != nil || account.Status != "paused" {
-		t.Fatalf("account pause missing: %+v %v", account, err)
-	}
-	changeInstagramFixtureGeneration(t, manifest, 0, 1)
-	if err := runtime.RecoverAccount(context.Background(), "creator", 0, 1, true); err != nil {
-		t.Fatal(err)
-	}
-	account, err = db.GetPlatformAccount(context.Background(), "instagram_shared", "a")
-	if err != nil || account.Status != "active" || account.Generation != 1 {
-		t.Fatalf("account recovery failed: %+v %v", account, err)
-	}
-	runtime.runner = func(context.Context, string, ...string) (ExecResult, error) { return ExecResult{}, nil }
-	if _, err := runtime.Run(context.Background(), req, "offline-gallery"); err != nil {
-		t.Fatalf("valid login recovery refused: %v", err)
-	}
-}
-
-func TestInstagramSQLiteInterruptedChildBlocksRuntimeAfterRestart(t *testing.T) {
+func TestInstagramSQLiteCancellationReleasesRuntime(t *testing.T) {
 	db, runtime, _ := makeInstagramRuntimeFixture(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	runtime.runner = func(ctx context.Context, _ string, _ ...string) (ExecResult, error) {
@@ -311,23 +216,15 @@ func TestInstagramSQLiteInterruptedChildBlocksRuntimeAfterRestart(t *testing.T) 
 	if _, err := runtime.Run(ctx, req, "offline-gallery"); err == nil {
 		t.Fatal("canceled execution accepted")
 	}
-	status, err := db.GetPlatformSession(context.Background(), "instagram_shared")
-	if err != nil || status.Status != "paused" {
-		t.Fatalf("SQLite interruption marker lost: %+v %v", status, err)
-	}
-	runtimeState, err := db.GetPlatformSessionRuntime(context.Background(), "instagram_shared")
-	if err != nil || !runtimeState.Interrupted {
-		t.Fatalf("SQLite interrupted claim lost: %+v %v", runtimeState, err)
-	}
-	reopened, err := NewInstagramPoolRuntime(db, runtime.ManifestPath())
+	runtime, err := NewInstagramPoolRuntime(db, runtime.ManifestPath())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := reopened.Run(context.Background(), req, "offline-gallery"); err == nil {
-		t.Fatal("new runtime resumed an interrupted command automatically")
+	runtime.runner = func(context.Context, string, ...string) (ExecResult, error) { return ExecResult{}, nil }
+	if _, err = runtime.Run(t.Context(), req, "offline"); err != nil {
+		t.Fatal(err)
 	}
 }
-
 func TestInstagramCanonicalBindingAndLockedRevalidation(t *testing.T) {
 	_, pool, path := makeInstagramRuntimeFixture(t)
 	manifest, _, err := pool.chooseAccount("creator")
@@ -356,10 +253,39 @@ func TestInstagramCanonicalBindingAndLockedRevalidation(t *testing.T) {
 			t.Fatal("invalid binding accepted")
 		}
 	}
-	manifest.Bindings = map[string]string{"creator": "a"}
-	manifest.ResumeGeneration++
+	manifest.Bindings = map[string]string{"other": "a"}
 	write(manifest)
 	if err := pool.verifyLockedBinding("creator", before, account); err == nil {
-		t.Fatal("accepted stale generation after lock")
+		t.Fatal("accepted changed binding after lock")
+	}
+}
+
+func TestInstagramAuthExpirySurvivesRestartWithoutPausingOtherAccounts(t *testing.T) {
+	db, pool, manifest := makeInstagramRuntimeFixture(t)
+	pool.runner = func(context.Context, string, ...string) (ExecResult, error) {
+		return ExecResult{Stderr: "[error] HTTP 401"}, errors.New("failed")
+	}
+	req := InstagramPoolRequest{Source: "creator", Operation: "download:a"}
+	if _, err := pool.Run(t.Context(), req, "offline"); err == nil {
+		t.Fatal("401 accepted")
+	}
+	pool, err := NewInstagramPoolRuntime(db, manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool.runner = func(context.Context, string, ...string) (ExecResult, error) {
+		t.Fatal("paused account reached runner")
+		return ExecResult{}, nil
+	}
+	if _, err = pool.Run(t.Context(), req, "offline"); !errors.Is(err, store.ErrPlatformSessionPaused) {
+		t.Fatal(err)
+	}
+	state, err := db.GetPlatformSession(t.Context(), "instagram_shared")
+	if err != nil || state.Status != "active" {
+		t.Fatal(state, err)
+	}
+	account, err := db.GetPlatformAccount(t.Context(), "instagram_shared", "a")
+	if err != nil || account.PauseReason != "auth_expired" {
+		t.Fatal(account, err)
 	}
 }

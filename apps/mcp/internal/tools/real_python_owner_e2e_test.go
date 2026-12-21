@@ -189,7 +189,7 @@ func TestRealPythonOwnerE2E(t *testing.T) {
 			for _, entry := range caps["actions"].([]any) {
 				actions[entry.(map[string]any)["action"].(string)] = true
 			}
-			if len(actions) != 27 || !actions["run_collector"] || !actions["recover_instagram_pool"] {
+			if len(actions) != 26 || !actions["run_collector"] {
 				t.Fatalf("unexpected action capabilities: count=%d", len(actions))
 			}
 			sourcePage := call("list_sources", nil, false)
