@@ -403,11 +403,18 @@ func buildSource(ctx context.Context, cfg Config, source config.CollectorSourceC
 
 func buildLINK(ctx context.Context, cfg Config, source config.CollectorSourceConfig, client *http.Client, platform string) (core.Collector, error) {
 	service := melink.NormalizeService(platform)
+	protoVersion, err := melink.NormalizeProtocolVersion(source.ProtocolVersion)
+	if err != nil {
+		return nil, err
+	}
+	if protoVersion == melink.V2ProtocolVersion {
+		return buildLINKV2(cfg, source, client, service)
+	}
 	devicePath := source.DeviceStateFile
 	if devicePath == "" {
 		devicePath = filepath.Join(cfg.Config.StateDir, service+"-"+strings.ToLower(source.AccountID)+"-device.json")
 	}
-	devicePath, err := absoluteConfiguredPath(devicePath)
+	devicePath, err = absoluteConfiguredPath(devicePath)
 	if err != nil {
 		return nil, err
 	}
@@ -472,6 +479,48 @@ func buildLINK(ctx context.Context, cfg Config, source config.CollectorSourceCon
 	return melink.NewCollector(melink.CollectorConfig{Platform: service, AccountID: source.AccountID, Client: melinkClient, RoomIDs: source.RoomIDs, PageSize: source.FetchLimit})
 }
 
+func buildLINKV2(cfg Config, source config.CollectorSourceConfig, client *http.Client, service string) (core.Collector, error) {
+	tenant, err := melink.TenantForService(service)
+	if err != nil {
+		return nil, err
+	}
+	sessionPath := strings.TrimSpace(source.SessionStateFile)
+	if sessionPath == "" && strings.TrimSpace(cfg.Config.StateDir) != "" {
+		sessionPath = filepath.Join(cfg.Config.StateDir, service+"-"+strings.ToLower(strings.TrimSpace(source.AccountID))+"-v2-session.json")
+	}
+	sessionPath, err = absoluteConfiguredPath(sessionPath)
+	if err != nil {
+		return nil, err
+	}
+	sessionStore, err := melink.NewFileV2SessionStore(sessionPath, tenant.Slug)
+	if err != nil {
+		return nil, err
+	}
+	gatewayURL := strings.TrimSpace(source.APIBaseURL)
+	if gatewayURL == "" {
+		gatewayURL = strings.TrimSpace(source.BaseURL)
+	}
+	v2Client, err := melink.NewV2Client(melink.V2ClientConfig{
+		TenantSlug:   tenant.Slug,
+		GatewayURL:   gatewayURL,
+		Profile:      melink.V2ProfileAndroid,
+		HTTPClient:   client,
+		SessionStore: sessionStore,
+		MinInterval:  cfg.Config.CollectorRequestMinInterval,
+		Jitter:       0,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return melink.NewV2Collector(melink.V2CollectorConfig{
+		Platform:  service,
+		AccountID: source.AccountID,
+		Client:    v2Client,
+		RoomIDs:   source.RoomIDs,
+		PageSize:  source.FetchLimit,
+	})
+}
+
 func mergeCachedLINKTokens(accessToken, refreshToken string, cached melink.TokenPair, found bool) (string, string) {
 	if !found {
 		return accessToken, refreshToken
@@ -493,6 +542,7 @@ func validateLINKSourceIsolation(cfg config.Config) error {
 		password  string
 		device    string
 		token     string
+		sessionV2 string
 		verify    string
 		artistID  string
 		inherited bool
@@ -511,6 +561,33 @@ func validateLINKSourceIsolation(cfg config.Config) error {
 		account := strings.ToLower(strings.TrimSpace(source.AccountID))
 		if account == "" {
 			return errors.New("LINK source account_id is required")
+		}
+		protoVersion, pvErr := melink.NormalizeProtocolVersion(source.ProtocolVersion)
+		if pvErr != nil {
+			return fmt.Errorf("%s: %w", service+":"+account, pvErr)
+		}
+		if protoVersion == melink.V2ProtocolVersion {
+			if _, tenantErr := melink.TenantForService(service); tenantErr != nil {
+				return fmt.Errorf("%s: %w", service+":"+account, tenantErr)
+			}
+			sessionV2 := strings.TrimSpace(source.SessionStateFile)
+			if sessionV2 == "" && strings.TrimSpace(cfg.StateDir) != "" {
+				sessionV2 = filepath.Join(cfg.StateDir, service+"-"+account+"-v2-session.json")
+			}
+			if abs, err := absoluteConfiguredPath(sessionV2); err == nil {
+				sessionV2 = strings.ToLower(abs)
+			}
+			current := owner{key: service + ":" + account, service: service, sessionV2: sessionV2}
+			for _, previous := range owners {
+				if current.key == previous.key {
+					return fmt.Errorf("duplicate LINK source %s", current.key)
+				}
+				if current.service != previous.service && current.sessionV2 != "" && current.sessionV2 == previous.sessionV2 {
+					return fmt.Errorf("ME LINK and JOY LINK must not share session_state_file")
+				}
+			}
+			owners = append(owners, current)
+			continue
 		}
 		if service == melink.ServiceJOYLink {
 			if strings.TrimSpace(source.APIBaseURL) == "" && strings.TrimSpace(source.BaseURL) == "" {

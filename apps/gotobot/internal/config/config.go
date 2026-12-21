@@ -257,6 +257,8 @@ type CollectorSourceConfig struct {
 	TalkRoomPath              string   `yaml:"talk_room_path"`
 	ChatPathTemplate          string   `yaml:"chat_path_template"`
 	UserAgent                 string   `yaml:"user_agent"`
+	ProtocolVersion           string   `yaml:"protocol_version"`
+	SessionStateFile          string   `yaml:"session_state_file"`
 	LegacyTikTokStateFile     string   `yaml:"legacy_tiktok_state_file"`
 	StartDate                 string   `yaml:"start_date"`
 	MonitorLive               bool     `yaml:"monitor_live"`
