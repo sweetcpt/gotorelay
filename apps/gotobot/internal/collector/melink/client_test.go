@@ -399,7 +399,7 @@ func TestClientForbiddenBecomesStickyManualAuthState(t *testing.T) {
 	}
 }
 
-func TestClientRetriesRateLimitAndServerErrors(t *testing.T) {
+func TestClientStopsOnRateLimitAndRetriesServerErrors(t *testing.T) {
 	for _, testCase := range []struct {
 		name   string
 		status int
@@ -429,7 +429,15 @@ func TestClientRetriesRateLimitAndServerErrors(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NewClient: %v", err)
 			}
-			if _, err := client.GetTalkRooms(context.Background(), 1); err != nil {
+			_, err = client.GetTalkRooms(context.Background(), 1)
+			if testCase.status == http.StatusTooManyRequests {
+				var failure *collectors.CollectorError
+				if !errors.As(err, &failure) || failure.StatusCode != 429 || failure.RetryAfter != 120*time.Second || calls.Load() != 1 {
+					t.Fatalf("rate limit: calls %d, err %v", calls.Load(), err)
+				}
+				return
+			}
+			if err != nil {
 				t.Fatalf("GetTalkRooms after retry: %v", err)
 			}
 			if got := calls.Load(); got != 2 {

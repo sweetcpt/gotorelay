@@ -118,6 +118,7 @@ type Client struct {
 	accessToken  string
 	refreshToken string
 	manualAuth   bool
+	round        *authRound
 	limiter      requestLimiter
 }
 
@@ -217,6 +218,7 @@ func NewClient(cfg Config) (*Client, error) {
 	}
 	return &Client{
 		cfg:          cfg,
+		round:        &authRound{},
 		accessToken:  strings.TrimSpace(cfg.AccessToken),
 		refreshToken: strings.TrimSpace(cfg.RefreshToken),
 		limiter: requestLimiter{
@@ -404,10 +406,11 @@ func (c *Client) getJSON(ctx context.Context, path string, query url.Values, bod
 		if err != nil {
 			return errors.New("build LINK request")
 		}
-		c.setHeaders(req)
+		access, round, canRefresh := c.setHeaders(req)
 		resp, err := c.cfg.HTTPClient.Do(req)
 		if err != nil {
-			if attempt < c.cfg.MaxRequestAttempts {
+			var networkErr net.Error
+			if !recovered && ctx.Err() == nil && !(errors.As(err, &networkErr) && networkErr.Timeout()) && attempt < c.cfg.MaxRequestAttempts {
 				if err := c.sleepRetry(ctx, attempt, collectors.RetryEvent{Temporary: true}); err != nil {
 					return &collectors.CollectorError{StatusCode: 0, Err: err}
 				}
@@ -421,16 +424,16 @@ func (c *Client) getJSON(ctx context.Context, path string, query url.Values, bod
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
 			_ = resp.Body.Close()
 			recovered = true
-			if err := c.refreshOrLogin(ctx); err != nil {
+			if err := c.recoverAuth(ctx, round); err != nil {
 				return err
 			}
 			attempt--
 			continue
 		}
-		if status == http.StatusTooManyRequests || status >= 500 && status <= 599 {
+		if status >= 500 && status <= 599 {
 			_ = resp.Body.Close()
 			event := collectors.RetryEvent{StatusCode: status, RetryAfter: retryAfter}
-			if attempt < c.cfg.MaxRequestAttempts {
+			if !recovered && attempt < c.cfg.MaxRequestAttempts {
 				if err := c.sleepRetry(ctx, attempt, event); err != nil {
 					return &collectors.CollectorError{StatusCode: status, RetryAfter: retryAfter, Err: err}
 				}
@@ -450,6 +453,14 @@ func (c *Client) getJSON(ctx context.Context, path string, query url.Values, bod
 		if err != nil {
 			return &collectors.CollectorError{StatusCode: status, Err: errors.New("read LINK response")}
 		}
+		if _, rooms := destination.(*roomsEnvelope); rooms && !recovered && canRefresh && status == http.StatusOK && expiredAccess(access, c.cfg.Now()) && emptyObject(data) {
+			recovered = true
+			if err := c.recoverAuth(ctx, round); err != nil {
+				return err
+			}
+			attempt--
+			continue
+		}
 		if destination == nil {
 			return nil
 		}
@@ -465,9 +476,10 @@ func (c *Client) getJSON(ctx context.Context, path string, query url.Values, bod
 }
 
 func (c *Client) refreshOrLogin(ctx context.Context) error {
-	if err := c.refresh(ctx); err == nil {
-		return nil
-	} else if strings.TrimSpace(c.cfg.Username) == "" || strings.TrimSpace(c.cfg.Password) == "" {
+	err := c.refresh(ctx)
+	var failure *collectors.CollectorError
+	if !errors.As(err, &failure) || failure.StatusCode != http.StatusUnauthorized ||
+		strings.TrimSpace(c.cfg.Username) == "" || strings.TrimSpace(c.cfg.Password) == "" {
 		return err
 	}
 	return c.login(ctx)
@@ -505,6 +517,10 @@ func (c *Client) refresh(ctx context.Context) error {
 	}
 	data, readErr := readLimited(resp.Body, c.cfg.MaxResponseBytes)
 	_ = resp.Body.Close()
+	if readErr != nil && resp.StatusCode == http.StatusUnauthorized {
+		c.markManualAuth(true)
+		return errors.New("incomplete LINK token refresh response")
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		c.markManualAuth(true)
 		return &collectors.CollectorError{StatusCode: resp.StatusCode, RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), c.cfg.Now()), Err: fmt.Errorf("LINK token refresh returned HTTP %d", resp.StatusCode)}
@@ -525,6 +541,7 @@ func (c *Client) refresh(ctx context.Context) error {
 		}
 	}
 	c.mu.Lock()
+	c.round = &authRound{}
 	c.accessToken = pair.AccessToken
 	if pair.RefreshToken != "" {
 		c.refreshToken = pair.RefreshToken
@@ -594,6 +611,7 @@ func (c *Client) login(ctx context.Context) error {
 		}
 	}
 	c.mu.Lock()
+	c.round = &authRound{}
 	c.accessToken = pair.AccessToken
 	if pair.RefreshToken != "" {
 		c.refreshToken = pair.RefreshToken
@@ -603,15 +621,16 @@ func (c *Client) login(ctx context.Context) error {
 	return nil
 }
 
-func (c *Client) setHeaders(req *http.Request) {
+func (c *Client) setHeaders(req *http.Request) (string, *authRound, bool) {
 	c.mu.RLock()
-	accessToken := c.accessToken
+	accessToken, round, canRefresh := c.accessToken, c.round, c.refreshToken != ""
 	c.mu.RUnlock()
 	setCommonHeaders(req, c.cfg.UserAgent, c.cfg.DeviceUUID, c.cfg.RequestVerificationKey, c.cfg.ArtistGroupUUID)
 	if accessToken != "" {
 		req.Header.Set("Authorization", "Bearer "+accessToken)
 	}
 	req.Header.Set("Accept", "application/json")
+	return accessToken, round, canRefresh
 }
 
 func setCommonHeaders(req *http.Request, userAgent, deviceUUID, verificationKey, artistGroupUUID string) {
