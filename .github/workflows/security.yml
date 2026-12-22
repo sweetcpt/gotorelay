@@ -76,7 +76,9 @@ jobs:
         if: always() && !cancelled()
         run: |
           python -m pip install pip-audit==2.10.0
+          # Temporary ignore until upstream Pillow publishes a patch for CVE-2026-137940 (affects <=13.1.0, local publisher_auth venv only).
           python -m pip_audit \
+            --ignore-vuln CVE-2026-137940 \
             -r services/monitor/requirements.txt \
             -r services/monitor/requirements-scoped-media.txt \
             -r services/showroom/requirements.txt \
