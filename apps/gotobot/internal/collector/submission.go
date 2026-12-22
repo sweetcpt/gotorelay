@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"gotobot/internal/scheduler/tasks"
 )
@@ -49,6 +50,7 @@ func (s *PostSubmitter) Submit(ctx context.Context, post CollectedPost, mediaPat
 	if text == "" && len(mediaPaths) == 0 {
 		return tasks.Record{}, false, errors.New("collected post has neither text nor media")
 	}
+	rawBody := text
 	if strings.TrimSpace(post.URL) != "" {
 		text = appendSourceURL(text, post.URL)
 	}
@@ -74,6 +76,9 @@ func (s *PostSubmitter) Submit(ctx context.Context, post CollectedPost, mediaPat
 		return tasks.Record{}, false, fmt.Errorf("plan collected post: %w", err)
 	}
 	planned = planned.FreezeDeliveries()
+	if post.Source.Platform == "instagram" || post.Source.Platform == "x" {
+		planned.Text = formatSocialDeliveryText(post, planned, rawBody)
+	}
 	if post.Source.Platform == "tiktok" {
 		for i := range planned.Deliveries {
 			delivery := &planned.Deliveries[i]
@@ -102,4 +107,46 @@ func appendSourceURL(text, rawURL string) string {
 		return rawURL
 	}
 	return text + "\n\n" + rawURL
+}
+
+func formatSocialDeliveryText(post CollectedPost, planned tasks.Task, body string) string {
+	person := ""
+	for _, d := range planned.Deliveries {
+		if name := strings.TrimSpace(d.SourceDisplayName); name != "" {
+			person = name
+			break
+		}
+	}
+	if person == "" {
+		person = strings.TrimPrefix(strings.TrimSpace(post.Source.Account), "@")
+	}
+	personTag := strings.ReplaceAll(strings.ReplaceAll(person, " ", ""), "\u3000", "")
+	jst := time.FixedZone("JST", 9*60*60)
+	when := post.PublishedAt
+	if when.IsZero() {
+		when = post.DiscoveredAt
+	}
+	if when.IsZero() {
+		when = time.Now()
+	}
+	ts := when.In(jst).Format("2006-01-02 15:04:05 JST")
+
+	tag := "#X"
+	if post.Source.Platform == "instagram" {
+		if post.Kind == "instagram_story" {
+			tag = "#ins快拍"
+		} else {
+			tag = "#ins"
+		}
+	}
+
+	body = strings.TrimSpace(body)
+	if post.Source.Platform == "instagram" && post.Kind == "instagram_story" && body == strings.TrimSpace(post.URL) {
+		body = ""
+	}
+	header := "#" + personTag + "\n" + ts
+	if body == "" {
+		return header + "\n\n" + tag
+	}
+	return header + "\n\n" + body + "\n\n" + tag
 }

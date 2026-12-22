@@ -17,7 +17,8 @@ import (
 // submission did not happen. A generic 601, timeout or lost receipt is not.
 // v1.3.6 crates/biliup/src/uploader/line.rs and src/error.rs.
 var biliPreuploadLimit = regexp.MustCompile(`(?m)^\s*Error: (?:upload rate limit \(code: 601\):[^\r\n]*|RateLimit \{ code: 601, message: [^\r\n]*\})\s*$`)
-var errBiliPreuploadLimit = errors.New("Bilibili preupload rejected with code 601")
+var biliSubmitRateLimit = regexp.MustCompile(`ResponseData\s*\{\s*code:\s*21566,\s*data:\s*None\b`)
+var errBiliPreuploadLimit = errors.New("Bilibili preupload rejected with rate limit")
 
 func provenBiliPreuploadLimit(output string) bool {
 	output = strings.TrimSpace(biliLogColor.ReplaceAllString(output, ""))
@@ -25,8 +26,10 @@ func provenBiliPreuploadLimit(output string) bool {
 	if strings.Contains(output, "bvid") || strings.Contains(output, "ResponseData { code: 0") {
 		return false
 	}
-	match := biliPreuploadLimit.FindStringIndex(output)
-	return match != nil && match[1] == len(output)
+	if match := biliPreuploadLimit.FindStringIndex(output); match != nil && match[1] == len(output) {
+		return true
+	}
+	return biliSubmitRateLimit.MatchString(output)
 }
 
 // BilibiliCooldownError is returned only before any publication attempt, or

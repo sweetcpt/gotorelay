@@ -890,7 +890,7 @@ func (h *ArchivePostHandler) ensureMedia(ctx context.Context, post CollectedPost
 			paths[index] = managed
 			continue
 		}
-		destination, err := managedMediaPath(h.mediaRoot, post.ExternalKey(), media, index)
+		destination, err := managedMediaPathForPost(h.mediaRoot, post, media, index)
 		if err != nil {
 			return nil, err
 		}
@@ -985,6 +985,33 @@ func managedExistingMediaPath(root, candidate string) (string, error) {
 		return "", errors.New("existing managed media is unavailable")
 	}
 	return path, nil
+}
+
+func managedMediaPathForPost(root string, post CollectedPost, media MediaCandidate, index int) (string, error) {
+	platform := strings.ToLower(strings.TrimSpace(post.Source.Platform))
+	if platform == "instagram" || platform == "x" {
+		account := safeFilePart(strings.TrimPrefix(strings.TrimSpace(post.Source.Account), "@"))
+		when := post.PublishedAt
+		if when.IsZero() {
+			when = post.DiscoveredAt
+		}
+		if when.IsZero() {
+			when = time.Now()
+		}
+		jst := time.FixedZone("JST", 9*60*60)
+		stamp := when.In(jst).Format("20060102_150405")
+		idPart := strings.TrimSpace(media.ID)
+		if idPart == "" {
+			idPart = fmt.Sprintf("%s_%d", strings.TrimSpace(post.Source.ContentID), index+1)
+		}
+		idPart = safeFilePart(idPart)
+		renamed := media
+		if account != "" && !strings.HasPrefix(idPart, account+"_") {
+			renamed.ID = account + "_" + stamp + "_" + idPart
+		}
+		return managedMediaPath(root, post.ExternalKey(), renamed, index)
+	}
+	return managedMediaPath(root, post.ExternalKey(), media, index)
 }
 
 func managedMediaPath(root, externalKey string, media MediaCandidate, index int) (string, error) {

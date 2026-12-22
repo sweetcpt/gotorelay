@@ -79,7 +79,8 @@ func isDeduplicatedFaultEvent(eventType string) bool {
 	return eventType == "collector.link.failed" ||
 		eventType == "fetch.failed" ||
 		eventType == "replay.blocked" ||
-		strings.HasPrefix(eventType, "cookie.")
+		strings.HasPrefix(eventType, "cookie.") ||
+		strings.HasSuffix(eventType, ".rate_limited")
 }
 
 func isRecoveryEvent(eventType string) bool {

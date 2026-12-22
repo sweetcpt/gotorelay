@@ -3,8 +3,11 @@ package worker
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 
+	"gotobot/internal/delivery/notifyfmt"
 	"gotobot/internal/scheduler/tasks"
 )
 
@@ -64,6 +67,13 @@ func (w *Worker) deferBilibiliForward(ctx context.Context, task *tasks.Task, ind
 	if w.recent != nil {
 		_ = w.recent.Upsert(deferred)
 	}
+	acct := strings.TrimSpace(previous.AccountID)
+	if acct == "" {
+		acct = "default"
+	}
+	jstUntil := until.In(time.FixedZone("JST", 9*60*60)).Format("15:04:05 JST")
+	alertCtx := notifyfmt.WithAlertIdentity(ctx, "bilibili:"+acct, "rate_limit")
+	w.dispatchEvent(alertCtx, "delivery.bilibili.rate_limited", w.taskEventMessage(deferred, fmt.Sprintf("B站限流/风控（可能需要验证码），已暂停并延迟至 %s 重试：%s", jstUntil, reason)))
 	w.scheduler.Wake()
 	return true
 }

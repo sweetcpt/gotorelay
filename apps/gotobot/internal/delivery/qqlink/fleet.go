@@ -295,7 +295,7 @@ func (f *Fleet) Run(ctx context.Context) {
 		go f.runBindingWorker(ctx, bindRequests)
 	}
 	for ctx.Err() == nil {
-		delay := 30 * time.Second
+		delay := 5 * time.Minute
 		if !online.Load() {
 			if !wait(ctx, 2*time.Second) {
 				return
@@ -304,7 +304,7 @@ func (f *Fleet) Run(ctx context.Context) {
 		}
 		if err := f.Tick(ctx); err != nil && ctx.Err() == nil {
 			log.Printf("QQ LINK delivery cycle: %v", err)
-			delay = 5 * time.Minute
+			delay = 15 * time.Minute
 			var rejected *RejectedError
 			if errors.As(err, &rejected) && rejected.RetryAfter > delay {
 				delay = rejected.RetryAfter
@@ -321,7 +321,7 @@ func (f *Fleet) runBindingWorker(ctx context.Context, requests <-chan GroupBindi
 	// earlier bind attempt. Recheck once immediately instead of waiting for the
 	// first periodic tick after startup.
 	f.refreshBoundTargets(ctx)
-	t := time.NewTicker(30 * time.Second)
+	t := time.NewTicker(5 * time.Minute)
 	defer t.Stop()
 	for {
 		select {

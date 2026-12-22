@@ -3,6 +3,7 @@ package collectors
 import (
 	"context"
 	"testing"
+	"time"
 
 	"gotobot/internal/scheduler/tasks"
 )
@@ -74,5 +75,49 @@ func TestPostSubmitterBuildsRoutedManagedTask(t *testing.T) {
 	}
 	if record.ID == "" || record.Task.ExternalKey != "x:creator:123" {
 		t.Fatalf("unexpected record identity: %#v", record)
+	}
+}
+
+func TestSocialSubmitterFormatsInstagramStoryAndXCaption(t *testing.T) {
+	sink := &recordingSubmitter{}
+	planner := plannerFunc(func(task tasks.Task) (tasks.Task, error) {
+		task.Deliveries = []tasks.Delivery{{
+			TargetID:          "tg-insx",
+			Platform:          tasks.PlatformTelegram,
+			SourceDisplayName: "天野 香乃愛",
+			Required:          true,
+			Status:            tasks.DeliveryPending,
+		}}
+		return task, nil
+	})
+	submitter := NewPostSubmitter(planner, sink)
+	ts := time.Date(2026, 12, 13, 13, 58, 20, 0, time.UTC)
+
+	rec, _, err := submitter.Submit(context.Background(), CollectedPost{
+		Source:      SourceIdentity{Platform: "instagram", Account: "amano_konoa__", ContentID: "DhK7r_2mfBt-1"},
+		Kind:        "instagram_story",
+		URL:         "https://www.instagram.com/stories/amano_konoa__/DhK7r_2mfBt-1/",
+		PublishedAt: ts,
+	}, []string{"/tmp/amano_konoa___20261213_225820_DhK7r_2mfBt-1.jpg"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantIG := "#天野香乃愛\n2026-12-13 22:58:20 JST\n\n#ins快拍"
+	if rec.Task.Text != wantIG {
+		t.Fatalf("IG story text = %q, want %q", rec.Task.Text, wantIG)
+	}
+
+	recX, _, err := submitter.Submit(context.Background(), CollectedPost{
+		Source:      SourceIdentity{Platform: "x", Account: "amano_konoa", ContentID: "999"},
+		Text:        "ありがとうございました！",
+		URL:         "https://x.com/amano_konoa/status/999",
+		PublishedAt: ts,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantX := "#天野香乃愛\n2026-12-13 22:58:20 JST\n\nありがとうございました！\n\n#X"
+	if recX.Task.Text != wantX {
+		t.Fatalf("X text = %q, want %q", recX.Task.Text, wantX)
 	}
 }

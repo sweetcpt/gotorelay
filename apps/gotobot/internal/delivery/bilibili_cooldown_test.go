@@ -16,6 +16,8 @@ func TestBiliPreuploadLimitEvidence(t *testing.T) {
 	}{
 		{"Error: upload rate limit (code: 601): limited", true},
 		{`Error: RateLimit { code: 601, message: "limited" }`, true},
+		{`ResponseData { code: 21566, data: None, message: "投稿过于频繁，建议将APP升级至最新版" }`, true},
+		{testSubmit + "\n" + `ResponseData { code: 21566, data: None, message: "投稿过于频繁" }`, false},
 		{"http 601", false},
 		{"Error: upload rate limit (code: 601): limited\nother error", false},
 		{testSubmit + "\nError: upload rate limit (code: 601): limited", false},
