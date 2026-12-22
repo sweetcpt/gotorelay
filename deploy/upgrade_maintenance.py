@@ -132,11 +132,13 @@ def sqlite_runtime_snapshot(database: Path) -> dict:
                 # can leave a pending receipt behind (e.g. an old failed GET task).
                 # Record it as a non-blocking hint; pending receipts on live work
                 # (running/queued/blocked, leased, or non-failed) still block.
+                # LEFT JOIN so a pending delivery with no owning task (t.id IS NULL)
+                # is still treated as blocking instead of slipping through the join.
                 blocking = conn.execute(
-                    "SELECT 1 FROM task_deliveries d JOIN tasks t ON t.id=d.task_id "
-                    "WHERE d.status='pending' AND NOT (t.status='failed' "
+                    "SELECT 1 FROM task_deliveries d LEFT JOIN tasks t ON t.id=d.task_id "
+                    "WHERE d.status='pending' AND (t.id IS NULL OR NOT (t.status='failed' "
                     "AND t.queue_lease_until=0 AND COALESCE(t.queue_state,'') "
-                    "NOT IN ('running','queued','blocked')) LIMIT 1").fetchone()
+                    "NOT IN ('running','queued','blocked'))) LIMIT 1").fetchone()
                 if blocking:
                     raise UpgradeError("SQLite has unsettled delivery receipts")
                 historical_pending = conn.execute(

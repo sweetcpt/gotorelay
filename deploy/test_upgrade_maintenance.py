@@ -181,6 +181,16 @@ class MaintenanceTest(unittest.TestCase):
         with self.assertRaisesRegex(upgrade.UpgradeError, "unsettled queue work"):
             upgrade.sqlite_runtime_snapshot(db)
 
+    def test_runtime_orphaned_pending_delivery_never_slips(self):
+        # A pending receipt with no owning task must still block; a LEFT JOIN keeps
+        # the orphan row visible to the blocking query instead of dropping it.
+        db = self.make_runtime_db()
+        with closing(sqlite3.connect(db)) as conn:
+            conn.execute("INSERT INTO task_deliveries VALUES ('ro','missing-task','pending','')")
+            conn.commit()
+        with self.assertRaisesRegex(upgrade.UpgradeError, "unsettled delivery receipts"):
+            upgrade.sqlite_runtime_snapshot(db)
+
     def test_runtime_unproven_blocked_claim_and_migration_drift(self):
         db = self.make_runtime_db()
         with closing(sqlite3.connect(db)) as conn:

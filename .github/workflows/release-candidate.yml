@@ -97,12 +97,15 @@ jobs:
                | all(.[]; . as $name | any($jobs[]; .name == $name and (.conclusion == "success" or .conclusion == "skipped"))))
             and any($jobs[]; .name == "ci-gate" and .conclusion == "success")
           ' "$RUNNER_TEMP/ci-jobs.json" >/dev/null
-          # When the Linux Go job actually ran, its release rehearsal must have passed;
-          # a path-filtered skip is allowed.
+          # When the Linux Go job ran, its release rehearsal step may be a legitimate
+          # skip (needs.hygiene.outputs.release == 'false' for a Go-only push). ci.yml's
+          # "Require selected Linux rehearsal" step already guards the selected cases,
+          # and this workflow rebuilds and verifies the exact binaries below, so both
+          # success and skipped are acceptable here; failures still block.
           jq -e '
             any(.jobs[] | select(.name == "go (linux, ubuntu-24.04)")
                 | (if .conclusion == "skipped" then true
-                   else any(.steps[]; .name == "Verify Linux amd64 release, SHA-256, and rollback rehearsal" and .conclusion == "success")
+                   else any(.steps[]; .name == "Verify Linux amd64 release, SHA-256, and rollback rehearsal" and (.conclusion == "success" or .conclusion == "skipped"))
                    end))
           ' "$RUNNER_TEMP/ci-jobs.json" >/dev/null
           # Scan only this checkout's own history so unrelated open PRs cannot block a release.
