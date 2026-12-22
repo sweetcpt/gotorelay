@@ -32,11 +32,38 @@ func (e Event) Format() string {
 	} else if strings.EqualFold(e.Status, "failed") && strings.TrimSpace(e.Error) != "" {
 		action += "：" + concise(e.Error)
 	}
-	ref := ""
 	if taskID := strings.TrimSpace(e.TaskID); taskID != "" {
-		ref = "任务编号：" + taskID
+		return TaskStage(e.Character, e.Platform, action, taskID, e.OccurredAt)
 	}
-	return Stage(e.Character, e.Platform, action, ref, e.OccurredAt)
+	return Stage(e.Character, e.Platform, action, "", e.OccurredAt)
+}
+
+// TaskRef renders a task identifier as Telegram inline code markup so the
+// identifier is visually distinct and can be copied with one tap. The Telegram
+// client converts the tags into MessageEntityCode entities before sending.
+func TaskRef(taskID string) string {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return ""
+	}
+	return "任务编号：<code>" + taskID + "</code>"
+}
+
+// TaskStage renders the canonical task status card heading:
+//
+//	#人物 #平台
+//	任务编号：<code>ID</code>
+//	<emoji> HH:mm:ss JST 动作
+//
+// Keeping the task reference on its own line makes it easy for the Telegram
+// client to merge multiple stages into one cumulative timeline message.
+func TaskStage(person, site, action, taskID string, at time.Time) string {
+	head := stageHeader(person, site)
+	line := stageLine(action, at)
+	if ref := TaskRef(taskID); ref != "" {
+		return fmt.Sprintf("%s\n%s\n%s", head, ref, line)
+	}
+	return head + "\n" + line
 }
 
 // Stage renders the compact three-line notice with visual emoji badges:
@@ -45,6 +72,15 @@ func (e Event) Format() string {
 //	<emoji> HH:mm:ss JST 动作
 //	任务/来源标识
 func Stage(person, site, action, reference string, at time.Time) string {
+	head := stageHeader(person, site)
+	line := stageLine(action, at)
+	if reference = strings.TrimSpace(reference); reference != "" {
+		return fmt.Sprintf("%s\n%s\n%s", head, line, reference)
+	}
+	return head + "\n" + line
+}
+
+func stageHeader(person, site string) string {
 	var tags []string
 	if tag := hashtag(person); tag != "" {
 		tags = append(tags, "#"+tag)
@@ -55,21 +91,30 @@ func Stage(person, site, action, reference string, at time.Time) string {
 	if len(tags) == 0 {
 		tags = append(tags, "#任务")
 	}
-	head := strings.Join(tags, " ")
+	return strings.Join(tags, " ")
+}
+
+func stageLine(action string, at time.Time) string {
 	trimmedAction := strings.TrimSpace(action)
 	icon := stageEmoji(trimmedAction)
 	line := at.In(jstZone).Format("15:04:05") + " JST " + trimmedAction
 	if icon != "" {
 		line = icon + " " + line
 	}
-	if reference = strings.TrimSpace(reference); reference != "" {
-		return fmt.Sprintf("%s\n%s\n%s", head, line, reference)
-	}
-	return head + "\n" + line
+	return line
 }
 
-func platformBadge(site string) string {
-	switch strings.ToLower(strings.TrimSuffix(site, ".com")) {
+// PlatformName normalizes site/host values into the display label used in
+// tags and notices (for example www.tiktok.com -> TikTok).
+func PlatformName(site string) string {
+	site = strings.TrimSpace(site)
+	if site == "" {
+		return ""
+	}
+	normalized := strings.ToLower(site)
+	normalized = strings.TrimPrefix(normalized, "www.")
+	normalized = strings.TrimSuffix(normalized, ".com")
+	switch normalized {
 	case "tiktok":
 		return "TikTok"
 	case "instagram", "ins":
@@ -78,13 +123,23 @@ func platformBadge(site string) string {
 		return "X"
 	case "youtube", "yt":
 		return "YouTube"
+	case "joylink":
+		return "joylink"
+	case "melink":
+		return "melink"
 	default:
 		return site
 	}
 }
 
+func platformBadge(site string) string {
+	return PlatformName(site)
+}
+
 func stageEmoji(action string) string {
 	switch {
+	case strings.Contains(action, "重试"):
+		return "🔁"
 	case strings.Contains(action, "失败"):
 		return "❌"
 	case strings.Contains(action, "待确认"), strings.Contains(action, "不确定"), strings.Contains(action, "限流"), strings.Contains(action, "风控"):

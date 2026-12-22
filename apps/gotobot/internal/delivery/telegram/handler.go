@@ -11,6 +11,7 @@ import (
 
 	"gotobot/internal/config"
 	"gotobot/internal/config/site"
+	"gotobot/internal/delivery/notifyfmt"
 	"gotobot/internal/media/instagram"
 	"gotobot/internal/scheduler/queue"
 	"gotobot/internal/scheduler/taskqueue"
@@ -183,7 +184,7 @@ func (h *Handler) enqueueGetWithMode(ctx context.Context, chat tasks.Target, use
 		if err := h.recent.Upsert(task); err != nil {
 			log.Printf("enqueueGet: recent store upsert failed (non-fatal): %v", err)
 		}
-		return "⏳ 任务已入队", nil
+		return initialTaskStatusMessage(task, "入队"), nil
 	}
 	if h.ledger != nil {
 		existingRecord, existing, err := h.ledger.CreateOrGet(tasks.RecordForTask(task, "telegram", true))
@@ -204,7 +205,7 @@ func (h *Handler) enqueueGetWithMode(ctx context.Context, chat tasks.Target, use
 		h.markLedgerFailed(task.ID, "Queue error: "+err.Error())
 		return "", err
 	}
-	return "⏳ 任务已入队", nil
+	return initialTaskStatusMessage(task, "入队"), nil
 }
 
 func (h *Handler) enqueueTag(ctx context.Context, chat tasks.Target, userID int64, args []string) (string, error) {
@@ -250,7 +251,7 @@ func (h *Handler) enqueueTag(ctx context.Context, chat tasks.Target, userID int6
 		if err := h.recent.Upsert(task); err != nil {
 			log.Printf("enqueueTag: recent store upsert failed (non-fatal): %v", err)
 		}
-		return fmt.Sprintf("⏳ tag 任务已入队（上限 %d）", count), nil
+		return initialTaskStatusMessage(task, fmt.Sprintf("tag 任务入队（上限 %d）", count)), nil
 	}
 	if h.ledger != nil {
 		existingRecord, existing, err := h.ledger.CreateOrGet(tasks.RecordForTask(task, "telegram", true))
@@ -271,7 +272,20 @@ func (h *Handler) enqueueTag(ctx context.Context, chat tasks.Target, userID int6
 		h.markLedgerFailed(task.ID, "Queue error: "+err.Error())
 		return "", err
 	}
-	return fmt.Sprintf("⏳ tag 任务已入队（上限 %d）", count), nil
+	return initialTaskStatusMessage(task, fmt.Sprintf("tag 任务入队（上限 %d）", count)), nil
+}
+
+func initialTaskStatusMessage(task tasks.Task, action string) string {
+	source := task.RoutingSource()
+	character := strings.TrimSpace(source.Account)
+	if character == "" {
+		if task.UserID != 0 || strings.Contains(strings.ToLower(task.ProducerID), "telegram") {
+			character = "tgbot"
+		} else {
+			character = "未知来源"
+		}
+	}
+	return notifyfmt.TaskStage(character, source.Site, action, task.ID, time.Now())
 }
 
 func existingTaskMessage(record tasks.Record, label, suffix string) string {

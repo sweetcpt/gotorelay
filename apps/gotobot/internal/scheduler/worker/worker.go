@@ -171,20 +171,12 @@ func taskEventMessageWithResolver(task tasks.Task, summary string, resolve func(
 	}
 	if character == "" {
 		if task.UserID != 0 || strings.Contains(strings.ToLower(task.ProducerID), "telegram") {
-			character = "TG下载bot"
+			character = "tgbot"
 		} else {
 			character = "未知来源"
 		}
 	}
-	site := source.Site
-	switch strings.ToLower(strings.TrimSuffix(strings.TrimSpace(site), ".com")) {
-	case "x", "twitter":
-		site = "X"
-	case "tiktok":
-		site = "TikTok"
-	case "instagram":
-		site = "INS"
-	}
+	site := notifyfmt.PlatformName(source.Site)
 	action := strings.TrimSpace(summary)
 	for _, stage := range []struct{ from, to string }{
 		{"录制文件已完成，开始交付", "开始转发"},
@@ -204,13 +196,13 @@ func taskEventMessageWithResolver(task tasks.Task, summary string, resolve func(
 			action = stage.to
 			if strings.Contains(stage.from, "失败") || strings.Contains(stage.from, "不确定") {
 				if remainder != "" {
-					action += "：" + truncateError(remainder, 120)
+					action += "：" + compactErrorSummary(remainder, 120)
 				}
 			}
 			break
 		}
 	}
-	return notifyfmt.Stage(character, site, action, "任务编号："+task.ID, time.Now())
+	return notifyfmt.TaskStage(character, site, action, task.ID, time.Now())
 }
 
 // Downloader is the subset of download.Downloader that Worker needs.
@@ -323,7 +315,7 @@ func (w *Worker) ProcessForward(ctx context.Context, task *tasks.Task) error {
 		result.Files = append(result.Files, download.FileResult{Path: path})
 	}
 	if len(task.MediaPaths) > 0 {
-		w.dispatchEvent(ctx, "recording.completed", w.taskEventMessage(*task, "录制文件已完成，开始交付"))
+		w.dispatchTaskEvent(ctx, "recording.completed", *task, "录制文件已完成，开始交付")
 	}
 	warning, err := w.deliverResult(ctx, task, result, task.MediaPaths, task.Text, "开始转发本地文件", "转发完成", "转发失败")
 	if err != nil {
@@ -993,7 +985,7 @@ func (w *Worker) deliverResult(ctx context.Context, task *tasks.Task, result dow
 			return "", errTaskCanceled
 		}
 		if !silentSocialTask(*task) {
-			w.dispatchEvent(ctx, "delivery.started", w.taskEventMessage(*task, fmt.Sprintf("开始交付到 %s", platform)))
+			w.dispatchTaskEvent(ctx, "delivery.started", *task, fmt.Sprintf("开始交付到 %s", platform))
 		}
 
 		deliveryCtx := w.observeExecution(ctx, task, "delivery", delivery)
@@ -1155,7 +1147,7 @@ func (w *Worker) deliverResult(ctx context.Context, task *tasks.Task, result dow
 				if platform == tasks.PlatformTelegram && failurePrefix != "" && w.notifier != nil && w.events == nil {
 					_ = w.notifier.SendText(ctx, delivery.Target, failurePrefix+": "+deliveryErr.Error())
 				}
-				w.dispatchEvent(ctx, "delivery."+string(platform)+".uncertain", w.taskEventMessage(*task, fmt.Sprintf("%s 交付结果不确定，需要人工确认：%v", platform, deliveryErr)))
+				w.dispatchTaskEvent(ctx, "delivery."+string(platform)+".uncertain", *task, fmt.Sprintf("%s 交付结果不确定，需要人工确认：%v", platform, deliveryErr))
 				continue
 			}
 			delivery.Status = tasks.DeliveryFailed
@@ -1170,7 +1162,7 @@ func (w *Worker) deliverResult(ctx context.Context, task *tasks.Task, result dow
 			if platform == tasks.PlatformTelegram && failurePrefix != "" && w.notifier != nil && w.events == nil {
 				_ = w.notifier.SendText(ctx, delivery.Target, failurePrefix+": "+deliveryErr.Error())
 			}
-			w.dispatchEvent(ctx, "delivery."+string(platform)+".failed", w.taskEventMessage(*task, fmt.Sprintf("%s 交付失败：%v", platform, deliveryErr)))
+			w.dispatchTaskEvent(ctx, "delivery."+string(platform)+".failed", *task, fmt.Sprintf("%s 交付失败：%v", platform, deliveryErr))
 			w.observeDelivery(*task, *delivery, false)
 			continue
 		}
@@ -1196,7 +1188,7 @@ func (w *Worker) deliverResult(ctx context.Context, task *tasks.Task, result dow
 			_ = w.notifier.SendText(ctx, delivery.Target, completeMessage)
 		}
 		if !silentSocialTask(*task) {
-			w.dispatchEvent(ctx, "delivery."+string(platform)+".completed", w.taskEventMessage(*task, fmt.Sprintf("%s 交付完成", platform)))
+			w.dispatchTaskEvent(ctx, "delivery."+string(platform)+".completed", *task, fmt.Sprintf("%s 交付完成", platform))
 		}
 		w.observeDelivery(*task, *delivery, true)
 	}
@@ -1264,6 +1256,32 @@ func sanitizeUploadSegment(s string) string {
 	return s
 }
 
+func isTelegramBotTask(task tasks.Task) bool {
+	return task.UserID != 0 || strings.Contains(strings.ToLower(task.ProducerID), "telegram")
+}
+
+func normalizeUploadPlatform(site, caption, contentID string) string {
+	key := strings.ToLower(strings.TrimSpace(site))
+	key = strings.TrimPrefix(key, "www.")
+	key = strings.TrimSuffix(key, ".com")
+	switch key {
+	case "twitter", "x":
+		return "x"
+	case "tiktok":
+		return "tiktok"
+	case "instagram":
+		if strings.Contains(caption, "#ins快拍") || strings.Contains(strings.ToLower(caption), "/stories/") || strings.Contains(strings.ToLower(contentID), "story") {
+			return "ig-story"
+		}
+		return "ig"
+	default:
+		if platform := sanitizeUploadSegment(key); platform != "" {
+			return platform
+		}
+		return "media"
+	}
+}
+
 func buildSocialUploadFilename(task tasks.Task, caption, rawPath string, index int) string {
 	person := ""
 	for _, d := range task.Deliveries {
@@ -1275,27 +1293,16 @@ func buildSocialUploadFilename(task tasks.Task, caption, rawPath string, index i
 	if person == "" {
 		person = sanitizeUploadSegment(strings.TrimPrefix(task.Source.Account, "@"))
 	}
-	if person == "" {
-		person = sanitizeUploadSegment(task.Source.Site)
+	site := strings.TrimSpace(task.Source.Site)
+	if site == "" {
+		site = task.RoutingSource().Site
 	}
-	if person == "" {
-		person = "media"
-	}
-
-	platform := strings.ToLower(strings.TrimSpace(task.Source.Site))
-	switch platform {
-	case "twitter", "x":
-		platform = "x"
-	case "instagram":
-		if strings.Contains(caption, "#ins快拍") || strings.Contains(strings.ToLower(caption), "/stories/") || strings.Contains(strings.ToLower(task.Source.ContentID), "story") {
-			platform = "ig-story"
+	platform := normalizeUploadPlatform(site, caption, task.Source.ContentID)
+	if person == "" || strings.EqualFold(sanitizeUploadSegment(person), platform) {
+		if isTelegramBotTask(task) && !strings.EqualFold(platform, "tgbot") {
+			person = "tgbot"
 		} else {
-			platform = "ig"
-		}
-	default:
-		platform = sanitizeUploadSegment(platform)
-		if platform == "" {
-			platform = "media"
+			person = "media"
 		}
 	}
 
@@ -1519,6 +1526,33 @@ func (w *Worker) sendTaskProgress(ctx context.Context, task tasks.Task, target t
 	}
 }
 
+// isPrivateTelegramTask reports whether the task originated from a private
+// Telegram chat that should receive a streaming status card for its own task.
+func isPrivateTelegramTask(task tasks.Task) bool {
+	if task.UserID != 0 {
+		return true
+	}
+	return task.Target.Kind == tasks.PeerUser && task.Target.ID != 0 && !task.Target.IsSelf
+}
+
+// sendPrivateTaskProgress forwards one already-formatted status card update to
+// the requesting private chat. Management-channel event dispatch is separate;
+// this closes the loop for manual /get and /tag requests.
+func (w *Worker) sendPrivateTaskProgress(ctx context.Context, task tasks.Task, message string) {
+	if w.notifier == nil || w.events == nil || !isPrivateTelegramTask(task) || silentSocialTask(task) || task.Target.Empty() {
+		return
+	}
+	if err := w.notifier.SendProgress(ctx, task.Target, message); err != nil {
+		log.Printf("send private task progress task=%s failed: %v", task.ID, err)
+	}
+}
+
+func (w *Worker) dispatchTaskEvent(ctx context.Context, eventType string, task tasks.Task, summary string) {
+	message := w.taskEventMessage(task, summary)
+	w.dispatchEvent(ctx, eventType, message)
+	w.sendPrivateTaskProgress(ctx, task, message)
+}
+
 func (w *Worker) sendProgressToActiveDeliveries(ctx context.Context, task tasks.Task, message string) {
 	if w.notifier == nil || w.events != nil {
 		return
@@ -1604,7 +1638,7 @@ func (w *Worker) handleTask(ctx context.Context, task tasks.Task) {
 	w.recordTask(task, nil)
 	w.sendProgressToActiveDeliveries(ctx, task, "任务开始执行")
 	if !silentSocialTask(task) {
-		w.dispatchEvent(ctx, "download.start", w.taskEventMessage(task, "下载开始"))
+		w.dispatchTaskEvent(ctx, "download.start", task, "下载开始")
 	}
 
 	progressCtx, stopProgress := context.WithCancel(ctx)
@@ -1633,7 +1667,7 @@ func (w *Worker) handleTask(ctx context.Context, task tasks.Task) {
 		if w.maybeRetryDownload(ctx, task, err) {
 			return
 		}
-		w.dispatchEvent(ctx, "download.failed", w.taskEventMessage(task, "下载失败"))
+		w.dispatchTaskEvent(ctx, "download.failed", task, "下载失败："+compactErrorSummary(err.Error(), 120))
 		if w.events == nil {
 			w.sendTextToActiveDeliveries(ctx, task, "任务失败: "+err.Error())
 		}
@@ -1649,7 +1683,7 @@ func (w *Worker) handleTask(ctx context.Context, task tasks.Task) {
 	keepTaskTemp = len(artifactPaths) > 0
 
 	if !silentSocialTask(task) {
-		w.dispatchEvent(ctx, "download.complete", w.taskEventMessage(task, "下载完成"))
+		w.dispatchTaskEvent(ctx, "download.complete", task, "下载完成")
 	}
 	task.Status = tasks.StatusUploading
 	task.UpdatedAt = time.Now().UTC()
@@ -1747,15 +1781,16 @@ func (w *Worker) maybeRetryDownload(ctx context.Context, task tasks.Task, err er
 	_ = w.recent.Upsert(task)
 	w.recordTask(task, nil)
 	delay := w.retryDelay + time.Duration(rand.Int63n(int64(w.retryDelay)))
-	retryMessage := fmt.Sprintf("下载失败，%d 秒后第 %d/%d 次重试: %s",
-		delay/time.Second, task.RetryCount, w.maxDownloadRetries, truncateError(err.Error(), 120))
+	retryMessage := fmt.Sprintf("下载重试（第 %d/%d 次，%d 秒后）：%s",
+		task.RetryCount, w.maxDownloadRetries, delay/time.Second, compactErrorSummary(err.Error(), 120))
 	if silentSocialTask(task) {
-		w.dispatchEvent(ctx, "download.failed", w.taskEventMessage(task, "下载失败："+truncateError(err.Error(), 120)))
+		w.dispatchTaskEvent(ctx, "download.failed", task, "下载失败："+compactErrorSummary(err.Error(), 120))
 		if w.events == nil {
 			w.sendTextToActiveDeliveries(ctx, task, retryMessage)
 		}
 	} else {
 		w.sendProgressToActiveDeliveries(ctx, task, retryMessage)
+		w.sendPrivateTaskProgress(ctx, task, w.taskEventMessage(task, retryMessage))
 	}
 
 	if w.scheduler != nil {
@@ -1809,6 +1844,10 @@ func truncateError(s string, max int) string {
 		return s
 	}
 	return s[:max] + "..."
+}
+
+func compactErrorSummary(s string, max int) string {
+	return truncateError(strings.Join(strings.Fields(s), " "), max)
 }
 
 func (w *Worker) handleForwardTask(ctx context.Context, task tasks.Task) {
@@ -1878,6 +1917,9 @@ func (w *Worker) sendDownloadProgress(ctx context.Context, task tasks.Task, last
 	bar := "[" + strings.Repeat("#", filled) + strings.Repeat(".", barWidth-filled) + "]"
 	msg := fmt.Sprintf("下载进度 %s %.1f MB", bar, float64(size)/(1024*1024))
 	w.sendProgressToActiveDeliveries(ctx, task, msg)
+	if w.events != nil {
+		w.sendPrivateTaskProgress(ctx, task, w.taskEventMessage(task, msg))
+	}
 }
 
 func dirSize(root string) (int64, error) {
@@ -2320,22 +2362,21 @@ func (w *Worker) sendOriginalVideoDocument(ctx context.Context, task tasks.Task,
 	return w.notifier.SendDocument(ctx, task.Target, docPath, w.protectContent)
 }
 
+func isPlaceholderMediaBase(base string) bool {
+	lower := strings.ToLower(strings.TrimSpace(base))
+	switch lower {
+	case "", "none", "null", "source", "tmp", "temp":
+		return true
+	}
+	return strings.HasPrefix(lower, "none_") || strings.HasPrefix(lower, "source_") ||
+		strings.HasPrefix(lower, "tmp_") || strings.HasPrefix(lower, "temp_")
+}
+
 func buildDirectMediaCaption(task tasks.Task, path string) string {
 	source := task.RoutingSource()
-	site := strings.TrimSpace(source.Site)
-	switch strings.ToLower(strings.TrimSuffix(site, ".com")) {
-	case "tiktok":
-		site = "TikTok"
-	case "instagram":
-		site = "INS"
-	case "x", "twitter":
-		site = "X"
-	}
+	site := notifyfmt.PlatformName(source.Site)
 	var lines []string
 	var tags []string
-	if site != "" {
-		tags = append(tags, "#"+sanitizeUploadSegment(site))
-	}
 	person := sanitizeUploadSegment(strings.TrimPrefix(source.Account, "@"))
 	for _, d := range task.Deliveries {
 		if name := sanitizeUploadSegment(d.SourceDisplayName); name != "" {
@@ -2345,14 +2386,19 @@ func buildDirectMediaCaption(task tasks.Task, path string) string {
 	}
 	if person != "" {
 		tags = append(tags, "#"+person)
-	} else if task.UserID != 0 || strings.Contains(strings.ToLower(task.ProducerID), "telegram") {
-		tags = append(tags, "#TG下载bot")
+	} else if isTelegramBotTask(task) {
+		tags = append(tags, "#tgbot")
+	}
+	if site != "" {
+		if tag := sanitizeUploadSegment(site); tag != "" {
+			tags = append(tags, "#"+tag)
+		}
 	}
 	if len(tags) > 0 {
 		lines = append(lines, strings.Join(tags, " "))
 	}
 	base := strings.TrimSpace(strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)))
-	if lower := strings.ToLower(base); base != "" && !strings.HasPrefix(lower, "none_") && lower != "none" {
+	if !isPlaceholderMediaBase(base) {
 		lines = append(lines, base)
 	}
 	src := strings.TrimSpace(task.URL)

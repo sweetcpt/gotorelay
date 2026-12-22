@@ -38,29 +38,37 @@ func botNotificationChatID(target tasks.Target, token, account string, bot bool)
 }
 
 func sendBotNotification(ctx context.Context, client *http.Client, token string, chatID int64, text string) error {
+	_, err := sendBotNotificationMessage(ctx, client, token, chatID, text)
+	return err
+}
+
+func sendBotNotificationMessage(ctx context.Context, client *http.Client, token string, chatID int64, text string) (int64, error) {
 	if err := ctx.Err(); err != nil {
-		return textNotSent{cause: err}
+		return 0, textNotSent{cause: err}
 	}
-	body, err := json.Marshal(struct {
-		ChatID int64  `json:"chat_id"`
-		Text   string `json:"text"`
-	}{chatID, text})
+	payloadText, parseMode := botNotificationHTML(text)
+	payload := struct {
+		ChatID    int64  `json:"chat_id"`
+		Text      string `json:"text"`
+		ParseMode string `json:"parse_mode,omitempty"`
+	}{ChatID: chatID, Text: payloadText, ParseMode: parseMode}
+	body, err := json.Marshal(payload)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.telegram.org/bot"+token+"/sendMessage", bytes.NewReader(body))
 	if err != nil {
-		return errors.New("cannot construct Telegram Bot API notification")
+		return 0, errors.New("cannot construct Telegram Bot API notification")
 	}
 	request.Header.Set("Content-Type", "application/json")
 	response, err := client.Do(request)
 	if err != nil {
 		// Transport errors may include the secret in the request URL.
-		return errors.New("Telegram Bot API notification outcome is uncertain")
+		return 0, errors.New("Telegram Bot API notification outcome is uncertain")
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("Telegram Bot API notification returned HTTP %d", response.StatusCode)
+		return 0, fmt.Errorf("Telegram Bot API notification returned HTTP %d", response.StatusCode)
 	}
 	var receipt struct {
 		OK     bool `json:"ok"`
@@ -73,7 +81,91 @@ func sendBotNotification(ctx context.Context, client *http.Client, token string,
 	}
 	if err := media.DecodeAPIResponse(response.Body, &receipt); err != nil ||
 		!receipt.OK || receipt.Result.MessageID <= 0 || receipt.Result.Chat.ID != chatID {
-		return errors.New("Telegram Bot API notification has no matching message receipt")
+		return 0, errors.New("Telegram Bot API notification has no matching message receipt")
 	}
-	return nil
+	return receipt.Result.MessageID, nil
+}
+
+func editBotNotification(ctx context.Context, client *http.Client, token string, chatID, messageID int64, text string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, textNotSent{cause: err}
+	}
+	payloadText, parseMode := botNotificationHTML(text)
+	payload := struct {
+		ChatID    int64  `json:"chat_id"`
+		MessageID int64  `json:"message_id"`
+		Text      string `json:"text"`
+		ParseMode string `json:"parse_mode,omitempty"`
+	}{ChatID: chatID, MessageID: messageID, Text: payloadText, ParseMode: parseMode}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return false, err
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.telegram.org/bot"+token+"/editMessageText", bytes.NewReader(body))
+	if err != nil {
+		return false, errors.New("cannot construct Telegram Bot API edit request")
+	}
+	request.Header.Set("Content-Type", "application/json")
+	response, err := client.Do(request)
+	if err != nil {
+		return false, errors.New("Telegram Bot API edit outcome is uncertain")
+	}
+	defer response.Body.Close()
+	var receipt struct {
+		OK          bool   `json:"ok"`
+		Description string `json:"description"`
+		Result      struct {
+			MessageID int64 `json:"message_id"`
+			Chat      struct {
+				ID int64 `json:"id"`
+			} `json:"chat"`
+		} `json:"result"`
+	}
+	decodeErr := media.DecodeAPIResponse(response.Body, &receipt)
+	if response.StatusCode == http.StatusBadRequest && strings.Contains(strings.ToLower(receipt.Description), "not modified") {
+		return true, nil
+	}
+	if response.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("Telegram Bot API edit returned HTTP %d", response.StatusCode)
+	}
+	if decodeErr != nil || !receipt.OK || (receipt.Result.MessageID > 0 && receipt.Result.MessageID != messageID) ||
+		(receipt.Result.Chat.ID != 0 && receipt.Result.Chat.ID != chatID) {
+		return false, errors.New("Telegram Bot API edit has no matching message receipt")
+	}
+	return false, nil
+}
+
+func botNotificationHTML(text string) (string, string) {
+	if !strings.Contains(text, "<code>") {
+		return text, ""
+	}
+	var out strings.Builder
+	rest := text
+	for {
+		start := strings.Index(rest, "<code>")
+		if start < 0 {
+			out.WriteString(escapeBotHTML(rest))
+			break
+		}
+		out.WriteString(escapeBotHTML(rest[:start]))
+		rest = rest[start+len("<code>"):]
+		end := strings.Index(rest, "</code>")
+		if end < 0 {
+			out.WriteString("<code>")
+			out.WriteString(escapeBotHTML(rest))
+			break
+		}
+		out.WriteString("<code>")
+		out.WriteString(escapeBotHTML(rest[:end]))
+		out.WriteString("</code>")
+		rest = rest[end+len("</code>"):]
+	}
+	return out.String(), "HTML"
+}
+
+func escapeBotHTML(value string) string {
+	value = strings.ReplaceAll(value, "&", "&amp;")
+	value = strings.ReplaceAll(value, "<", "&lt;")
+	value = strings.ReplaceAll(value, ">", "&gt;")
+	return value
 }
