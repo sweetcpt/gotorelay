@@ -9,7 +9,7 @@ Go 核心 GotoBot 管理内容来源、下载队列、逐目标回执与 WebUI�
 | 功能 | 说明 |
 | --- | --- |
 | 下载与投递 | 按来源设置下载优先级，按目标独立设置上传优先级 |
-| 多平台 | Telegram、B 站、AcFun，以及按工作流配置的 OpenList 或 WebDAV |
+| 多平台 | Telegram、B 站、AcFun，以及按工作流配置的 OpenList 或 WebDAV；Telegram 手动重发已完成链接会重新下载最新源 |
 | Instagram | 发现与下载共用会话状态，支持多个授权账号及暂停恢复 |
 | 管理面板 | 查看任务、编辑来源绑定及交付规则，按目标核对回执 |
 

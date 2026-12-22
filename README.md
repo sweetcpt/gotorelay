@@ -10,7 +10,7 @@ GotoBot manages native social discovery, recording, downloads, SQLite queues, de
 | --- | --- |
 | Source monitoring | X, Instagram, YouTube, and configured LINK sources |
 | Live recording | SHOWROOM and optional Streamlink recording |
-| Telegram delivery | Route collected posts and recordings to configured chats and channels |
+| Telegram delivery | Route collected posts and recordings to configured chats and channels; manual resends of completed links re-download from source |
 | Publishing and storage | Bilibili, AcFun, and configured OpenList or WebDAV workflows |
 | Transfer priorities | Order downloads by source and uploads by destination |
 | Instagram sessions | Coordinate multiple authorized accounts across discovery and downloads |

@@ -49,18 +49,11 @@ func (s *Store) CreateOrGetRuntimeRecord(record tasks.Record) (tasks.Record, boo
 	if err := prepareRuntimeIdentity(&record); err != nil {
 		return tasks.Record{}, false, err
 	}
-	var existingID, fingerprint string
-	err = tx.QueryRowContext(ctx, `SELECT id,request_fingerprint FROM tasks WHERE dedupe_key=?`, record.DedupeKey).Scan(&existingID, &fingerprint)
-	if err == nil {
-		if fingerprint != record.RequestFingerprint {
-			return tasks.Record{}, false, tasks.ErrIdempotencyConflict
-		}
-		existing, ok, loadErr := loadRuntimeRecord(ctx, tx, existingID)
-		return existing, ok, loadErr
+	existing, found, err := resolveRuntimeDedupe(ctx, tx, record)
+	if err != nil || found {
+		return existing, found, err
 	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return tasks.Record{}, false, err
-	}
+	var fingerprint string
 	err = tx.QueryRowContext(ctx, `SELECT request_fingerprint FROM tasks WHERE id=?`, record.ID).Scan(&fingerprint)
 	if err == nil {
 		return tasks.Record{}, false, tasks.ErrIdempotencyConflict
@@ -93,17 +86,9 @@ func (s *Store) CreateOrGetAndAcceptRuntimeRecord(record tasks.Record, accept fu
 	if err := prepareRuntimeIdentity(&record); err != nil {
 		return tasks.Record{}, false, err
 	}
-	var existingID, fingerprint string
-	err = tx.QueryRowContext(ctx, `SELECT id,request_fingerprint FROM tasks WHERE dedupe_key=?`, record.DedupeKey).Scan(&existingID, &fingerprint)
-	if err == nil {
-		if fingerprint != record.RequestFingerprint {
-			return tasks.Record{}, false, tasks.ErrIdempotencyConflict
-		}
-		existing, ok, loadErr := loadRuntimeRecord(ctx, tx, existingID)
-		return existing, ok, loadErr
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return tasks.Record{}, false, err
+	existing, found, err := resolveRuntimeDedupe(ctx, tx, record)
+	if err != nil || found {
+		return existing, found, err
 	}
 	if err := persistRuntimeRecord(ctx, tx, record, true); err != nil {
 		return tasks.Record{}, false, err
@@ -1316,6 +1301,31 @@ func boolInt(value bool) int {
 		return 1
 	}
 	return 0
+}
+
+func resolveRuntimeDedupe(ctx context.Context, tx *sql.Tx, record tasks.Record) (tasks.Record, bool, error) {
+	var existingID, fingerprint string
+	err := tx.QueryRowContext(ctx, `SELECT id,request_fingerprint FROM tasks WHERE dedupe_key=?`, record.DedupeKey).Scan(&existingID, &fingerprint)
+	if errors.Is(err, sql.ErrNoRows) {
+		return tasks.Record{}, false, nil
+	}
+	if err != nil {
+		return tasks.Record{}, false, err
+	}
+	existing, ok, loadErr := loadRuntimeRecord(ctx, tx, existingID)
+	if loadErr != nil || !ok {
+		return existing, ok, loadErr
+	}
+	if tasks.AllowsManualRedownload(existing, record, time.Now().UTC()) {
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET dedupe_key=? WHERE id=?`, "history:"+existing.ID+":"+record.DedupeKey, existing.ID); err != nil {
+			return tasks.Record{}, false, err
+		}
+		return tasks.Record{}, false, nil
+	}
+	if fingerprint != record.RequestFingerprint {
+		return tasks.Record{}, false, tasks.ErrIdempotencyConflict
+	}
+	return existing, true, nil
 }
 
 func prepareRuntimeIdentity(record *tasks.Record) error {

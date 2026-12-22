@@ -197,7 +197,16 @@ func (l *Ledger) findExistingLocked(record Record, now time.Time) (Record, bool,
 	}
 	if record.DedupeKey != "" {
 		for _, existing := range l.records {
-			if existing.DedupeKey == record.DedupeKey && blocksNewDedupe(existing, now) {
+			if existing.DedupeKey != record.DedupeKey {
+				continue
+			}
+			var blocked bool
+			if strings.TrimSpace(record.Entry) == "telegram" || strings.TrimSpace(existing.Entry) == "telegram" {
+				blocked = !AllowsManualRedownload(existing, record, now)
+			} else {
+				blocked = blocksNewDedupe(existing, now)
+			}
+			if blocked {
 				if fingerprintsConflict(existing, record) {
 					return Record{}, false, ErrIdempotencyConflict
 				}
@@ -219,16 +228,49 @@ func blocksNewDedupe(record Record, now time.Time) bool {
 	}
 	// A producer's explicit idempotency key remains reserved for the lifetime
 	// of its ledger record, including after cleanup or a pre-upload failure.
-	if strings.TrimSpace(record.Task.ProducerID) != "" && strings.TrimSpace(record.Task.ExternalKey) != "" {
+	if strings.TrimSpace(record.Task.ProducerID) != "" || strings.TrimSpace(record.Task.ExternalKey) != "" {
 		return true
 	}
 	if record.Status == StatusCleaned {
 		return false
 	}
-	if record.Status == StatusFailed && !record.Retryable(now) {
+	if record.Status == StatusFailed && !record.Retryable(now) && record.SuccessfulDeliveryCount() == 0 {
 		return false
 	}
 	return true
+}
+
+// AllowsManualRedownload reports whether a fresh manual Telegram single-link
+// download request (KindGet) may bypass dedupe against an existing record.
+// It keeps active executions, uncertain/partial-success/retryable failures,
+// canceled tasks, non-KindGet entries (e.g. KindTag), and any task carrying
+// ProducerID or ExternalKey strictly deduplicated.
+func AllowsManualRedownload(existing, incoming Record, now time.Time) bool {
+	if strings.TrimSpace(incoming.Entry) != "telegram" || strings.TrimSpace(existing.Entry) != "telegram" {
+		return false
+	}
+	if existing.Task.Kind != KindGet || incoming.Task.Kind != KindGet {
+		return false
+	}
+	if strings.TrimSpace(incoming.Task.ProducerID) != "" || strings.TrimSpace(incoming.Task.ExternalKey) != "" {
+		return false
+	}
+	if strings.TrimSpace(existing.Task.ProducerID) != "" || strings.TrimSpace(existing.Task.ExternalKey) != "" {
+		return false
+	}
+	if existing.UncertainDeliveryCount() > 0 || existing.queueExecutionActive(now) {
+		return false
+	}
+	switch existing.Status {
+	case StatusDone, StatusCleaned:
+		return existing.Terminal() && existing.FailedDeliveryCount() == 0
+	case StatusCleanupPending:
+		return existing.PendingDeliveryCount() == 0 && existing.FailedDeliveryCount() == 0
+	case StatusFailed:
+		return existing.FailedBeforeDelivery()
+	default:
+		return false
+	}
 }
 
 // CreateOrGetAndAccept persists a new record and invokes accept while the

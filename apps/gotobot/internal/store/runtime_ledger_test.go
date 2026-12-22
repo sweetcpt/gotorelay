@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -897,5 +898,322 @@ func TestSQLiteLedgerRecoverQuarantinesUncertainCompletedWithoutRebuildingArtifa
 	}
 	if t3, a3, d3 := snap(sRestart); !same(t3, t1) || !same(a3, a1) || !same(d3, d1) {
 		t.Fatal("restart recover mutated ledger")
+	}
+}
+
+func TestSQLiteManualTelegramAllowsRedownloadAfterTerminal(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, filepath.Join(t.TempDir(), "runtime.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	now := time.Now().UTC()
+	target := tasks.Target{Kind: tasks.PeerChannel, ID: 8}
+	makeRecord := func(id, entry, producer, externalKey string) tasks.Record {
+		rec := tasks.RecordForTask(tasks.Task{
+			ID:          id,
+			Kind:        tasks.KindGet,
+			ChatID:      target.ID,
+			Target:      target,
+			URL:         "https://www.tiktok.com/@demo/video/7712432273982868757",
+			ProducerID:  producer,
+			ExternalKey: externalKey,
+			Status:      tasks.StatusPending,
+			CreatedAt:   now,
+			UpdatedAt:   now,
+			Deliveries: []tasks.Delivery{{
+				TargetID: "telegram:8",
+				Platform: tasks.PlatformTelegram,
+				Target:   target,
+				Required: true,
+				Status:   tasks.DeliveryPending,
+			}},
+		}, entry, true)
+		return rec
+	}
+
+	first := makeRecord("tg-1", "telegram", "", "")
+	if _, existing, err := s.CreateOrGetRuntimeRecord(first); err != nil || existing {
+		t.Fatalf("first create = existing:%v err:%v", existing, err)
+	}
+	// While still pending/active, duplicate enqueue must be blocked.
+	dupActive := makeRecord("tg-dup-active", "telegram", "", "")
+	if got, existing, err := s.CreateOrGetRuntimeRecord(dupActive); err != nil || !existing || got.ID != first.ID {
+		t.Fatalf("active dup = id:%s existing:%v err:%v", got.ID, existing, err)
+	}
+
+	// Mark first record done and completed with succeeded delivery.
+	if _, err := s.UpdateRuntimeRecord(first.ID, func(r *tasks.Record) error {
+		r.Status = tasks.StatusDone
+		r.Task.Status = tasks.StatusDone
+		r.Queue.State = tasks.QueueCompleted
+		r.Deliveries[0].Status = tasks.DeliverySuccess
+		r.Deliveries[0].ExternalID = "msg-1"
+		r.Deliveries[0].ReceiptVerifiedAt = now
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// After terminal completion, manual telegram re-download is allowed.
+	second := makeRecord("tg-2", "telegram", "", "")
+	if got, existing, err := s.CreateOrGetRuntimeRecord(second); err != nil || existing || got.ID != second.ID {
+		t.Fatalf("redownload after done = id:%s existing:%v err:%v", got.ID, existing, err)
+	}
+
+	// Updating the retired first record through janitor cleanup states must not
+	// hit a UNIQUE conflict or block later manual resends.
+	if _, err := s.UpdateRuntimeRecord(first.ID, func(r *tasks.Record) error {
+		r.Status = tasks.StatusCleanupPending
+		r.Task.Status = tasks.StatusCleanupPending
+		return nil
+	}); err != nil {
+		t.Fatalf("save retired first as cleanup_pending failed: %v", err)
+	}
+	if _, err := s.UpdateRuntimeRecord(second.ID, func(r *tasks.Record) error {
+		r.Status = tasks.StatusDone
+		r.Task.Status = tasks.StatusDone
+		r.Queue.State = tasks.QueueCompleted
+		r.Deliveries[0].Status = tasks.DeliverySuccess
+		r.Deliveries[0].ExternalID = "msg-2"
+		r.Deliveries[0].ReceiptVerifiedAt = now
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	third := makeRecord("tg-3", "telegram", "", "")
+	if got, existing, err := s.CreateOrGetRuntimeRecord(third); err != nil || existing || got.ID != third.ID {
+		t.Fatalf("redownload after retired cleanup_pending = id:%s existing:%v err:%v", got.ID, existing, err)
+	}
+	if _, err := s.UpdateRuntimeRecord(first.ID, func(r *tasks.Record) error {
+		r.Status = tasks.StatusCleaned
+		r.Task.Status = tasks.StatusCleaned
+		return nil
+	}); err != nil {
+		t.Fatalf("save retired first as cleaned failed: %v", err)
+	}
+
+	// Automated producer task must remain idempotent even after completion.
+	prod1 := makeRecord("prod-1", "showroom", "showroom", "room-1:file.mp4")
+	if _, existing, err := s.CreateOrGetRuntimeRecord(prod1); err != nil || existing {
+		t.Fatalf("prod1 create = existing:%v err:%v", existing, err)
+	}
+	if _, err := s.UpdateRuntimeRecord(prod1.ID, func(r *tasks.Record) error {
+		r.Status = tasks.StatusDone
+		r.Task.Status = tasks.StatusDone
+		r.Queue.State = tasks.QueueCompleted
+		r.Deliveries[0].Status = tasks.DeliverySuccess
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	prod2 := makeRecord("prod-2", "showroom", "showroom", "room-1:file.mp4")
+	if got, existing, err := s.CreateOrGetRuntimeRecord(prod2); err != nil || !existing || got.ID != prod1.ID {
+		t.Fatalf("prod dup after done = id:%s existing:%v err:%v", got.ID, existing, err)
+	}
+}
+
+func TestSQLiteManualTelegramRedownloadConsistencyAndRollback(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, filepath.Join(t.TempDir(), "runtime-consistency.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	now := time.Now().UTC()
+	target := tasks.Target{Kind: tasks.PeerChannel, ID: 8}
+	makeRec := func(id string, kind tasks.Kind, url, producer, extKey string) tasks.Record {
+		return tasks.RecordForTask(tasks.Task{
+			ID:          id,
+			Kind:        kind,
+			ChatID:      target.ID,
+			Target:      target,
+			URL:         url,
+			Site:        "instagram",
+			Tag:         "demo",
+			Count:       2,
+			ProducerID:  producer,
+			ExternalKey: extKey,
+			Status:      tasks.StatusPending,
+			CreatedAt:   now,
+			UpdatedAt:   now,
+			Deliveries: []tasks.Delivery{{
+				TargetID: "telegram:8",
+				Platform: tasks.PlatformTelegram,
+				Target:   target,
+				Required: true,
+				Status:   tasks.DeliveryPending,
+			}},
+		}, "telegram", true)
+	}
+	markDone := func(id string) {
+		t.Helper()
+		if _, err := s.UpdateRuntimeRecord(id, func(r *tasks.Record) error {
+			r.Status = tasks.StatusDone
+			r.Task.Status = tasks.StatusDone
+			r.Queue.State = tasks.QueueCompleted
+			r.Deliveries[0].Status = tasks.DeliverySuccess
+			r.Deliveries[0].ExternalID = "msg-" + id
+			r.Deliveries[0].ReceiptVerifiedAt = now
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Multiple consecutive manual KindGet re-downloads + accept-failure rollback preserves prior dedupe_key.
+	repeatURL := "https://www.tiktok.com/@demo/video/repeat"
+	r1 := makeRec("sq-1", tasks.KindGet, repeatURL, "", "")
+	if _, existing, err := s.CreateOrGetAndAcceptRuntimeRecord(r1, func(tasks.Task) error { return nil }); err != nil || existing {
+		t.Fatalf("sq-1 create = existing:%v err:%v", existing, err)
+	}
+	markDone(r1.ID)
+
+	r2 := makeRec("sq-2", tasks.KindGet, repeatURL, "", "")
+	if _, existing, err := s.CreateOrGetAndAcceptRuntimeRecord(r2, func(tasks.Task) error { return errors.New("queue full") }); err == nil || existing {
+		t.Fatalf("sq-2 expected accept error, got existing:%v err:%v", existing, err)
+	}
+	if _, ok, err := s.GetRuntimeRecord(r2.ID); err != nil || ok {
+		t.Fatalf("rolled-back sq-2 should not exist, ok=%v err=%v", ok, err)
+	}
+	r1AfterRollback, ok, err := s.GetRuntimeRecord(r1.ID)
+	if err != nil || !ok || strings.HasPrefix(r1AfterRollback.DedupeKey, "history:") {
+		t.Fatalf("rollback must preserve sq-1 dedupe_key, got %q ok=%v err=%v", r1AfterRollback.DedupeKey, ok, err)
+	}
+
+	if got, existing, err := s.CreateOrGetAndAcceptRuntimeRecord(r2, func(tasks.Task) error { return nil }); err != nil || existing || got.ID != r2.ID {
+		t.Fatalf("sq-2 retry = id:%s existing:%v err:%v", got.ID, existing, err)
+	}
+	markDone(r2.ID)
+
+	r3 := makeRec("sq-3", tasks.KindGet, repeatURL, "", "")
+	if got, existing, err := s.CreateOrGetAndAcceptRuntimeRecord(r3, func(tasks.Task) error { return nil }); err != nil || existing || got.ID != r3.ID {
+		t.Fatalf("sq-3 create = id:%s existing:%v err:%v", got.ID, existing, err)
+	}
+	for _, oldID := range []string{r1.ID, r2.ID} {
+		if _, err := s.UpdateRuntimeRecord(oldID, func(r *tasks.Record) error {
+			r.Status = tasks.StatusCleaned
+			r.Task.Status = tasks.StatusCleaned
+			return nil
+		}); err != nil {
+			t.Fatalf("cleanup update for retired %s failed: %v", oldID, err)
+		}
+	}
+
+	// 2. KindTag under telegram entry must stay deduplicated after done.
+	tag1 := makeRec("tag-1", tasks.KindTag, "", "", "")
+	if _, existing, err := s.CreateOrGetRuntimeRecord(tag1); err != nil || existing {
+		t.Fatalf("tag-1 create = existing:%v err:%v", existing, err)
+	}
+	markDone(tag1.ID)
+	tag2 := makeRec("tag-2", tasks.KindTag, "", "", "")
+	if got, existing, err := s.CreateOrGetRuntimeRecord(tag2); err != nil || !existing || got.ID != tag1.ID {
+		t.Fatalf("KindTag dup must be blocked, got id:%s existing:%v err:%v", got.ID, existing, err)
+	}
+
+	// 3. Single-sided ProducerID or ExternalKey must stay deduplicated even when Entry=telegram.
+	for _, tc := range []struct {
+		id, url, producer, extKey string
+	}{
+		{"only-prod", "https://www.tiktok.com/@demo/video/onlyprod", "showroom", ""},
+		{"only-ext", "https://www.tiktok.com/@demo/video/onlyext", "", "ext-only-1"},
+	} {
+		first := makeRec(tc.id+"-1", tasks.KindGet, tc.url, tc.producer, tc.extKey)
+		if _, existing, err := s.CreateOrGetRuntimeRecord(first); err != nil || existing {
+			t.Fatalf("%s create = existing:%v err:%v", tc.id, existing, err)
+		}
+		markDone(first.ID)
+		dup := makeRec(tc.id+"-2", tasks.KindGet, tc.url, tc.producer, tc.extKey)
+		if got, existing, err := s.CreateOrGetRuntimeRecord(dup); err != nil || !existing || got.ID != first.ID {
+			t.Fatalf("%s dup must be blocked, got id:%s existing:%v err:%v", tc.id, got.ID, existing, err)
+		}
+	}
+
+	// 4. Uncertain delivery and canceled task must stay blocked.
+	unc := makeRec("unc-1", tasks.KindGet, "https://www.tiktok.com/@demo/video/unc", "", "")
+	if _, existing, err := s.CreateOrGetRuntimeRecord(unc); err != nil || existing {
+		t.Fatalf("unc create = existing:%v err:%v", existing, err)
+	}
+	if _, err := s.UpdateRuntimeRecord(unc.ID, func(r *tasks.Record) error {
+		r.Status = tasks.StatusDone
+		r.Task.Status = tasks.StatusDone
+		r.Queue.State = tasks.QueueCompleted
+		r.Deliveries[0].Status = tasks.DeliveryUncertain
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	uncDup := makeRec("unc-2", tasks.KindGet, "https://www.tiktok.com/@demo/video/unc", "", "")
+	if got, existing, err := s.CreateOrGetRuntimeRecord(uncDup); err != nil || !existing || got.ID != unc.ID {
+		t.Fatalf("uncertain dup must be blocked, got id:%s existing:%v err:%v", got.ID, existing, err)
+	}
+
+	can := makeRec("can-1", tasks.KindGet, "https://www.tiktok.com/@demo/video/can", "", "")
+	if _, existing, err := s.CreateOrGetRuntimeRecord(can); err != nil || existing {
+		t.Fatalf("can create = existing:%v err:%v", existing, err)
+	}
+	if _, err := s.UpdateRuntimeRecord(can.ID, func(r *tasks.Record) error {
+		r.Status = tasks.StatusCanceled
+		r.Task.Status = tasks.StatusCanceled
+		r.Queue.State = tasks.QueueCompleted
+		r.Deliveries[0].Status = tasks.DeliverySkipped
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	canDup := makeRec("can-2", tasks.KindGet, "https://www.tiktok.com/@demo/video/can", "", "")
+	if got, existing, err := s.CreateOrGetRuntimeRecord(canDup); err != nil || !existing || got.ID != can.ID {
+		t.Fatalf("canceled dup must be blocked, got id:%s existing:%v err:%v", got.ID, existing, err)
+	}
+
+	// 5. Cleaned KindTag and non-retryable failed KindGet after a delivery attempt must stay blocked.
+	cleanedTag := makeRec("tag-cleaned-1", tasks.KindTag, "", "", "")
+	cleanedTag.Task.Tag = "cleaned-tag"
+	cleanedTag.DedupeKey = tasks.DedupeKey(cleanedTag.Task)
+	cleanedTag.RequestFingerprint = ""
+	if _, existing, err := s.CreateOrGetRuntimeRecord(cleanedTag); err != nil || existing {
+		t.Fatalf("cleanedTag create = existing:%v err:%v", existing, err)
+	}
+	if _, err := s.UpdateRuntimeRecord(cleanedTag.ID, func(r *tasks.Record) error {
+		r.Status = tasks.StatusCleaned
+		r.Task.Status = tasks.StatusCleaned
+		r.Queue.State = tasks.QueueCompleted
+		r.Deliveries[0].Status = tasks.DeliverySuccess
+		r.Deliveries[0].ExternalID = "msg-tag-cleaned"
+		r.Deliveries[0].ReceiptVerifiedAt = now
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cleanedTagDup := makeRec("tag-cleaned-2", tasks.KindTag, "", "", "")
+	cleanedTagDup.Task.Tag = "cleaned-tag"
+	cleanedTagDup.DedupeKey = tasks.DedupeKey(cleanedTagDup.Task)
+	cleanedTagDup.RequestFingerprint = ""
+	if got, existing, err := s.CreateOrGetRuntimeRecord(cleanedTagDup); err != nil || !existing || got.ID != cleanedTag.ID {
+		t.Fatalf("cleaned KindTag dup must be blocked in SQLite, got id:%s existing:%v err:%v", got.ID, existing, err)
+	}
+
+	attemptedFail := makeRec("att-fail-1", tasks.KindGet, "https://www.tiktok.com/@demo/video/attempted-fail", "", "")
+	if _, existing, err := s.CreateOrGetRuntimeRecord(attemptedFail); err != nil || existing {
+		t.Fatalf("attemptedFail create = existing:%v err:%v", existing, err)
+	}
+	if _, err := s.UpdateRuntimeRecord(attemptedFail.ID, func(r *tasks.Record) error {
+		r.Status = tasks.StatusFailed
+		r.Task.Status = tasks.StatusFailed
+		r.Queue.State = tasks.QueueCompleted
+		r.ArtifactPaths = nil
+		r.Deliveries[0].Status = tasks.DeliveryFailed
+		r.Deliveries[0].Attempts = 1
+		r.Deliveries[0].Error = "upload rejected"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	attemptedFailDup := makeRec("att-fail-2", tasks.KindGet, "https://www.tiktok.com/@demo/video/attempted-fail", "", "")
+	if got, existing, err := s.CreateOrGetRuntimeRecord(attemptedFailDup); err != nil || !existing || got.ID != attemptedFail.ID {
+		t.Fatalf("attempted non-retryable failed dup must be blocked in SQLite, got id:%s existing:%v err:%v", got.ID, existing, err)
 	}
 }

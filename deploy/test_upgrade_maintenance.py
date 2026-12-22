@@ -352,7 +352,7 @@ class MaintenanceTest(unittest.TestCase):
         info_output = "path command-line-arguments\n" + "\n".join(
             "build\t" + item for item in (
                 "GOOS=linux", "GOARCH=amd64", "CGO_ENABLED=0",
-                "vcs.modified=false", "vcs.revision=" + baseline["build"]["vcs_revision"],
+                "vcs.modified=" + baseline["build"]["vcs_modified"], "vcs.revision=" + baseline["build"]["vcs_revision"],
                 "vcs.time=" + baseline["build"]["vcs_time"]))
         def go_run(cmd, **kwargs):
             return subprocess.CompletedProcess(cmd, 0,

@@ -2,11 +2,11 @@ package tasks
 
 import (
 	"bytes"
-	"fmt"
-	"strings"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -281,7 +281,6 @@ func TestPrepareRetryResetsOnlyFailedDeliveries(t *testing.T) {
 	}
 }
 
-
 func TestLedgerCompactMarshalAndLegacyIndentedLoadCompatibility(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "task-ledger.json")
 	legacyIndented := `[
@@ -441,4 +440,295 @@ func TestLedgerLiveIndexRollbackAndCrossRecordReferenceGate(t *testing.T) {
 
 func mustRecordNoLock(ledger *Ledger, id string) Record {
 	return ledger.records[id]
+}
+
+func TestAllowsManualRedownloadBoundaries(t *testing.T) {
+	now := time.Now().UTC()
+	target := Target{Kind: PeerChannel, ID: 8}
+	base := func(status Status, kind Kind, producer, extKey string, deliveries []Delivery) Record {
+		rec := RecordForTask(Task{
+			ID:          "existing",
+			Kind:        kind,
+			ChatID:      target.ID,
+			Target:      target,
+			URL:         "https://www.tiktok.com/@demo/video/1",
+			ProducerID:  producer,
+			ExternalKey: extKey,
+			Status:      status,
+			CreatedAt:   now,
+			UpdatedAt:   now,
+			Deliveries:  deliveries,
+		}, "telegram", true)
+		rec.Status = status
+		rec.Task.Status = status
+		rec.Queue.State = QueueCompleted
+		return rec
+	}
+	incoming := func(kind Kind, producer, extKey string) Record {
+		return RecordForTask(Task{
+			ID:          "incoming",
+			Kind:        kind,
+			ChatID:      target.ID,
+			Target:      target,
+			URL:         "https://www.tiktok.com/@demo/video/1",
+			ProducerID:  producer,
+			ExternalKey: extKey,
+			Status:      StatusPending,
+			CreatedAt:   now,
+			UpdatedAt:   now,
+		}, "telegram", true)
+	}
+	succeeded := []Delivery{{TargetID: "tg:8", Platform: PlatformTelegram, Target: target, Required: true, Status: DeliverySuccess, ExternalID: "msg-1", ReceiptVerifiedAt: now}}
+	partialSuccessFailed := []Delivery{
+		{TargetID: "tg:8", Platform: PlatformTelegram, Target: target, Required: true, Status: DeliverySuccess, ExternalID: "msg-1", ReceiptVerifiedAt: now},
+		{TargetID: "bili:1", Platform: PlatformBilibili, Target: target, Required: false, Status: DeliveryFailed, Error: "boom"},
+	}
+	uncertain := []Delivery{{TargetID: "tg:8", Platform: PlatformTelegram, Target: target, Required: true, Status: DeliveryUncertain}}
+	pending := []Delivery{{TargetID: "tg:8", Platform: PlatformTelegram, Target: target, Required: true, Status: DeliveryPending}}
+
+	tests := []struct {
+		name     string
+		existing Record
+		incoming Record
+		want     bool
+	}{
+		{name: "done manual KindGet allowed", existing: base(StatusDone, KindGet, "", "", succeeded), incoming: incoming(KindGet, "", ""), want: true},
+		{name: "cleaned manual KindGet allowed", existing: base(StatusCleaned, KindGet, "", "", succeeded), incoming: incoming(KindGet, "", ""), want: true},
+		{name: "cleanup pending manual KindGet allowed", existing: base(StatusCleanupPending, KindGet, "", "", succeeded), incoming: incoming(KindGet, "", ""), want: true},
+		{name: "cleanup pending with pending delivery blocked", existing: base(StatusCleanupPending, KindGet, "", "", pending), incoming: incoming(KindGet, "", ""), want: false},
+		{name: "cleanup pending with failed delivery blocked", existing: base(StatusCleanupPending, KindGet, "", "", partialSuccessFailed), incoming: incoming(KindGet, "", ""), want: false},
+		{name: "failed before delivery allowed", existing: base(StatusFailed, KindGet, "", "", pending), incoming: incoming(KindGet, "", ""), want: true},
+		{name: "KindTag blocked even when done", existing: base(StatusDone, KindTag, "", "", succeeded), incoming: incoming(KindTag, "", ""), want: false},
+		{name: "existing only ProducerID blocked", existing: base(StatusDone, KindGet, "showroom", "", succeeded), incoming: incoming(KindGet, "", ""), want: false},
+		{name: "existing only ExternalKey blocked", existing: base(StatusDone, KindGet, "", "ext-1", succeeded), incoming: incoming(KindGet, "", ""), want: false},
+		{name: "incoming only ProducerID blocked", existing: base(StatusDone, KindGet, "", "", succeeded), incoming: incoming(KindGet, "showroom", ""), want: false},
+		{name: "incoming only ExternalKey blocked", existing: base(StatusDone, KindGet, "", "", succeeded), incoming: incoming(KindGet, "", "ext-1"), want: false},
+		{name: "canceled blocked", existing: base(StatusCanceled, KindGet, "", "", nil), incoming: incoming(KindGet, "", ""), want: false},
+		{name: "failed with partial success blocked", existing: base(StatusFailed, KindGet, "", "", partialSuccessFailed), incoming: incoming(KindGet, "", ""), want: false},
+		{name: "uncertain delivery blocked", existing: base(StatusDone, KindGet, "", "", uncertain), incoming: incoming(KindGet, "", ""), want: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := AllowsManualRedownload(tc.existing, tc.incoming, now); got != tc.want {
+				t.Fatalf("AllowsManualRedownload() = %t, want %t", got, tc.want)
+			}
+		})
+	}
+
+	// Retryable failure with retained artifact must remain blocked.
+	retryable := base(StatusFailed, KindGet, "", "", []Delivery{
+		{TargetID: "tg:8", Platform: PlatformTelegram, Target: target, Required: true, Status: DeliveryFailed, Error: "temp"},
+	})
+	retryable.ArtifactPaths = []string{"/tmp/video.mp4"}
+	retryable.CleanupAfter = now.Add(5 * time.Minute)
+	if AllowsManualRedownload(retryable, incoming(KindGet, "", ""), now) {
+		t.Fatal("retryable failed record with retained artifact must be blocked")
+	}
+
+	// Active queue execution must remain blocked.
+	running := base(StatusDone, KindGet, "", "", succeeded)
+	running.Queue.State = QueueRunning
+	if AllowsManualRedownload(running, incoming(KindGet, "", ""), now) {
+		t.Fatal("running queue record must be blocked")
+	}
+}
+
+func TestJSONLedgerManualRedownloadConsistency(t *testing.T) {
+	now := time.Now().UTC()
+	target := Target{Kind: PeerChannel, ID: 8}
+	ledger, err := NewLedger(filepath.Join(t.TempDir(), "task-ledger.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	makeRec := func(id string) Record {
+		return RecordForTask(Task{
+			ID:        id,
+			Kind:      KindGet,
+			ChatID:    target.ID,
+			Target:    target,
+			URL:       "https://www.tiktok.com/@demo/video/repeat",
+			Status:    StatusPending,
+			CreatedAt: now,
+			UpdatedAt: now,
+			Deliveries: []Delivery{{
+				TargetID: "telegram:8",
+				Platform: PlatformTelegram,
+				Target:   target,
+				Required: true,
+				Status:   DeliveryPending,
+			}},
+		}, "telegram", true)
+	}
+
+	// 1st -> done -> 2nd -> accept fail rollback -> 2nd retry -> done -> 3rd.
+	for i, id := range []string{"j-1", "j-2", "j-3"} {
+		rec := makeRec(id)
+		if i == 1 {
+			if _, existing, err := ledger.CreateOrGetAndAccept(rec, func(Task) error { return errors.New("queue full") }); err == nil || existing {
+				t.Fatalf("expected accept error for %s, got existing=%t err=%v", id, existing, err)
+			}
+			if _, ok := ledger.Get(id); ok {
+				t.Fatalf("rolled-back task %s persisted in JSON ledger", id)
+			}
+		}
+		got, existing, err := ledger.CreateOrGetAndAccept(rec, func(Task) error { return nil })
+		if err != nil || existing || got.ID != id {
+			t.Fatalf("create %s = id:%s existing:%t err:%v", id, got.ID, existing, err)
+		}
+		if _, err := ledger.Update(id, func(r *Record) {
+			r.Status = StatusDone
+			r.Task.Status = StatusDone
+			r.Queue.State = QueueCompleted
+			r.Deliveries[0].Status = DeliverySuccess
+			r.Deliveries[0].ExternalID = "msg-" + id
+			r.Deliveries[0].ReceiptVerifiedAt = now
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// A completed record entering janitor cleanup must not block later resends.
+	if _, err := ledger.Update("j-1", func(r *Record) {
+		r.Status = StatusCleanupPending
+		r.Task.Status = StatusCleanupPending
+		r.Queue.State = QueueCompleted
+	}); err != nil {
+		t.Fatal(err)
+	}
+	j4 := makeRec("j-4")
+	if got, existing, err := ledger.CreateOrGetAndAccept(j4, func(Task) error { return nil }); err != nil || existing || got.ID != "j-4" {
+		t.Fatalf("resend with cleanup_pending history = id:%s existing:%t err:%v", got.ID, existing, err)
+	}
+	if _, err := ledger.Update("j-4", func(r *Record) {
+		r.Status = StatusDone
+		r.Task.Status = StatusDone
+		r.Queue.State = QueueCompleted
+		r.Deliveries[0].Status = DeliverySuccess
+		r.Deliveries[0].ExternalID = "msg-j-4"
+		r.Deliveries[0].ReceiptVerifiedAt = now
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ledger.Update("j-1", func(r *Record) {
+		r.Status = StatusCleaned
+		r.Task.Status = StatusCleaned
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ledger.Update("j-2", func(r *Record) {
+		r.Status = StatusCleanupPending
+		r.Task.Status = StatusCleanupPending
+	}); err != nil {
+		t.Fatal(err)
+	}
+	j5 := makeRec("j-5")
+	if got, existing, err := ledger.CreateOrGetAndAccept(j5, func(Task) error { return nil }); err != nil || existing || got.ID != "j-5" {
+		t.Fatalf("resend with mixed cleanup history = id:%s existing:%t err:%v", got.ID, existing, err)
+	}
+
+	// Partial success failure must remain blocked in JSON ledger too (matching SQLite).
+	partial := RecordForTask(Task{
+		ID:        "j-partial",
+		Kind:      KindGet,
+		ChatID:    target.ID,
+		Target:    target,
+		URL:       "https://www.tiktok.com/@demo/video/partial",
+		Status:    StatusPending,
+		CreatedAt: now,
+		UpdatedAt: now,
+		Deliveries: []Delivery{
+			{TargetID: "telegram:8", Platform: PlatformTelegram, Target: target, Required: true, Status: DeliveryPending},
+			{TargetID: "bili:1", Platform: PlatformBilibili, Target: target, Required: false, Status: DeliveryPending},
+		},
+	}, "telegram", true)
+	if _, existing, err := ledger.CreateOrGet(partial); err != nil || existing {
+		t.Fatalf("create partial = existing:%t err:%v", existing, err)
+	}
+	if _, err := ledger.Update(partial.ID, func(r *Record) {
+		r.Status = StatusFailed
+		r.Task.Status = StatusFailed
+		r.Queue.State = QueueCompleted
+		r.Deliveries[0].Status = DeliverySuccess
+		r.Deliveries[0].ExternalID = "msg-ok"
+		r.Deliveries[0].ReceiptVerifiedAt = now
+		r.Deliveries[1].Status = DeliveryFailed
+		r.Deliveries[1].Error = "expired"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	partialDup := partial
+	partialDup.ID = "j-partial-dup"
+	if got, existing, err := ledger.CreateOrGet(partialDup); err != nil || !existing || got.ID != partial.ID {
+		t.Fatalf("partial-success failed dup must be blocked, got id:%s existing:%t err:%v", got.ID, existing, err)
+	}
+
+	// Cleaned KindTag under telegram entry must still be blocked via CreateOrGet (matching SQLite).
+	cleanedTag := RecordForTask(Task{
+		ID:        "j-tag-cleaned",
+		Kind:      KindTag,
+		ChatID:    target.ID,
+		Target:    target,
+		Site:      "instagram",
+		Tag:       "cleaned-tag",
+		Count:     2,
+		Status:    StatusPending,
+		CreatedAt: now,
+		UpdatedAt: now,
+		Deliveries: []Delivery{
+			{TargetID: "telegram:8", Platform: PlatformTelegram, Target: target, Required: true, Status: DeliveryPending},
+		},
+	}, "telegram", true)
+	if _, existing, err := ledger.CreateOrGet(cleanedTag); err != nil || existing {
+		t.Fatalf("create cleanedTag = existing:%t err:%v", existing, err)
+	}
+	if _, err := ledger.Update(cleanedTag.ID, func(r *Record) {
+		r.Status = StatusCleaned
+		r.Task.Status = StatusCleaned
+		r.Queue.State = QueueCompleted
+		r.Deliveries[0].Status = DeliverySuccess
+		r.Deliveries[0].ExternalID = "msg-tag-1"
+		r.Deliveries[0].ReceiptVerifiedAt = now
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cleanedTagDup := cleanedTag
+	cleanedTagDup.ID = "j-tag-cleaned-dup"
+	if got, existing, err := ledger.CreateOrGet(cleanedTagDup); err != nil || !existing || got.ID != cleanedTag.ID {
+		t.Fatalf("cleaned KindTag dup must be blocked in JSON ledger, got id:%s existing:%t err:%v", got.ID, existing, err)
+	}
+
+	// Non-retryable failed KindGet after a delivery attempt must remain blocked via CreateOrGet (matching SQLite).
+	attemptedFail := RecordForTask(Task{
+		ID:        "j-attempted-fail",
+		Kind:      KindGet,
+		ChatID:    target.ID,
+		Target:    target,
+		URL:       "https://www.tiktok.com/@demo/video/attempted-fail",
+		Status:    StatusPending,
+		CreatedAt: now,
+		UpdatedAt: now,
+		Deliveries: []Delivery{
+			{TargetID: "telegram:8", Platform: PlatformTelegram, Target: target, Required: true, Status: DeliveryPending},
+		},
+	}, "telegram", true)
+	if _, existing, err := ledger.CreateOrGet(attemptedFail); err != nil || existing {
+		t.Fatalf("create attemptedFail = existing:%t err:%v", existing, err)
+	}
+	if _, err := ledger.Update(attemptedFail.ID, func(r *Record) {
+		r.Status = StatusFailed
+		r.Task.Status = StatusFailed
+		r.Queue.State = QueueCompleted
+		r.ArtifactPaths = nil
+		r.Deliveries[0].Status = DeliveryFailed
+		r.Deliveries[0].Attempts = 1
+		r.Deliveries[0].Error = "upload rejected"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	attemptedFailDup := attemptedFail
+	attemptedFailDup.ID = "j-attempted-fail-dup"
+	if got, existing, err := ledger.CreateOrGet(attemptedFailDup); err != nil || !existing || got.ID != attemptedFail.ID {
+		t.Fatalf("attempted non-retryable failed dup must be blocked in JSON ledger, got id:%s existing:%t err:%v", got.ID, existing, err)
+	}
 }
