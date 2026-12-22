@@ -415,8 +415,10 @@ func TestRealActionE2E(t *testing.T) {
 			if _, e := fmt.Sscan(command("counts"), &downloads, &sends, &polls, &checks, &diskNotices); e != nil {
 				t.Fatal(e)
 			}
-			if downloads != 1+len(urls) || polls != 2 || checks != 3 || sends != 6+extraSends || diskNotices > 2 {
-				t.Fatalf("unexpected boundary counts: %d %d %d %d", downloads, sends, polls, checks)
+			// Each direct video send now emits both the streaming preview and its
+			// lossless original document backup (+4 non-urls video backups vs 6).
+			if downloads != 1+len(urls) || polls != 2 || checks != 3 || sends != 10+extraSends || diskNotices > 2 {
+				t.Fatalf("unexpected boundary counts: downloads=%d sends=%d polls=%d checks=%d extraSends=%d diskNotices=%d", downloads, sends, polls, checks, extraSends, diskNotices)
 			}
 			t.Logf("offline boundary counts: download=%d business_send=%d disk_notice=%d poll=%d check=%d operations=%d", downloads, sends, diskNotices, polls, checks, n)
 		})
