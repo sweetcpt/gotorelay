@@ -69,11 +69,43 @@ func TestXPostCaptionIsOnPhotoAlbumAndOriginalsFollowAsDocuments(t *testing.T) {
 	if len(notifier.replayMedia) != 0 {
 		t.Fatalf("preview photos were split into separate messages: %v", notifier.replayMedia)
 	}
-	if !reflect.DeepEqual(notifier.order, []string{"album", "file:tweet_1.jpg", "file:tweet_2.png"}) {
+	if !reflect.DeepEqual(notifier.order, []string{"album", "file:stable-account-x-20261123_193237-01.jpg", "file:stable-account-x-20261123_193237-02.png"}) {
 		t.Fatalf("send order = %v", notifier.order)
 	}
 	if len(notifier.replayDocs) != 2 || !strings.Contains(notifier.replayDocs[0].caption, "原图文件") || !strings.Contains(notifier.replayDocs[1].caption, "原图文件") {
 		t.Fatalf("original files were not sent in document mode: %#v", notifier.replayDocs)
+	}
+}
+
+func TestBuildSocialUploadFilenameRewritesNoneAndNumericNames(t *testing.T) {
+	xTask := tasks.Task{
+		Source: tasks.RouteSource{Site: "x", Account: "suzuki_hitomi_"},
+		Deliveries: []tasks.Delivery{
+			{SourceDisplayName: "鈴木瞳美"},
+		},
+	}
+	xName := buildSocialUploadFilename(xTask, "#鈴木瞳美\n2026-12-23 03:40:00 JST\n\n#X", "/tmp/None_None_1.jpg", 0)
+	if xName != "鈴木瞳美-x-20261223_034000-01.jpg" {
+		t.Fatalf("xName = %q, want 鈴木瞳美-x-20261223_034000-01.jpg", xName)
+	}
+
+	igTask := tasks.Task{
+		Source: tasks.RouteSource{Site: "instagram", Account: "suzuki_hitomi__"},
+		Deliveries: []tasks.Delivery{
+			{SourceDisplayName: "鈴木瞳美"},
+		},
+	}
+	igName := buildSocialUploadFilename(igTask, "#鈴木瞳美\n2026-12-23 03:41:00 JST\n\n#ins快拍", "/tmp/4056344601656223279.jpg", 0)
+	if igName != "鈴木瞳美-ig-story-20261223_034100-01.jpg" {
+		t.Fatalf("igName = %q, want 鈴木瞳美-ig-story-20261223_034100-01.jpg", igName)
+	}
+
+	fallbackTask := tasks.Task{
+		Source: tasks.RouteSource{Site: "x", Account: "None"},
+	}
+	fbName := buildSocialUploadFilename(fallbackTask, "", "/tmp/None_None_2.jpg", 1)
+	if strings.Contains(strings.ToLower(fbName), "none") || !strings.HasPrefix(fbName, "x-x-") || !strings.HasSuffix(fbName, "-02.jpg") {
+		t.Fatalf("fallbackName = %q", fbName)
 	}
 }
 

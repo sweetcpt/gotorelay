@@ -50,6 +50,34 @@ type Client struct {
 	channelResolution singleflight.Group
 	channelCooldownMu sync.Mutex
 	channelCooldown   map[string]time.Time
+	channelLastSend   map[string]time.Time
+}
+
+const defaultChannelSendInterval = 2 * time.Second
+
+func (c *Client) paceTarget(ctx context.Context, target tasks.Target) error {
+	key := fmt.Sprintf("%s:%d:%s", target.Kind, target.ID, strings.ToLower(strings.TrimSpace(target.Username)))
+	if target.Kind == "" && target.ID == 0 && strings.TrimSpace(target.Username) == "" {
+		return nil
+	}
+	c.channelCooldownMu.Lock()
+	if c.channelLastSend == nil {
+		c.channelLastSend = make(map[string]time.Time)
+	}
+	now := time.Now()
+	next := now
+	if last, ok := c.channelLastSend[key]; ok {
+		if earliest := last.Add(defaultChannelSendInterval); earliest.After(now) {
+			next = earliest
+		}
+	}
+	c.channelLastSend[key] = next
+	wait := next.Sub(now)
+	c.channelCooldownMu.Unlock()
+	if wait > 0 {
+		return sleepCtx(ctx, wait)
+	}
+	return nil
 }
 
 func NewClient(cfg config.Config, handler *Handler) *Client {
@@ -256,6 +284,9 @@ func (c *Client) SendStandardMedia(ctx context.Context, target tasks.Target, pat
 		m = message.File(f).Filename(filepath.Base(path))
 	}
 
+	if err := c.paceTarget(ctx, target); err != nil {
+		return err
+	}
 	rb := sender.To(peer)
 	if protectContent {
 		_, err = rb.NoForwards().Media(ctx, m)
@@ -315,6 +346,9 @@ func (c *Client) SendReplayMedia(ctx context.Context, target tasks.Target, path,
 		media = message.File(f, captionOptions...).Filename(filepath.Base(path))
 	}
 
+	if err := c.paceTarget(ctx, target); err != nil {
+		return err
+	}
 	senderToPeer := sender.To(peer)
 	if protectContent {
 		_, err = senderToPeer.NoForwards().Media(ctx, media)
@@ -356,6 +390,9 @@ func (c *Client) sendDocument(ctx context.Context, target tasks.Target, path, ca
 	var m = message.File(f)
 	if caption != "" {
 		m = message.File(f, styling.Plain(caption))
+	}
+	if err := c.paceTarget(ctx, target); err != nil {
+		return err
 	}
 	m.Filename(filepath.Base(path))
 	rb := sender.To(peer)
@@ -423,6 +460,9 @@ func (c *Client) sendMediaGroup(ctx context.Context, target tasks.Target, paths 
 		return nil
 	}
 
+	if err := c.paceTarget(ctx, target); err != nil {
+		return err
+	}
 	rb := sender.To(peer)
 	if protectContent {
 		_, err = rb.NoForwards().Album(ctx, multi[0], multi[1:]...)

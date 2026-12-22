@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"math"
 	"math/rand"
@@ -1232,6 +1233,126 @@ func instagramTimestampLabel(caption string) string {
 	return "Instagram 原图"
 }
 
+func sanitizeUploadSegment(s string) string {
+	s = strings.TrimSpace(s)
+	s = strings.ReplaceAll(s, " ", "")
+	s = strings.ReplaceAll(s, "\u3000", "")
+	s = strings.Map(func(r rune) rune {
+		if r < 32 || r == 127 {
+			return -1
+		}
+		switch r {
+		case '/', '\\', ':', '*', '?', '"', '<', '>', '|':
+			return '-'
+		}
+		return r
+	}, s)
+	s = strings.Trim(s, ".-_ ")
+	lower := strings.ToLower(s)
+	if lower == "none" || lower == "null" {
+		return ""
+	}
+	return s
+}
+
+func buildSocialUploadFilename(task tasks.Task, caption, rawPath string, index int) string {
+	person := ""
+	for _, d := range task.Deliveries {
+		if name := sanitizeUploadSegment(d.SourceDisplayName); name != "" {
+			person = name
+			break
+		}
+	}
+	if person == "" {
+		person = sanitizeUploadSegment(strings.TrimPrefix(task.Source.Account, "@"))
+	}
+	if person == "" {
+		person = sanitizeUploadSegment(task.Source.Site)
+	}
+	if person == "" {
+		person = "media"
+	}
+
+	platform := strings.ToLower(strings.TrimSpace(task.Source.Site))
+	switch platform {
+	case "twitter", "x":
+		platform = "x"
+	case "instagram":
+		if strings.Contains(caption, "#ins快拍") || strings.Contains(strings.ToLower(caption), "/stories/") || strings.Contains(strings.ToLower(task.Source.ContentID), "story") {
+			platform = "ig-story"
+		} else {
+			platform = "ig"
+		}
+	default:
+		platform = sanitizeUploadSegment(platform)
+		if platform == "" {
+			platform = "media"
+		}
+	}
+
+	jst := time.FixedZone("JST", 9*60*60)
+	ts := ""
+	for _, line := range strings.Split(caption, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasSuffix(line, " JST") {
+			if parsed, err := time.ParseInLocation("2006-01-02 15:04:05 JST", line, jst); err == nil {
+				ts = parsed.Format("20060102_150405")
+				break
+			}
+		}
+	}
+	if ts == "" {
+		if !task.CreatedAt.IsZero() {
+			ts = task.CreatedAt.In(jst).Format("20060102_150405")
+		} else {
+			ts = time.Now().In(jst).Format("20060102_150405")
+		}
+	}
+
+	ext := strings.ToLower(filepath.Ext(rawPath))
+	if ext == "" {
+		ext = ".bin"
+	}
+	return fmt.Sprintf("%s-%s-%s-%02d%s", person, platform, ts, index+1, ext)
+}
+
+func withUploadFilename(rawPath, filename string) (string, func(), error) {
+	noop := func() {}
+	if strings.TrimSpace(filename) == "" || filepath.Base(rawPath) == filename {
+		return rawPath, noop, nil
+	}
+	tmpDir, err := os.MkdirTemp("", "gotorelay-rename-*")
+	if err != nil {
+		return rawPath, noop, err
+	}
+	cleanup := func() { _ = os.RemoveAll(tmpDir) }
+	dst := filepath.Join(tmpDir, filename)
+	if err := os.Link(rawPath, dst); err == nil {
+		return dst, cleanup, nil
+	}
+	srcFile, err := os.Open(rawPath)
+	if err != nil {
+		cleanup()
+		return rawPath, noop, err
+	}
+	defer srcFile.Close()
+	dstFile, err := os.Create(dst)
+	if err != nil {
+		cleanup()
+		return rawPath, noop, err
+	}
+	if _, err := io.Copy(dstFile, srcFile); err != nil {
+		_ = dstFile.Close()
+		cleanup()
+		return rawPath, noop, err
+	}
+	if err := dstFile.Close(); err != nil {
+		cleanup()
+		return rawPath, noop, err
+	}
+	return dst, cleanup, nil
+}
+
 func (w *Worker) uploadInstagramImages(ctx context.Context, task tasks.Task, paths []string, caption string) (resultErr error) {
 	sender, ok := w.notifier.(instagramImageSender)
 	if !ok {
@@ -1249,8 +1370,16 @@ func (w *Worker) uploadInstagramImages(ctx context.Context, task tasks.Task, pat
 			return err
 		}
 		published = true
-		if err := sender.SendReplayDocument(ctx, task.Target, path, timestamp+" · 原图文件", w.protectContent); err != nil {
-			return err
+		uploadName := buildSocialUploadFilename(task, caption, path, index)
+		docPath, cleanup, err := withUploadFilename(path, uploadName)
+		if err != nil {
+			docPath = path
+			cleanup = func() {}
+		}
+		sendErr := sender.SendReplayDocument(ctx, task.Target, docPath, timestamp+" · 原图文件", w.protectContent)
+		cleanup()
+		if sendErr != nil {
+			return sendErr
 		}
 	}
 	return nil
@@ -1314,8 +1443,16 @@ func (w *Worker) uploadXImagePost(ctx context.Context, task tasks.Task, paths []
 	}
 	for index, path := range paths {
 		fileCaption := fmt.Sprintf("原图文件 %d/%d", index+1, len(paths))
-		if err := sender.SendReplayDocument(ctx, task.Target, path, fileCaption, w.protectContent); err != nil {
-			return err
+		uploadName := buildSocialUploadFilename(task, caption, path, index)
+		docPath, cleanup, err := withUploadFilename(path, uploadName)
+		if err != nil {
+			docPath = path
+			cleanup = func() {}
+		}
+		sendErr := sender.SendReplayDocument(ctx, task.Target, docPath, fileCaption, w.protectContent)
+		cleanup()
+		if sendErr != nil {
+			return sendErr
 		}
 		published = true
 	}
