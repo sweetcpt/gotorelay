@@ -1336,7 +1336,13 @@ func withUploadFilename(rawPath, filename string) (string, func(), error) {
 	}
 	cleanup := func() { _ = os.RemoveAll(tmpDir) }
 	dst := filepath.Join(tmpDir, filename)
-	if err := os.Link(rawPath, dst); err == nil {
+	// Use a symlink rather than os.Link so Linux does not bump the source
+	// inode's ctime_ns / nlink and trip external recorder source_identity gates.
+	linkTarget := rawPath
+	if abs, absErr := filepath.Abs(rawPath); absErr == nil {
+		linkTarget = abs
+	}
+	if err := os.Symlink(linkTarget, dst); err == nil {
 		return dst, cleanup, nil
 	}
 	srcFile, err := os.Open(rawPath)
