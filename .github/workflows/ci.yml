@@ -30,30 +30,53 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Cache FFmpeg APT packages
+        if: runner.os == 'Linux'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/apt-ffmpeg-cache
+          key: ffmpeg-apt-ubuntu-24.04-${{ runner.arch }}-v1
+          restore-keys: |
+            ffmpeg-apt-ubuntu-24.04-${{ runner.arch }}-
       - name: Install FFmpeg for media validation
         if: runner.os == 'Linux'
+        timeout-minutes: 5
+        shell: bash
         run: |
+          set -euo pipefail
+          start_ts=$SECONDS
+          apt_cache="$RUNNER_TEMP/apt-ffmpeg-cache"
+          mkdir -p "$apt_cache/partial"
           if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends ffmpeg
+            apt_opts=(
+              -o Acquire::Retries=3
+              -o Acquire::http::Timeout=30
+              -o Acquire::https::Timeout=30
+              -o Dpkg::Use-Pty=0
+              -o APT::Keep-Downloaded-Packages=true
+              -o Dir::Cache::Archives="$apt_cache"
+            )
+            sudo env DEBIAN_FRONTEND=noninteractive apt-get update -qq "${apt_opts[@]}"
+            sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${apt_opts[@]}" ffmpeg
           fi
-          ffmpeg -version
-          ffprobe -version
+          ffmpeg -version | head -n 1
+          ffprobe -version | head -n 1
+          echo "ffmpeg_install_seconds=$((SECONDS - start_ts))"
       - name: Install FFmpeg for media validation on Windows
         if: runner.os == 'Windows'
+        timeout-minutes: 5
         shell: pwsh
         run: |
           if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue) -or !(Get-Command ffprobe -ErrorAction SilentlyContinue)) {
             choco install ffmpeg --yes --no-progress
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
-          ffmpeg -version
-          ffprobe -version
+          ffmpeg -version | Select-Object -First 1
+          ffprobe -version | Select-Object -First 1
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: apps/gotobot/go.mod
-          check-latest: true
-          cache: false
+          cache: true
           cache-dependency-path: |
             apps/gotobot/go.sum
             apps/mcp/go.sum
@@ -118,28 +141,82 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Cache FFmpeg APT packages
+        if: runner.os == 'Linux'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/apt-ffmpeg-cache
+          key: ffmpeg-apt-ubuntu-24.04-${{ runner.arch }}-v1
+          restore-keys: |
+            ffmpeg-apt-ubuntu-24.04-${{ runner.arch }}-
       - name: Install FFmpeg for media validation
         if: runner.os == 'Linux'
+        timeout-minutes: 5
+        shell: bash
         run: |
+          set -euo pipefail
+          start_ts=$SECONDS
+          apt_cache="$RUNNER_TEMP/apt-ffmpeg-cache"
+          mkdir -p "$apt_cache/partial"
           if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends ffmpeg
+            apt_opts=(
+              -o Acquire::Retries=3
+              -o Acquire::http::Timeout=30
+              -o Acquire::https::Timeout=30
+              -o Dpkg::Use-Pty=0
+              -o APT::Keep-Downloaded-Packages=true
+              -o Dir::Cache::Archives="$apt_cache"
+            )
+            sudo env DEBIAN_FRONTEND=noninteractive apt-get update -qq "${apt_opts[@]}"
+            sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${apt_opts[@]}" ffmpeg
           fi
-          ffmpeg -version
-          ffprobe -version
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+          ffmpeg -version | head -n 1
+          ffprobe -version | head -n 1
+          echo "ffmpeg_install_seconds=$((SECONDS - start_ts))"
+      # Use an isolated cache key for -race so faster non-race Linux jobs cannot
+      # save first and prevent race-instrumented GOCACHE objects from persisting.
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: apps/gotobot/go.mod
           cache: false
-          cache-dependency-path: |
-            apps/gotobot/go.sum
-            apps/mcp/go.sum
+      - name: Resolve Go race cache paths
+        id: go-race-env
+        shell: bash
+        run: |
+          set -euo pipefail
+          gocache="$(go env GOCACHE)"
+          gomodcache="$(go env GOMODCACHE)"
+          go_cc="$(go env CC)"
+          echo "gocache=$gocache" >> "$GITHUB_OUTPUT"
+          echo "gomodcache=$gomodcache" >> "$GITHUB_OUTPUT"
+          echo "GOCACHE=$gocache GOMODCACHE=$gomodcache CC=$go_cc"
+      - name: Cache Go race modules and build outputs
+        id: go-race-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ steps.go-race-env.outputs.gomodcache }}
+            ${{ steps.go-race-env.outputs.gocache }}
+          key: go-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('apps/gotobot/go.sum', 'apps/mcp/go.sum') }}
+          restore-keys: |
+            go-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
       - name: Run Go race detector across concurrent packages
         shell: bash
-        run: python -B tools/run_acceptance.py --suite go-race --report-dir "$RUNNER_TEMP/acceptance-reports/race"
+        env:
+          RACE_CACHE_HIT: ${{ steps.go-race-cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          start_ts=$SECONDS
+          status=0
+          python -B tools/run_acceptance.py --suite go-race --report-dir "$RUNNER_TEMP/acceptance-reports/race" || status=$?
+          elapsed=$((SECONDS - start_ts))
+          echo "race_suite_seconds=$elapsed cache_hit=${RACE_CACHE_HIT:-miss}"
+          printf '### Race timing\n\n- cache_hit: `%s`\n- race_suite_seconds: `%s`\n' "${RACE_CACHE_HIT:-miss}" "$elapsed" >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -187,10 +264,11 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: apps/gotobot/go.mod
-          cache: false
+          cache: true
           cache-dependency-path: |
             apps/gotobot/go.sum
             apps/mcp/go.sum
+            apps/mcp/poc/go.sum
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
@@ -287,29 +365,53 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Cache FFmpeg APT packages
+        if: runner.os == 'Linux'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/apt-ffmpeg-cache
+          key: ffmpeg-apt-ubuntu-24.04-${{ runner.arch }}-v1
+          restore-keys: |
+            ffmpeg-apt-ubuntu-24.04-${{ runner.arch }}-
       - name: Install FFmpeg for media validation
         if: runner.os == 'Linux'
+        timeout-minutes: 5
+        shell: bash
         run: |
+          set -euo pipefail
+          start_ts=$SECONDS
+          apt_cache="$RUNNER_TEMP/apt-ffmpeg-cache"
+          mkdir -p "$apt_cache/partial"
           if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends ffmpeg
+            apt_opts=(
+              -o Acquire::Retries=3
+              -o Acquire::http::Timeout=30
+              -o Acquire::https::Timeout=30
+              -o Dpkg::Use-Pty=0
+              -o APT::Keep-Downloaded-Packages=true
+              -o Dir::Cache::Archives="$apt_cache"
+            )
+            sudo env DEBIAN_FRONTEND=noninteractive apt-get update -qq "${apt_opts[@]}"
+            sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${apt_opts[@]}" ffmpeg
           fi
-          ffmpeg -version
-          ffprobe -version
+          ffmpeg -version | head -n 1
+          ffprobe -version | head -n 1
+          echo "ffmpeg_install_seconds=$((SECONDS - start_ts))"
       - name: Install FFmpeg for media validation on Windows
         if: runner.os == 'Windows'
+        timeout-minutes: 5
         shell: pwsh
         run: |
           if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue) -or !(Get-Command ffprobe -ErrorAction SilentlyContinue)) {
             choco install ffmpeg --yes --no-progress
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
-          ffmpeg -version
-          ffprobe -version
+          ffmpeg -version | Select-Object -First 1
+          ffprobe -version | Select-Object -First 1
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: apps/gotobot/go.mod
-          cache: false
+          cache: true
           cache-dependency-path: |
             apps/gotobot/go.sum
             apps/mcp/go.sum
