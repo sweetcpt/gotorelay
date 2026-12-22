@@ -167,13 +167,20 @@ func TestTelegramInstagramPublicOptIn(t *testing.T) {
 	q := queue.New(10)
 	h := &Handler{queue: q, recent: &memoryRecentStore{}, auth: security.New(whitelist)}
 	const link = "https://www.instagram.com/p/FIXTURE/?igsh=tracking"
+	const story = "https://www.instagram.com/stories/user/123/?igsh=tracking"
 	for _, tc := range []struct {
 		text           string
 		user           int64
 		accept, public bool
+		wantURL        string
 	}{
-		{link, 3, true, false}, {"/get " + link, 3, true, false}, {"/get public " + link, 3, true, true},
-		{"/get public " + link, 4, false, false}, {"/get public https://www.instagram.com/stories/user/123/", 3, false, false},
+		{link, 3, true, true, "https://www.instagram.com/p/FIXTURE/"},
+		{"/get " + link, 3, true, true, "https://www.instagram.com/p/FIXTURE/"},
+		{"/get public " + link, 3, true, true, "https://www.instagram.com/p/FIXTURE/"},
+		{story, 3, true, true, "https://www.instagram.com/stories/user/123/"},
+		{"/get public " + story, 3, true, true, "https://www.instagram.com/stories/user/123/"},
+		{"/get public " + link, 4, false, false, ""},
+		{"/get public https://www.instagram.com/user/", 3, false, false, ""},
 	} {
 		msg, err := h.HandleMessage(context.Background(), IncomingMessage{Text: tc.text, Chat: tasks.Target{Kind: tasks.PeerUser, ID: 3}, From: tasks.Target{Kind: tasks.PeerUser, ID: tc.user}})
 		if err != nil || (msg == "任务已入队") != tc.accept {
@@ -184,8 +191,8 @@ func TestTelegramInstagramPublicOptIn(t *testing.T) {
 			if !tc.accept || item.TelegramPublicInstagram != tc.public {
 				t.Fatalf("%q: incorrect routing", tc.text)
 			}
-			if tc.public && item.URL != "https://www.instagram.com/p/FIXTURE/" {
-				t.Fatalf("unexpected outbound URL: %s", item.URL)
+			if tc.wantURL != "" && item.URL != tc.wantURL {
+				t.Fatalf("unexpected outbound URL: got %s, want %s", item.URL, tc.wantURL)
 			}
 		default:
 			if tc.accept {

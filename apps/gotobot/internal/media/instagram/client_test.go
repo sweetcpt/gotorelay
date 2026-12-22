@@ -105,6 +105,37 @@ func TestPublicOptInStripsTrackingAndRejectsUnsupportedPaths(t *testing.T) {
 	}
 }
 
+func TestThirdPartyDownloadURLCanonicalizesSupportedInstagramMedia(t *testing.T) {
+	for _, tc := range []struct {
+		raw, want string
+	}{
+		{"https://instagram.com/p/DhNih5Ekb3a/?utm_source=ig_web_copy_link&fqnt=abc", "https://www.instagram.com/p/DhNih5Ekb3a/"},
+		{"https://www.instagram.com/reel/AB-c/?igsh=tracking#frag", "https://www.instagram.com/reel/AB-c/"},
+		{"https://m.instagram.com/reels/AB-c/", "https://www.instagram.com/reel/AB-c/"},
+		{"https://www.instagram.com/someone/p/XYZ123/?igsh=1", "https://www.instagram.com/p/XYZ123/"},
+		{"https://www.instagram.com/stories/nagata__shiori/123456/?igsh=1", "https://www.instagram.com/stories/nagata__shiori/123456/"},
+		{"https://www.instagram.com/stories/nagata__shiori/", "https://www.instagram.com/stories/nagata__shiori/"},
+		{"https://www.instagram.com/stories/highlights/18012345678/?hl=ja", "https://www.instagram.com/stories/highlights/18012345678/"},
+		{"https://www.instagram.com/share/reel/BA12345/?igsh=1", "https://www.instagram.com/share/reel/BA12345/"},
+	} {
+		if got := ThirdPartyDownloadURL(tc.raw); got != tc.want {
+			t.Fatalf("ThirdPartyDownloadURL(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+	for _, raw := range []string{
+		"https://instagram.com/p/",
+		"https://instagram.com/p/code/embed/",
+		"https://www.instagram.com/nagata__shiori/",
+		"http://instagram.com/p/code/",
+		"https://instagram.com:443/p/code/",
+		"https://www.instagram.com/stories/../123/",
+	} {
+		if got := ThirdPartyDownloadURL(raw); got != "" {
+			t.Fatalf("ThirdPartyDownloadURL(%q) = %q, want empty", raw, got)
+		}
+	}
+}
+
 func TestIndownMixedCarouselKeepsDocumentOrder(t *testing.T) {
 	const imgA = "https://scontent.cdninstagram.com/first.jpg"
 	const imgB = "https://scontent.cdninstagram.com/last.jpg"

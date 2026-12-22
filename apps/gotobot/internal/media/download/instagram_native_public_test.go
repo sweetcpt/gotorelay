@@ -19,7 +19,9 @@ func TestNativeInstagramOnlyManualGet(t *testing.T) {
 		{tasks.KindGet, true, false, post, true}, {tasks.KindGet, true, false, reel, true},
 		{tasks.KindGet, false, false, post, false}, {tasks.KindGet, false, false, reel, false},
 		{tasks.KindGet, true, true, post, false}, {tasks.KindForward, true, false, reel, false},
-		{tasks.KindGet, true, false, "https://www.instagram.com/stories/person/123/", false},
+		{tasks.KindGet, true, false, "https://www.instagram.com/stories/person/123/", true},
+		{tasks.KindGet, true, false, "https://www.instagram.com/stories/highlights/180123/", true},
+		{tasks.KindGet, true, false, "https://www.instagram.com/share/reel/BA123/", true},
 		{tasks.KindGet, true, false, "https://www.instagram.com/person/", false},
 	} {
 		if got := useNativePublicInstagram(tasks.Task{Kind: c.kind, TelegramPublicInstagram: c.manual, MCPScoped: c.scoped}, c.url); got != c.want {

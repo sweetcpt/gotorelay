@@ -13,7 +13,7 @@ import (
 )
 
 func useNativePublicInstagram(task tasks.Task, rawURL string) bool {
-	return task.TelegramPublicInstagram && task.Kind == tasks.KindGet && !task.MCPScoped && task.ProducerID != site.MCPMediaProducer && instagrammedia.PublicOptInURL(rawURL) != ""
+	return task.TelegramPublicInstagram && task.Kind == tasks.KindGet && !task.MCPScoped && task.ProducerID != site.MCPMediaProducer && instagrammedia.ThirdPartyDownloadURL(rawURL) != ""
 }
 
 func (d *Downloader) runNativePublicInstagram(ctx context.Context, rawURL string, task tasks.Task) (Result, error) {
@@ -34,7 +34,7 @@ func (d *Downloader) runNativePublicInstagram(ctx context.Context, rawURL string
 		return Result{}, err
 	}
 	defer os.RemoveAll(stage)
-	files, expected, err := d.instagramNative.DownloadToDir(ctx, instagrammedia.PublicOptInURL(rawURL), stage)
+	files, expected, err := d.instagramNative.DownloadToDir(ctx, instagrammedia.ThirdPartyDownloadURL(rawURL), stage)
 	if err != nil {
 		if ctx.Err() != nil {
 			return Result{}, ctx.Err()

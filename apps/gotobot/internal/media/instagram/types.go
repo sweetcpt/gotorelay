@@ -231,3 +231,84 @@ func PublicOptInURL(raw string) string {
 }
 
 var publicPostPath = regexp.MustCompile(`^/(p|reel)/([A-Za-z0-9_-]{1,64})/?$`)
+
+var instagramUsernameRe = regexp.MustCompile(`^[A-Za-z0-9._]{1,30}$`)
+
+// ThirdPartyDownloadURL canonicalizes any Instagram media URL supported by the
+// pure-Go third-party resolvers (post, reel, reels, tv, username-prefixed
+// post/reel, story, highlight, or share link) and strips tracking query params.
+func ThirdPartyDownloadURL(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" {
+		return ""
+	}
+	switch strings.ToLower(u.Host) {
+	case "instagram.com", "www.instagram.com", "m.instagram.com":
+	default:
+		return ""
+	}
+	var parts []string
+	for _, seg := range strings.Split(u.EscapedPath(), "/") {
+		if seg != "" {
+			parts = append(parts, seg)
+		}
+	}
+	if len(parts) < 2 {
+		return ""
+	}
+	firstLower := strings.ToLower(parts[0])
+	switch firstLower {
+	case "p", "reel", "reels", "tv":
+		if len(parts) != 2 || !storyItemIDRe.MatchString(parts[1]) {
+			return ""
+		}
+		kindPath := "p"
+		if firstLower != "p" {
+			kindPath = "reel"
+		}
+		return "https://www.instagram.com/" + kindPath + "/" + parts[1] + "/"
+	case "stories":
+		if strings.EqualFold(parts[1], "highlights") {
+			if len(parts) != 3 || !storyItemIDRe.MatchString(parts[2]) {
+				return ""
+			}
+			return "https://www.instagram.com/stories/highlights/" + parts[2] + "/"
+		}
+		user := parts[1]
+		if !isValidInstagramUsername(user) {
+			return ""
+		}
+		if len(parts) == 2 {
+			return "https://www.instagram.com/stories/" + user + "/"
+		}
+		if len(parts) == 3 && storyItemIDRe.MatchString(parts[2]) {
+			return "https://www.instagram.com/stories/" + user + "/" + parts[2] + "/"
+		}
+		return ""
+	case "share":
+		if len(parts) > 3 {
+			return ""
+		}
+		for _, seg := range parts[1:] {
+			if !storyItemIDRe.MatchString(seg) {
+				return ""
+			}
+		}
+		return "https://www.instagram.com/share/" + strings.Join(parts[1:], "/") + "/"
+	}
+	if len(parts) == 3 && !reservedProfilePaths[firstLower] && isValidInstagramUsername(parts[0]) {
+		secondLower := strings.ToLower(parts[1])
+		if (secondLower == "p" || secondLower == "reel" || secondLower == "reels" || secondLower == "tv") && storyItemIDRe.MatchString(parts[2]) {
+			kindPath := "p"
+			if secondLower != "p" {
+				kindPath = "reel"
+			}
+			return "https://www.instagram.com/" + kindPath + "/" + parts[2] + "/"
+		}
+	}
+	return ""
+}
+
+func isValidInstagramUsername(user string) bool {
+	return user != "." && user != ".." && instagramUsernameRe.MatchString(user)
+}
