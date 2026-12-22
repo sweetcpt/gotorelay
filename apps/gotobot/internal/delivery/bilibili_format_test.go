@@ -76,7 +76,7 @@ func TestBuildBiliupUploadArgsValidationAndFlags(t *testing.T) {
 	joined := strings.Join(args, " ")
 	for _, want := range []string{
 		"--user-cookie /cred/bili.json",
-		"upload",
+		"upload --yes",
 		"--title Live Replay",
 		"--tag Tag1,Tag2",
 		"--tid 20",

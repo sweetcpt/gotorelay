@@ -180,6 +180,7 @@ func BuildBiliupUploadArgs(accountConfig string, defaultTID int, req Request, fi
 		"--user-cookie", accountConfig,
 		"--rust-log", "biliup::uploader::bilibili=info",
 		"upload",
+		"--yes",
 		"--title", title,
 		"--desc", desc,
 		"--tag", strings.Join(tags, ","),
