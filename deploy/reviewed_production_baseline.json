@@ -5,14 +5,14 @@
     "goos": "linux",
     "goarch": "amd64",
     "cgo_enabled": "0",
-    "vcs_revision": "21722e2528c6cfb32eafe069e9346d4109944f68",
-    "vcs_time": "2026-12-16T15:23:55Z",
-    "vcs_modified": "false"
+    "vcs_revision": "4ea3fa156c03870e9ca84cd85bdd18d149349eaa",
+    "vcs_time": "2026-12-22T20:48:05Z",
+    "vcs_modified": "true"
   },
   "components": {
-    "opt/tg-bot-go/tgbot": "85bb3476d3d61a2df5cae09bc26f266a3761b1d402df60885e5e8703c06a0d03",
-    "opt/tg-bot-go/gotorelay-mcp": "e30e0533a406f2052c155f2d41200e5bdb39d5a7bb3aad58393f8ad418d84fd5",
-    "opt/tg-bot-go/gotorelay-data": "5eed93c20f83dfbbb27c0657f4e31a0f851bcc02f209450c68f68e1bc94f1f9b",
+    "opt/tg-bot-go/tgbot": "1fefacdfa61043216dee3ede1629734d4c784a0d1833cdb0b9cc689a190f6ca1",
+    "opt/tg-bot-go/gotorelay-mcp": "64025e18bec3dde08563331569da893f844f48a0ee269286abf86cab2815d728",
+    "opt/tg-bot-go/gotorelay-data": "f365e7595bbedd4b30212b9741a40ea128e292f7916bb781c52d0662d26bd362",
     "opt/idol-monitor/instagram_pool.py": "d5a7c9385154e62538dd39f4f3db2a343ba2ddfd47ba30ab53a187c75c1f84bf",
     "opt/idol-monitor/control.py": "ddb3a2c7eb34854a60c514d581e57da51c89a83b3929557f127574e0042c3e55",
     "opt/idol-monitor/scoped_media.py": "2055d0b2cd6e518e18059ea5931e36d1e7a1a52ec8158719ffedbd0dacaf9916",
