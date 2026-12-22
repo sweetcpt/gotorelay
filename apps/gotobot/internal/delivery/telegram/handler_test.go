@@ -261,19 +261,47 @@ func TestEnqueueGetReportsExistingTaskRealStatus(t *testing.T) {
 		{
 			name: "downloaded_waiting_upload_with_pending_delivery",
 			record: tasks.Record{
-				Status:        tasks.StatusDone,
-				ArtifactPaths: []string{"/tmp/video.mp4"},
-				Deliveries:    []tasks.Delivery{{Status: tasks.DeliveryPending}},
+				Status:     tasks.StatusDone,
+				Artifacts:  []tasks.ArtifactRef{{Path: "/tmp/video.mp4", State: tasks.ArtifactReady}},
+				Deliveries: []tasks.Delivery{{Status: tasks.DeliveryPending}},
 			},
 			want: "📦 任务已下载完成，等待上传，未重复入队",
 		},
 		{
 			name: "downloaded_waiting_upload_from_downloading",
 			record: tasks.Record{
-				Status:    tasks.StatusDownloading,
-				Artifacts: []tasks.ArtifactRef{{Path: "/tmp/video.mp4"}},
+				Status:     tasks.StatusDownloading,
+				Artifacts:  []tasks.ArtifactRef{{Path: "/tmp/video.mp4", State: tasks.ArtifactReady}},
+				Deliveries: []tasks.Delivery{{Status: tasks.DeliveryPending}},
 			},
 			want: "📦 任务已下载完成，等待上传，未重复入队",
+		},
+		{
+			name: "downloading_with_bare_artifact_paths",
+			record: tasks.Record{
+				Status:        tasks.StatusDownloading,
+				ArtifactPaths: []string{"/tmp/video.mp4"},
+				Deliveries:    []tasks.Delivery{{Status: tasks.DeliveryPending}},
+			},
+			want: "⬇️ 任务正在下载中，未重复入队",
+		},
+		{
+			name: "downloading_with_creating_artifact",
+			record: tasks.Record{
+				Status:     tasks.StatusDownloading,
+				Artifacts:  []tasks.ArtifactRef{{Path: "/tmp/video.mp4", State: tasks.ArtifactCreating}},
+				Deliveries: []tasks.Delivery{{Status: tasks.DeliveryPending}},
+			},
+			want: "⬇️ 任务正在下载中，未重复入队",
+		},
+		{
+			name: "pending_with_verifying_artifact",
+			record: tasks.Record{
+				Status:     tasks.StatusPending,
+				Artifacts:  []tasks.ArtifactRef{{Path: "/tmp/video.mp4", State: tasks.ArtifactVerifying}},
+				Deliveries: []tasks.Delivery{{Status: tasks.DeliveryPending}},
+			},
+			want: "⏳ 任务正在排队中，未重复入队",
 		},
 		{
 			name:   "uploading_status",
@@ -289,10 +317,32 @@ func TestEnqueueGetReportsExistingTaskRealStatus(t *testing.T) {
 			want: "📤 任务正在上传中，未重复入队",
 		},
 		{
+			name: "uploading_overrides_done_and_pending",
+			record: tasks.Record{
+				Status: tasks.StatusDone,
+				Deliveries: []tasks.Delivery{
+					{Status: tasks.DeliveryUploading},
+					{Status: tasks.DeliveryPending},
+				},
+			},
+			want: "📤 任务正在上传中，未重复入队",
+		},
+		{
 			name: "uncertain_delivery",
 			record: tasks.Record{
 				Status:     tasks.StatusUploading,
 				Deliveries: []tasks.Delivery{{Status: tasks.DeliveryUncertain}},
+			},
+			want: "⚠️ 任务投递结果待确认，未重复入队",
+		},
+		{
+			name: "uncertain_overrides_done_and_failed",
+			record: tasks.Record{
+				Status: tasks.StatusDone,
+				Deliveries: []tasks.Delivery{
+					{Status: tasks.DeliveryUncertain},
+					{Status: tasks.DeliveryFailed},
+				},
 			},
 			want: "⚠️ 任务投递结果待确认，未重复入队",
 		},
@@ -318,9 +368,53 @@ func TestEnqueueGetReportsExistingTaskRealStatus(t *testing.T) {
 			want:   "🚫 任务已取消，未重复入队",
 		},
 		{
+			name: "canceled_with_partial_success",
+			record: tasks.Record{
+				Status:     tasks.StatusCanceled,
+				Deliveries: []tasks.Delivery{{Status: tasks.DeliverySuccess}},
+			},
+			want: "⚠️ 任务已取消（部分目标已成功），未重复入队",
+		},
+		{
 			name:   "done",
 			record: tasks.Record{Status: tasks.StatusDone},
 			want:   "✅ 任务已完成，未重复入队",
+		},
+		{
+			name: "done_with_partial_success_and_failed",
+			record: tasks.Record{
+				Status: tasks.StatusDone,
+				Deliveries: []tasks.Delivery{
+					{Status: tasks.DeliverySuccess},
+					{Status: tasks.DeliveryFailed},
+				},
+			},
+			want: "⚠️ 任务部分目标已成功、部分失败，未重复入队",
+		},
+		{
+			name: "done_with_failed_delivery",
+			record: tasks.Record{
+				Status:     tasks.StatusDone,
+				Deliveries: []tasks.Delivery{{Status: tasks.DeliveryFailed}},
+			},
+			want: "❌ 任务已失败，未重复入队",
+		},
+		{
+			name: "cleanup_pending_with_pending_delivery_no_ready_artifact",
+			record: tasks.Record{
+				Status:        tasks.StatusCleanupPending,
+				ArtifactPaths: []string{"/tmp/video.mp4"},
+				Deliveries:    []tasks.Delivery{{Status: tasks.DeliveryPending}},
+			},
+			want: "⏳ 任务还有待投递目标，未重复入队",
+		},
+		{
+			name: "cleaned_with_failed_delivery",
+			record: tasks.Record{
+				Status:     tasks.StatusCleaned,
+				Deliveries: []tasks.Delivery{{Status: tasks.DeliveryFailed}},
+			},
+			want: "❌ 任务已失败，未重复入队",
 		},
 		{
 			name:   "cleanup_pending",

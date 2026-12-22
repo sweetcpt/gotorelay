@@ -281,22 +281,44 @@ func existingTaskMessage(record tasks.Record, label, suffix string) string {
 	if record.Status == tasks.StatusUploading || hasUploadingDelivery(record) {
 		return fmt.Sprintf("📤 %s正在上传中，未重复入队%s", label, suffix)
 	}
-	if hasLocalArtifacts(record) && (record.Status == tasks.StatusPending || record.Status == tasks.StatusDownloading || (record.Status == tasks.StatusDone && record.PendingDeliveryCount() > 0)) {
-		return fmt.Sprintf("📦 %s已下载完成，等待上传，未重复入队%s", label, suffix)
-	}
+	failedCount := record.FailedDeliveryCount()
+	pendingCount := record.PendingDeliveryCount()
+	successCount := record.SuccessfulDeliveryCount()
+
 	switch record.Status {
 	case tasks.StatusDownloading:
+		if hasReadyDownloadArtifacts(record) && pendingCount > 0 {
+			return fmt.Sprintf("📦 %s已下载完成，等待上传，未重复入队%s", label, suffix)
+		}
 		return fmt.Sprintf("⬇️ %s正在下载中，未重复入队%s", label, suffix)
 	case tasks.StatusPending:
+		if hasReadyDownloadArtifacts(record) && pendingCount > 0 {
+			return fmt.Sprintf("📦 %s已下载完成，等待上传，未重复入队%s", label, suffix)
+		}
 		return fmt.Sprintf("⏳ %s正在排队中，未重复入队%s", label, suffix)
 	case tasks.StatusFailed:
-		if record.SuccessfulDeliveryCount() > 0 {
+		if successCount > 0 {
 			return fmt.Sprintf("⚠️ %s部分目标已成功、部分失败，未重复入队%s", label, suffix)
 		}
 		return fmt.Sprintf("❌ %s已失败，未重复入队%s", label, suffix)
 	case tasks.StatusCanceled:
+		if successCount > 0 {
+			return fmt.Sprintf("⚠️ %s已取消（部分目标已成功），未重复入队%s", label, suffix)
+		}
 		return fmt.Sprintf("🚫 %s已取消，未重复入队%s", label, suffix)
 	case tasks.StatusDone, tasks.StatusCleanupPending, tasks.StatusCleaned:
+		if failedCount > 0 {
+			if successCount > 0 {
+				return fmt.Sprintf("⚠️ %s部分目标已成功、部分失败，未重复入队%s", label, suffix)
+			}
+			return fmt.Sprintf("❌ %s已失败，未重复入队%s", label, suffix)
+		}
+		if pendingCount > 0 {
+			if hasReadyDownloadArtifacts(record) {
+				return fmt.Sprintf("📦 %s已下载完成，等待上传，未重复入队%s", label, suffix)
+			}
+			return fmt.Sprintf("⏳ %s还有待投递目标，未重复入队%s", label, suffix)
+		}
 		return fmt.Sprintf("✅ %s已完成，未重复入队%s", label, suffix)
 	default:
 		return fmt.Sprintf("ℹ️ %s已存在，未重复入队%s", label, suffix)
@@ -312,8 +334,16 @@ func hasUploadingDelivery(record tasks.Record) bool {
 	return false
 }
 
-func hasLocalArtifacts(record tasks.Record) bool {
-	return len(record.Artifacts) > 0 || len(record.ArtifactPaths) > 0
+func hasReadyDownloadArtifacts(record tasks.Record) bool {
+	if len(record.Artifacts) == 0 {
+		return false
+	}
+	for _, artifact := range record.Artifacts {
+		if artifact.State != tasks.ArtifactReady && artifact.State != tasks.ArtifactRetained {
+			return false
+		}
+	}
+	return true
 }
 
 func (h *Handler) planTask(task tasks.Task) (tasks.Task, error) {
