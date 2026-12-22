@@ -128,8 +128,11 @@ func (n fixtureSender) SendExternalURL(context.Context, tasks.Target, string, bo
 func (n fixtureSender) SendMediaGroup(ctx context.Context, target tasks.Target, _ []string, protect bool) error {
 	return n.SendStandardMedia(ctx, target, "", protect)
 }
-func (n fixtureSender) SendReplayMedia(context.Context, tasks.Target, string, string, bool) error {
-	return errors.New("replay forbidden")
+func (n fixtureSender) SendReplayMedia(ctx context.Context, target tasks.Target, path, _ string, protect bool) error {
+	return n.SendStandardMedia(ctx, target, path, protect)
+}
+func (n fixtureSender) SendReplayDocument(ctx context.Context, target tasks.Target, path, _ string, protect bool) error {
+	return n.SendDocument(ctx, target, path, protect)
 }
 
 func wireActions(root string, d *ops.Dashboard, manager *ops.Manager, ledger *tasks.Ledger, registry *ops.SourceRegistry, source ops.Source, state *collectors.StateStore, archive *collectors.ArchiveStore) (*fixtureBoundary, *api.Server, []mcpaction.Grant, func()) {
