@@ -32,3 +32,9 @@ description = "Synthetic backup-exclusion fixture from superseded TikTok review 
 condition = "AND"
 paths = ['''^deploy/test_upgrade_maintenance\.py$''']
 regexes = ['''^SYNTHETIC_TEST_SECRET_123456$''']
+
+[[rules.allowlists]]
+description = "Synthetic VPS journal token fixture in MCP VPS route tests"
+condition = "AND"
+paths = ['''^apps/gotobot/internal/server/mcpapi/vps_routes_test\.go$''']
+regexes = ['''^secret1234567890$''']
