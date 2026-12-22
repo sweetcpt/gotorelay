@@ -387,12 +387,20 @@ FAILED (failures=1, skipped=1)
     def test_unittest_diagnostics_and_docstrings_do_not_mask_results(self):
         output = (
             "test_log (sample.Case.test_log) ... warning from fixture\nok\n"
+            "test_error_log (sample.Case.test_error_log) ... ERROR:root:expected failure log\n"
+            "ERROR:root:second line\nok\n"
             "test_doc (sample.Case.test_doc)\nDescription (details) ... ok\n"
-            "Ran 2 tests in 0.001s\nOK\n"
+            "Ran 3 tests in 0.001s\nOK\n"
         )
         result = run_acceptance._parse_unittest_output(output)
         self.assertEqual(result.outcomes, {
-            "sample.Case.test_log": "passed", "sample.Case.test_doc": "passed",
+            "sample.Case.test_log": "passed",
+            "sample.Case.test_error_log": "passed",
+            "sample.Case.test_doc": "passed",
+        })
+        self.assertEqual(result.counts(), {
+            "discovered": 3, "started": 3, "passed": 3,
+            "failed": 0, "skipped": 0, "no_final_result": 0,
         })
 
     def _fake_runner(self, repo_name: str = "report-policy-repo"):

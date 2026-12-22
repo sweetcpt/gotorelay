@@ -311,11 +311,11 @@ def _parse_go_test_json(stdout: str) -> TestParseResult:
 
 def _unittest_outcome(status_text: str) -> str:
     low = status_text.strip().lower()
-    if low == "ok" or low.startswith("expected failure"):
+    if low == "ok" or low == "expected failure":
         return "passed"
-    if low.startswith("skipped"):
+    if low == "skipped" or low.startswith(("skipped ", "skipped'", 'skipped"')):
         return "skipped"
-    if low.startswith("fail") or low.startswith("error") or low.startswith("unexpected success"):
+    if low in ("fail", "error", "unexpected success"):
         return "failed"
     return "no_final_result"
 
