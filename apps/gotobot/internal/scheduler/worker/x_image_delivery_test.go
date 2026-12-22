@@ -104,7 +104,7 @@ func TestBuildSocialUploadFilenameRewritesNoneAndNumericNames(t *testing.T) {
 		Source: tasks.RouteSource{Site: "x", Account: "None"},
 	}
 	fbName := buildSocialUploadFilename(fallbackTask, "", "/tmp/None_None_2.jpg", 1)
-	if strings.Contains(strings.ToLower(fbName), "none") || !strings.HasPrefix(fbName, "x-x-") || !strings.HasSuffix(fbName, "-02.jpg") {
+	if strings.Contains(strings.ToLower(fbName), "none") || !strings.HasPrefix(fbName, "media-x-") || !strings.HasSuffix(fbName, "-02.jpg") {
 		t.Fatalf("fallbackName = %q", fbName)
 	}
 }

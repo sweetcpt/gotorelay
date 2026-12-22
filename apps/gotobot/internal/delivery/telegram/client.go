@@ -40,42 +40,23 @@ type Client struct {
 	cfg     config.Config
 	handler *Handler
 
-	mu                sync.RWMutex
-	sender            *message.Sender
-	api               *tg.Client
-	peerCache         PeerCache
-	peerAccountID     string
-	peerAccountBot    bool
-	runtimePeerCache  PeerCache
-	channelResolution singleflight.Group
-	channelCooldownMu sync.Mutex
-	channelCooldown   map[string]time.Time
-	channelLastSend   map[string]time.Time
-	streamMu          sync.Mutex
-	streamMsgs        map[string]streamMsgState
-}
-
-type streamMsgState struct {
-	msgID      int
-	lastEditAt time.Time
-	lastText   string
+	mu                   sync.RWMutex
+	sender               *message.Sender
+	api                  *tg.Client
+	peerCache            PeerCache
+	peerAccountID        string
+	peerAccountBot       bool
+	runtimePeerCache     PeerCache
+	channelResolution    singleflight.Group
+	channelCooldownMu    sync.Mutex
+	channelCooldown      map[string]time.Time
+	channelLastSend      map[string]time.Time
+	streamMu             sync.Mutex
+	streamMsgs           map[string]streamMsgState
+	progressEditInterval time.Duration
 }
 
 const defaultProgressEditInterval = 2 * time.Second
-
-func streamProgressKey(text string) string {
-	for _, line := range strings.Split(text, "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "任务编号：") {
-			return strings.TrimSpace(strings.TrimPrefix(line, "任务编号："))
-		}
-	}
-	return ""
-}
-
-func isTerminalProgressText(text string) bool {
-	return strings.Contains(text, "✅") || strings.Contains(text, "❌") || strings.Contains(text, "⚠️")
-}
 
 const defaultChannelSendInterval = 2 * time.Second
 
@@ -242,6 +223,9 @@ func (c *Client) ResolveUsername(ctx context.Context, username string) (tasks.Ta
 }
 
 func (c *Client) SendText(ctx context.Context, target tasks.Target, text string) error {
+	if key := streamProgressKey(text); key != "" {
+		return c.SendOrEditProgress(ctx, target, key, text)
+	}
 	err := c.SendMTProtoText(ctx, target, text)
 	if !errors.Is(err, errPeerUnresolved) {
 		return err
@@ -278,81 +262,143 @@ func (c *Client) SendOrEditProgress(ctx context.Context, target tasks.Target, ke
 	if sender == nil || api == nil {
 		return ErrSenderNotReady
 	}
-	peer, err := c.resolvePeer(ctx, target)
+	mapKey := fmt.Sprintf("%s:%d:%s|%s", target.Kind, target.ID, strings.ToLower(strings.TrimSpace(target.Username)), key)
+	transport, err := c.progressTransport(ctx, target)
 	if err != nil {
 		return textNotSent{cause: err}
 	}
-	if target.IsSelf {
-		peer = &tg.InputPeerSelf{}
-	}
-	mapKey := fmt.Sprintf("%s:%d:%s|%s", target.Kind, target.ID, strings.ToLower(strings.TrimSpace(target.Username)), key)
-	now := time.Now()
-	c.streamMu.Lock()
-	if c.streamMsgs == nil {
-		c.streamMsgs = make(map[string]streamMsgState)
-	}
-	state, hasState := c.streamMsgs[mapKey]
-	c.streamMu.Unlock()
+	return c.runProgress(ctx, transport, mapKey, text, time.Now())
+}
 
-	if hasState && state.msgID > 0 {
-		if state.lastText == text {
-			return nil
+func (c *Client) progressTransport(ctx context.Context, target tasks.Target) (progressTransport, error) {
+	peer, err := c.resolvePeer(ctx, target)
+	if err == nil {
+		if target.IsSelf {
+			peer = &tg.InputPeerSelf{}
 		}
-		if !isTerminalProgressText(text) && now.Sub(state.lastEditAt) < defaultProgressEditInterval {
-			return nil
-		}
-		_, editErr := api.MessagesEditMessage(ctx, &tg.MessagesEditMessageRequest{
-			Peer:    peer,
-			ID:      state.msgID,
-			Message: text,
-		})
-		if editErr == nil {
-			c.streamMu.Lock()
-			c.streamMsgs[mapKey] = streamMsgState{msgID: state.msgID, lastEditAt: now, lastText: text}
-			if isTerminalProgressText(text) {
-				delete(c.streamMsgs, mapKey)
-			}
-			c.streamMu.Unlock()
-			return nil
-		}
-		if rpcErr, ok := tgerr.As(editErr); ok && rpcErr.IsOneOf("MESSAGE_NOT_MODIFIED") {
-			return nil
-		}
-		// If the previous message was deleted or cannot be edited, fall through to send a fresh one.
+		return &mtprotoProgressTransport{client: c, target: target, peer: peer}, nil
 	}
+	if errors.Is(err, errPeerUnresolved) {
+		c.mu.RLock()
+		account, bot := c.peerAccountID, c.peerAccountBot
+		c.mu.RUnlock()
+		token := strings.TrimSpace(c.cfg.Token)
+		if chatID, ok := botNotificationChatID(target, token, account, bot); ok {
+			return &botProgressTransport{client: c, token: token, chatID: chatID}, nil
+		}
+	}
+	return nil, err
+}
 
-	builder := sender.To(peer)
-	if target.IsSelf {
+type mtprotoProgressTransport struct {
+	client *Client
+	target tasks.Target
+	peer   tg.InputPeerClass
+}
+
+func (t *mtprotoProgressTransport) editProgressMessage(ctx context.Context, msgID int, text string) (bool, error) {
+	api := t.client.currentAPI()
+	if api == nil {
+		return false, ErrSenderNotReady
+	}
+	plain, entities := buildStyledContent(text)
+	request := &tg.MessagesEditMessageRequest{Peer: t.peer, ID: msgID}
+	request.SetMessage(plain)
+	if len(entities) > 0 {
+		request.SetEntities(entities)
+	}
+	_, err := api.MessagesEditMessage(ctx, request)
+	if err != nil {
+		if rpcErr, ok := tgerr.As(err); ok && rpcErr.IsOneOf("MESSAGE_NOT_MODIFIED") {
+			return true, nil
+		}
+		return false, err
+	}
+	return false, nil
+}
+
+func (t *mtprotoProgressTransport) sendProgressMessage(ctx context.Context, text string) (int, error) {
+	sender := t.client.currentSender()
+	if sender == nil {
+		return 0, ErrSenderNotReady
+	}
+	builder := sender.To(t.peer)
+	if t.target.IsSelf {
 		builder = sender.Self()
 	}
-	updates, err := builder.Text(ctx, text)
+	updates, err := builder.StyledText(ctx, styledTextOptions(text)...)
 	if err != nil {
-		return ClassifyPublishError(err)
+		return 0, ClassifyPublishError(err)
 	}
-	if msgID := extractSentMessageID(updates); msgID > 0 && !isTerminalProgressText(text) {
-		c.streamMu.Lock()
-		c.streamMsgs[mapKey] = streamMsgState{msgID: msgID, lastEditAt: now, lastText: text}
-		c.streamMu.Unlock()
+	return extractSentMessageID(updates), nil
+}
+
+type botProgressTransport struct {
+	client *Client
+	token  string
+	chatID int64
+}
+
+func (t *botProgressTransport) editProgressMessage(ctx context.Context, msgID int, text string) (bool, error) {
+	return editBotNotification(ctx, botNotificationHTTP, t.token, t.chatID, int64(msgID), text)
+}
+
+func (t *botProgressTransport) sendProgressMessage(ctx context.Context, text string) (int, error) {
+	msgID, err := sendBotNotificationMessage(ctx, botNotificationHTTP, t.token, t.chatID, text)
+	if err != nil {
+		return 0, err
 	}
-	return nil
+	log.Print("[Telegram] Bot API channel notification received a matching message receipt")
+	return int(msgID), nil
 }
 
 func extractSentMessageID(updates tg.UpdatesClass) int {
 	switch u := updates.(type) {
 	case *tg.UpdateShortSentMessage:
 		return u.ID
+	case *tg.UpdateShortMessage:
+		return u.ID
+	case *tg.UpdateShortChatMessage:
+		return u.ID
+	case *tg.UpdateShort:
+		return extractUpdateMessageID(u.Update)
 	case *tg.Updates:
-		for _, upd := range u.Updates {
-			switch m := upd.(type) {
-			case *tg.UpdateNewMessage:
-				if msg, ok := m.Message.(*tg.Message); ok {
-					return msg.ID
-				}
-			case *tg.UpdateNewChannelMessage:
-				if msg, ok := m.Message.(*tg.Message); ok {
-					return msg.ID
-				}
+		return extractUpdatesMessageID(u.Updates)
+	case *tg.UpdatesCombined:
+		return extractUpdatesMessageID(u.Updates)
+	}
+	return 0
+}
+
+func extractUpdatesMessageID(updates []tg.UpdateClass) int {
+	pending := 0
+	for _, upd := range updates {
+		if id := extractUpdateMessageID(upd); id > 0 {
+			if _, isMessageID := upd.(*tg.UpdateMessageID); isMessageID && pending == 0 {
+				pending = id
+				continue
 			}
+			return id
+		}
+	}
+	return pending
+}
+
+func extractUpdateMessageID(upd tg.UpdateClass) int {
+	switch m := upd.(type) {
+	case *tg.UpdateMessageID:
+		return m.ID
+	case *tg.UpdateNewMessage:
+		if msg, ok := m.Message.(*tg.Message); ok {
+			return msg.ID
+		}
+	case *tg.UpdateNewChannelMessage:
+		if msg, ok := m.Message.(*tg.Message); ok {
+			return msg.ID
+		}
+	case *tg.UpdateNewScheduledMessage:
+		if msg, ok := m.Message.(*tg.Message); ok {
+			return msg.ID
 		}
 	}
 	return 0
@@ -423,6 +469,29 @@ func (c *Client) SendStandardMedia(ctx context.Context, target tasks.Target, pat
 	return ClassifyPublishError(err)
 }
 
+func isReplayImagePath(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".jpg", ".jpeg", ".png", ".webp":
+		return true
+	default:
+		return false
+	}
+}
+
+// prepareReplayMedia only applies the bounded photo preview pipeline to image
+// files. Videos and other media types must bypass it and keep the normal
+// Telegram video/document delivery path regardless of their size.
+func prepareReplayMedia(ctx context.Context, ffmpegPath, path string) (string, func(), bool, error) {
+	if !isReplayImagePath(path) {
+		return path, func() {}, false, nil
+	}
+	mediaPath, cleanup, err := media.PrepareReplayPhoto(ctx, ffmpegPath, path, 0, 0)
+	if err != nil {
+		return "", func() {}, false, err
+	}
+	return mediaPath, cleanup, mediaPath != path, nil
+}
+
 // SendReplayMedia keeps supported images and videos as Telegram media so the
 // client can render a preview, while still attaching the replay caption.
 func (c *Client) SendReplayMedia(ctx context.Context, target tasks.Target, path, caption string, protectContent bool) error {
@@ -434,12 +503,12 @@ func (c *Client) SendReplayMedia(ctx context.Context, target tasks.Target, path,
 	if sender == nil || api == nil {
 		return errors.New("telegram client is not ready")
 	}
-	mediaPath, cleanup, err := media.PrepareReplayPhoto(ctx, c.cfg.FFmpegPath, path, 0, 0)
+	mediaPath, cleanup, previewed, err := prepareReplayMedia(ctx, c.cfg.FFmpegPath, path)
 	if err != nil {
 		return err
 	}
 	defer cleanup()
-	if mediaPath != path {
+	if previewed {
 		log.Printf("[Telegram] replay image %s exceeds photo limit; sending a bounded preview", filepath.Base(path))
 	}
 	peer, err := c.resolvePeer(ctx, target)
@@ -682,7 +751,14 @@ func (c *Client) handleNewMessage(ctx context.Context, entities tg.Entities, upd
 	if strings.TrimSpace(reply) == "" {
 		return nil
 	}
-	return c.replyText(ctx, entities, update, reply)
+	if streamProgressKey(reply) != "" {
+		if err := c.SendProgress(ctx, incoming.Chat, reply); err != nil {
+			log.Printf("[Telegram] send streaming status card failed, falling back to plain reply: %v", err)
+			return c.replyText(ctx, entities, update, stripCodeTags(reply))
+		}
+		return nil
+	}
+	return c.replyText(ctx, entities, update, stripCodeTags(reply))
 }
 
 func (c *Client) replyText(ctx context.Context, entities tg.Entities, update *tg.UpdateNewMessage, text string) error {
@@ -690,7 +766,7 @@ func (c *Client) replyText(ctx context.Context, entities tg.Entities, update *tg
 	if sender == nil {
 		return errors.New("telegram sender is not ready")
 	}
-	_, err := sender.Reply(entities, update).Text(ctx, text)
+	_, err := sender.Reply(entities, update).Text(ctx, stripCodeTags(text))
 	return err
 }
 
@@ -709,7 +785,7 @@ func (c *Client) SendMTProtoText(ctx context.Context, target tasks.Target, text 
 	if target.IsSelf {
 		builder = sender.Self()
 	}
-	_, err = builder.Text(ctx, text)
+	_, err = builder.StyledText(ctx, styledTextOptions(text)...)
 	return ClassifyPublishError(err)
 }
 

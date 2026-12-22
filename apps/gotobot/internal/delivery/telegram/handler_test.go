@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -53,7 +54,7 @@ func TestEnqueueGetDoesNotQueueNormalizedDuplicate(t *testing.T) {
 	target := tasks.Target{Kind: tasks.PeerChannel, ID: 8}
 
 	message, err := h.enqueueGet(context.Background(), target, 3, "https://EXAMPLE.com/video#one")
-	if err != nil || message != "⏳ 任务已入队" {
+	if err != nil || !strings.Contains(message, "⏳") || !strings.Contains(message, "任务编号：<code>") || !strings.Contains(message, "入队") {
 		t.Fatalf("first enqueue = %q, %v", message, err)
 	}
 	first := <-q.Pop()
@@ -125,7 +126,7 @@ func TestEnqueueTagLegacyLedgerDoesNotClaimExistingTaskWasQueued(t *testing.T) {
 	h := &Handler{queue: queue.New(2), recent: recent, ledger: ledger, runtimeCfg: runtimeCfg}
 	target := tasks.Target{Kind: tasks.PeerChannel, ID: 8}
 
-	if message, err := h.enqueueTag(context.Background(), target, 3, []string{"instagram", "creator"}); err != nil || message != "⏳ tag 任务已入队（上限 2）" {
+	if message, err := h.enqueueTag(context.Background(), target, 3, []string{"instagram", "creator"}); err != nil || !strings.Contains(message, "任务编号：<code>") || !strings.Contains(message, "上限 2") {
 		t.Fatalf("first tag enqueue = %q, %v", message, err)
 	}
 	<-h.queue.Pop()
@@ -187,7 +188,7 @@ func TestTelegramInstagramPublicOptIn(t *testing.T) {
 		{"/get public https://www.instagram.com/user/", 3, false, false, ""},
 	} {
 		msg, err := h.HandleMessage(context.Background(), IncomingMessage{Text: tc.text, Chat: tasks.Target{Kind: tasks.PeerUser, ID: 3}, From: tasks.Target{Kind: tasks.PeerUser, ID: tc.user}})
-		if err != nil || (msg == "⏳ 任务已入队") != tc.accept {
+		if err != nil || strings.Contains(msg, "任务编号：<code>") != tc.accept {
 			t.Fatalf("%q: %q %v", tc.text, msg, err)
 		}
 		select {
@@ -216,7 +217,7 @@ func TestEnqueueGetAllowsRedownloadAfterTaskDone(t *testing.T) {
 	target := tasks.Target{Kind: tasks.PeerChannel, ID: 8}
 
 	msg, err := h.enqueueGet(context.Background(), target, 3, "https://www.tiktok.com/@demo/video/123456")
-	if err != nil || msg != "⏳ 任务已入队" {
+	if err != nil || !strings.Contains(msg, "任务编号：<code>") {
 		t.Fatalf("first enqueue = %q, %v", msg, err)
 	}
 	first := <-q.Pop()
@@ -233,7 +234,7 @@ func TestEnqueueGetAllowsRedownloadAfterTaskDone(t *testing.T) {
 	}
 
 	msg, err = h.enqueueGet(context.Background(), target, 3, "https://www.tiktok.com/@demo/video/123456")
-	if err != nil || msg != "⏳ 任务已入队" {
+	if err != nil || !strings.Contains(msg, "任务编号：<code>") {
 		t.Fatalf("redownload after done = %q, %v", msg, err)
 	}
 	second := <-q.Pop()

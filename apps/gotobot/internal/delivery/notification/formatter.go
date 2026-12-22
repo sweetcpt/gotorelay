@@ -1,6 +1,7 @@
 package notification
 
 import (
+	"strings"
 	"time"
 
 	"gotobot/internal/delivery/notifyfmt"
@@ -38,11 +39,10 @@ func (m NotificationMessage) Format() string {
 	if at.IsZero() {
 		at = time.Now()
 	}
-	ref := ""
-	if m.TaskID != "" {
-		ref = "任务编号：" + m.TaskID
+	if taskID := strings.TrimSpace(m.TaskID); taskID != "" {
+		return notifyfmt.TaskStage(m.Character, m.Source, m.Stage, taskID, at)
 	}
-	return notifyfmt.Stage(m.Character, m.Source, m.Stage, ref, at)
+	return notifyfmt.Stage(m.Character, m.Source, m.Stage, "", at)
 }
 
 func BuildNotificationMessage(character, source string, eventType EventType, stage, taskID string) NotificationMessage {
