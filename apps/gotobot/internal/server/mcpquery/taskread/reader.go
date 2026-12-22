@@ -154,12 +154,18 @@ func (r *Reader) Configure(cfg SecurityConfig) error {
 		ttl = 30 * time.Minute
 	}
 	r.cfg = SecurityConfig{
-		Secret:    append([]byte(nil), cfg.Secret...),
-		ServiceID: strings.TrimSpace(cfg.ServiceID),
-		NodeID:    strings.TrimSpace(cfg.NodeID),
-		TTL:       ttl,
+		Secret:          append([]byte(nil), cfg.Secret...),
+		ServiceID:       strings.TrimSpace(cfg.ServiceID),
+		NodeID:          strings.TrimSpace(cfg.NodeID),
+		TTL:             ttl,
+		OwnerDirectMode: cfg.OwnerDirectMode,
 	}
 	return nil
+}
+
+// SetOwnerDirectMode toggles owner-direct relaxed non-credential readability.
+func (r *Reader) SetOwnerDirectMode(enabled bool) {
+	r.cfg.OwnerDirectMode = enabled
 }
 
 // ConfigureStorage installs trusted local inspectors at startup only.
@@ -232,6 +238,12 @@ func (r *Reader) scanCandidates(ctx context.Context, asOf time.Time, f Filter, v
 		deliveries := normalizedDeliveries(record)
 		ret := retentionOf(record)
 		summary := summarize(record, asOf, deliveries, r.cfg.Secret, ret)
+		if r.cfg.OwnerDirectMode {
+			src := record.Task.RoutingSource()
+			summary.SourceAccount = sanitizeOwnerText(src.Account, 128)
+			summary.RawError = sanitizeOwnerText(record.Error, 512)
+			summary.RawWarning = sanitizeOwnerText(record.Warning, 512)
+		}
 		if f.FailureKind == "file_missing" && r.inspectTask != nil {
 			v := r.inspectTask(record, r.now())
 			applyStorage(&summary.Retention, v)
@@ -433,6 +445,14 @@ func (r *Reader) Get(ctx context.Context, taskID string) (TaskDetail, bool, erro
 		return TaskDetail{}, false, nil
 	}
 	d := detail(record, r.now().UTC(), normalizedDeliveries(record), r.cfg.Secret)
+	if r.cfg.OwnerDirectMode {
+		src := record.Task.RoutingSource()
+		d.SourceAccount = sanitizeOwnerText(src.Account, 128)
+		d.RawError = sanitizeOwnerText(record.Error, 512)
+		d.RawWarning = sanitizeOwnerText(record.Warning, 512)
+		d.Source.Account = sanitizeOwnerText(src.Account, 128)
+		d.Source.ContentID = sanitizeOwnerText(src.ContentID, 128)
+	}
 	if r.inspectTask != nil {
 		v := r.inspectTask(record, r.now())
 		applyStorage(&d.Retention, v)
@@ -471,6 +491,9 @@ func (r *Reader) ListReceipts(ctx context.Context, taskID string, limit int, cur
 	for _, delivery := range d {
 		v := receiptProjection(delivery, r.cfg.Secret)
 		v.AccountAlias = keyedAlias(r.cfg.Secret, "acct_", delivery.AccountID)
+		if r.cfg.OwnerDirectMode {
+			v.RawError = sanitizeOwnerText(delivery.Error, 512)
+		}
 		if len(delivery.DependsOn) > 100 {
 			return ReceiptPage{}, errors.New("dependency bound exceeded")
 		}
@@ -537,6 +560,9 @@ func (r *Reader) ListMedia(ctx context.Context, taskID string, limit int, cursor
 		v := mediaProjection(artifact, r.cfg.Secret)
 		v.Owner = safeEnum(string(artifact.Owner), map[string]struct{}{"tgbot": {}, "external": {}, "unknown": {}})
 		v.HasCleanupError = artifact.LastError != ""
+		if r.cfg.OwnerDirectMode {
+			v.Path = sanitizeOwnerText(artifact.Path, 512)
+		}
 		items = append(items, v)
 	}
 	ids := []string{}

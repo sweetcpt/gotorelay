@@ -138,6 +138,7 @@ type Config struct {
 	MCPScopedMediaLauncher      string            `yaml:"mcp_scoped_media_launcher"`
 	MCPScopedMediaBwrap         string            `yaml:"mcp_scoped_media_bwrap"`
 	MCPWriteEnabled             bool              `yaml:"mcp_write_enabled"`
+	MCPOwnerDirectMode          bool              `yaml:"mcp_owner_direct_mode"`
 	MCPWriteToken               string            `yaml:"mcp_write_token"`
 	MCPApprovalToken            string            `yaml:"mcp_approval_token"`
 	MCPWriteIdentity            string            `yaml:"mcp_write_identity"`
@@ -612,6 +613,9 @@ func LoadWithOptions(path string, opts LoadOptions) (Config, error) {
 	if v := os.Getenv("GOTORELAY_MCP_APPROVAL_TOKEN"); v != "" {
 		cfg.MCPApprovalToken = v
 	}
+	if v := strings.TrimSpace(os.Getenv("GOTORELAY_MCP_OWNER_DIRECT_MODE")); v != "" {
+		cfg.MCPOwnerDirectMode = strings.EqualFold(v, "true") || v == "1"
+	}
 	if v := os.Getenv("GOTORELAY_PYTHON_MONITOR_KEY"); v != "" {
 		cfg.PythonMonitorControlKey = v
 	}
@@ -831,6 +835,9 @@ func (c Config) ValidateStartup() error {
 			}
 		}
 	}
+	if c.MCPOwnerDirectMode && !c.MCPWriteEnabled {
+		problems = append(problems, "mcp_owner_direct_mode requires mcp_write_enabled")
+	}
 	if c.MCPWriteEnabled {
 		if !c.MCPEnabled {
 			problems = append(problems, "mcp_write_enabled requires mcp_enabled")
@@ -841,7 +848,10 @@ func (c Config) ValidateStartup() error {
 		if strings.TrimSpace(c.StateDir) == "" {
 			problems = append(problems, "MCP action store requires a configured state_dir")
 		}
-		secrets := []string{c.MCPToken, c.MCPReadKey, c.MCPWriteToken, c.MCPApprovalToken}
+		secrets := []string{c.MCPToken, c.MCPReadKey, c.MCPWriteToken}
+		if !c.MCPOwnerDirectMode || c.MCPApprovalToken != "" {
+			secrets = append(secrets, c.MCPApprovalToken)
+		}
 		for i := 2; i < len(secrets); i++ {
 			if len(secrets[i]) < 32 || strings.TrimSpace(secrets[i]) != secrets[i] {
 				problems = append(problems, "MCP write and approval tokens must each contain at least 32 characters")
@@ -857,7 +867,7 @@ func (c Config) ValidateStartup() error {
 				}
 			}
 		}
-		if mcpaction.ValidatePolicy(c.MCPWriteScopes, c.MCPActionGrants) != nil {
+		if mcpaction.ValidatePolicyWithMode(c.MCPWriteScopes, c.MCPActionGrants, c.MCPOwnerDirectMode) != nil {
 			problems = append(problems, "invalid MCP action scope/object grants or direct policy")
 		}
 	}

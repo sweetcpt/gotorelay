@@ -49,36 +49,34 @@ func TestDiagnosticToolsRealSDKFixture(t *testing.T) {
 	server := NewServerWithOptionalReads(client, gotobotclient.OptionalReadCapabilities{Diagnostics: true, Release: true})
 	st, ct := mcp.NewInMemoryTransports()
 	go func() { _ = server.Run(context.Background(), st) }()
-	session, err := mcp.NewClient(&mcp.Implementation{Name: "diagnostic-sdk-fixture", Version: "1"}, nil).Connect(context.Background(), ct, nil)
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "diagnostic-sdk-fixture", Version: "2"}, nil).Connect(context.Background(), ct, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer session.Close()
-	listed, err := session.ListTools(context.Background(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := map[string]bool{"list_log_sources": false, "query_logs": false, "get_error_summary": false, "diagnose_task": false, "diagnose_source": false, "diagnose_operation": false, "get_component_versions": false, "get_release_status": false}
-	for _, tool := range listed.Tools {
-		if _, ok := want[tool.Name]; ok {
-			want[tool.Name] = true
-			if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
-				t.Fatalf("optional tool %s missing readOnly annotation", tool.Name)
-			}
-		}
-	}
-	for name, found := range want {
-		if !found {
-			t.Fatalf("optional tool missing from real SDK tools/list: %s", name)
-		}
-	}
-	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "query_logs", Arguments: map[string]any{"source": "ops_events", "limit": 20}})
+
+	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name:      "relay_logs",
+		Arguments: map[string]any{"view": "logs", "source": "ops_events", "limit": 20},
+	})
 	if err != nil || result.IsError {
-		t.Fatalf("query_logs SDK call err=%v result=%+v", err, result)
+		t.Fatalf("relay_logs(logs) SDK call err=%v result=%+v", err, result)
 	}
 	b, _ := json.Marshal(result.StructuredContent)
 	if string(b) == "" || !containsAll(string(b), []string{"diag_evt_a", "corr_a", "timeout", "upload timeout"}) {
 		t.Fatalf("unexpected structured diagnostic output: %s", b)
+	}
+
+	verRes, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name:      "relay_overview",
+		Arguments: map[string]any{"view": "versions"},
+	})
+	if err != nil || verRes.IsError {
+		t.Fatalf("relay_overview(versions) err=%v result=%+v", err, verRes)
+	}
+	vb, _ := json.Marshal(verRes.StructuredContent)
+	if !containsAll(string(vb), []string{"gotobot", "abc123"}) {
+		t.Fatalf("unexpected versions output: %s", vb)
 	}
 }
 

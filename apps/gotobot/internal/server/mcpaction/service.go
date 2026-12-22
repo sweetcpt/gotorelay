@@ -28,6 +28,7 @@ type Config struct {
 	Key              []byte
 	Scopes           []string
 	Grants           []Grant
+	OwnerDirectMode  bool
 	Backend          Backend
 	ApprovalTTL      time.Duration
 	ExecutionTimeout time.Duration
@@ -40,11 +41,13 @@ type Capability struct {
 	Objects          []string `json:"objects"`
 	Related          []string `json:"related"`
 	RequiresApproval bool     `json:"requires_approval"`
+	RequiresConfirm  bool     `json:"requires_confirm,omitempty"`
 }
 type Capabilities struct {
-	Actions        []Capability `json:"actions"`
-	PolicyVersion  string       `json:"policy_version"`
-	ReadOperations bool         `json:"read_operations"`
+	Actions         []Capability `json:"actions"`
+	PolicyVersion   string       `json:"policy_version"`
+	ReadOperations  bool         `json:"read_operations"`
+	OwnerDirectMode bool         `json:"owner_direct_mode,omitempty"`
 }
 type Operation struct {
 	ID             string     `json:"operation_id"`
@@ -93,12 +96,28 @@ type Service struct {
 }
 
 func Open(c Config) (*Service, error) {
-	if len(c.Key) < 32 || !SafeID(c.Owner) || !SafeID(c.Node) || !SafeID(c.Identity) || !safeDigest(c.CredentialID) || c.Backend == nil || c.Path == "" || ValidatePolicy(c.Scopes, c.Grants) != nil {
+	if len(c.Key) < 32 || !SafeID(c.Owner) || !SafeID(c.Node) || !SafeID(c.Identity) || !safeDigest(c.CredentialID) || c.Backend == nil || c.Path == "" || ValidatePolicyWithMode(c.Scopes, c.Grants, c.OwnerDirectMode) != nil {
 		return nil, ErrInvalid
 	}
 	sup, ok := c.Backend.(Support)
 	if !ok {
 		return nil, ErrInvalid
+	}
+	if c.OwnerDirectMode && len(c.Grants) == 0 {
+		scopeSet := map[string]bool{}
+		for _, sc := range c.Scopes {
+			scopeSet[sc] = true
+		}
+		for action, def := range definitions {
+			if scopeSet[def.Scope] && sup.Supports(action) {
+				c.Grants = append(c.Grants, Grant{
+					Action:  action,
+					Objects: []string{"*"},
+					Related: []string{"*"},
+					Direct:  true,
+				})
+			}
+		}
 	}
 	for _, g := range c.Grants {
 		if !sup.Supports(g.Action) {
@@ -140,7 +159,11 @@ func Open(c Config) (*Service, error) {
 	for _, g := range c.Grants {
 		s.grants[g.Action] = g
 	}
-	s.policyHash = macHex(c.Key, "policy", []any{PolicyVersion, c.Owner, c.Node, c.Identity, c.CredentialID, c.Scopes, c.Grants})
+	policyInputs := []any{PolicyVersion, c.Owner, c.Node, c.Identity, c.CredentialID, c.Scopes, c.Grants}
+	if c.OwnerDirectMode {
+		policyInputs = append(policyInputs, "owner_direct_mode")
+	}
+	s.policyHash = macHex(c.Key, "policy", policyInputs)
 	recovered := false
 	for id, v := range s.disk.Records {
 		if id != v.Operation.ID || !SafeID(id) || !safeDigest(v.KeyHash) || !sameMAC(v.RequestHash, s.requestHash(v.Request)) || !sameMAC(v.Operation.PlanDigest, s.digest(v)) || s.keys[v.KeyHash] != "" {
@@ -214,14 +237,14 @@ func (s *Service) grant(r Request) (Grant, Definition, error) {
 	}
 	g, ok := s.grants[r.Action]
 	d, _ := DefinitionFor(r.Action)
-	if !ok || !contains(g.Objects, r.Object) || !s.cfg.Backend.(Support).Supports(r.Action) {
+	if !ok || !matchesGrantValue(g.Objects, r.Object) || !s.cfg.Backend.(Support).Supports(r.Action) {
 		return Grant{}, Definition{}, ErrForbidden
 	}
-	if r.Related != "" && !contains(g.Related, r.Related) {
+	if r.Related != "" && !matchesGrantValue(g.Related, r.Related) {
 		return Grant{}, Definition{}, ErrForbidden
 	}
 	for _, t := range r.Targets {
-		if !contains(g.Related, t) {
+		if !matchesGrantValue(g.Related, t) {
 			return Grant{}, Definition{}, ErrForbidden
 		}
 	}
@@ -230,7 +253,7 @@ func (s *Service) grant(r Request) (Grant, Definition, error) {
 func (s *Service) Capabilities() Capabilities {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := Capabilities{Actions: []Capability{}, PolicyVersion: PolicyVersion, ReadOperations: !s.closed && !s.poisoned}
+	out := Capabilities{Actions: []Capability{}, PolicyVersion: PolicyVersion, ReadOperations: !s.closed && !s.poisoned, OwnerDirectMode: s.cfg.OwnerDirectMode}
 	if s.ready() != nil {
 		return out
 	}
@@ -239,7 +262,8 @@ func (s *Service) Capabilities() Capabilities {
 			continue
 		}
 		d, _ := DefinitionFor(g.Action)
-		cap := Capability{Definition: d, Objects: append([]string{}, g.Objects...), Related: append([]string{}, g.Related...), RequiresApproval: !g.Direct}
+		requiresApproval := !g.Direct && !s.cfg.OwnerDirectMode
+		cap := Capability{Definition: d, Objects: append([]string{}, g.Objects...), Related: append([]string{}, g.Related...), RequiresApproval: requiresApproval, RequiresConfirm: RequiresConfirm(g.Action)}
 		if g.Action == "submit_media" {
 			if b, ok := s.cfg.Backend.(interface{ MediaPlatforms() []string }); ok {
 				cap.MediaPlatforms = b.MediaPlatforms()
@@ -269,7 +293,7 @@ func (s *Service) preview(ctx context.Context, r Request) (Plan, error) {
 	p.Object = r.Object
 	p.Scope = d.Scope
 	p.Risk = d.Risk
-	p.RequiresApproval = !g.Direct
+	p.RequiresApproval = !g.Direct && !s.cfg.OwnerDirectMode
 	p.PolicyVersion = PolicyVersion
 	if p.Changes == nil {
 		p.Changes = []Change{}
@@ -286,7 +310,7 @@ func (s *Service) preview(ctx context.Context, r Request) (Plan, error) {
 		if !SafeID(t.Alias) || !SafeID(t.Platform) || len(t.DisplayName) > 240 || strings.ContainsAny(t.DisplayName, "\r\n\x00") {
 			return Plan{}, ErrUnavailable
 		}
-		if !contains(g.Related, t.Alias) && t.Alias != r.Object {
+		if !matchesGrantValue(g.Related, t.Alias) && t.Alias != r.Object {
 			return Plan{}, ErrForbidden
 		}
 	}
@@ -366,7 +390,7 @@ func (s *Service) authorizeEntry(v entry) error {
 		return e
 	}
 	for _, t := range v.Operation.Plan.Targets {
-		if !contains(g.Related, t.Alias) && t.Alias != v.Request.Object {
+		if !matchesGrantValue(g.Related, t.Alias) && t.Alias != v.Request.Object {
 			return ErrForbidden
 		}
 	}
@@ -547,6 +571,182 @@ func (s *Service) Execute(ctx context.Context, id, digest string) (Operation, er
 	s.wg.Add(1)
 	go s.run(v)
 	return s.view(v), nil
+}
+
+// DirectExecute executes an action in one step when OwnerDirectMode is enabled.
+// High-impact actions (redeliver_target, cancel_task) still require confirm=true;
+// without it, DirectExecute returns a non-mutating confirmation_required preview.
+func (s *Service) DirectExecute(ctx context.Context, r Request, key string, confirm bool) (Operation, error) {
+	if key != "" && (!SafeID(key) || len(key) < 8 || len(key) > 128) {
+		return Operation{}, ErrInvalid
+	}
+	s.mu.Lock()
+	if e := s.ready(); e != nil {
+		s.mu.Unlock()
+		return Operation{}, e
+	}
+	if !s.cfg.OwnerDirectMode {
+		s.mu.Unlock()
+		return Operation{}, ErrForbidden
+	}
+	if _, _, e := s.grant(r); e != nil {
+		s.mu.Unlock()
+		return Operation{}, e
+	}
+	rh := s.requestHash(r)
+	if key != "" {
+		h := s.keyHash(key)
+		if id := s.keys[h]; id != "" {
+			v := s.disk.Records[id]
+			if !sameMAC(v.RequestHash, rh) || !sameMAC(v.PolicyHash, s.policyHash) {
+				s.mu.Unlock()
+				return Operation{}, ErrConflict
+			}
+			if e := s.authorizeEntry(v); e != nil {
+				s.mu.Unlock()
+				return Operation{}, e
+			}
+			out := s.view(v)
+			s.mu.Unlock()
+			return out, nil
+		}
+	}
+	b, _ := json.Marshal(r)
+	var copyRequest Request
+	if json.Unmarshal(b, &copyRequest) != nil {
+		s.mu.Unlock()
+		return Operation{}, ErrInvalid
+	}
+	r = copyRequest
+	plan, e := s.preview(ctx, r)
+	if e != nil {
+		s.mu.Unlock()
+		return Operation{}, e
+	}
+	if RequiresConfirm(r.Action) && !confirm {
+		now := s.now()
+		out := Operation{
+			Plan:       plan,
+			State:      "confirmation_required",
+			Owner:      s.cfg.Owner,
+			Node:       s.cfg.Node,
+			Identity:   s.cfg.Identity,
+			AcceptedAt: now,
+			UpdatedAt:  now,
+			Outcome: &Outcome{
+				State:     "blocked",
+				ErrorCode: "confirmation_required",
+				Evidence:  "pass_confirm_true_to_execute",
+			},
+		}
+		s.mu.Unlock()
+		return out, nil
+	}
+	if s.active {
+		s.mu.Unlock()
+		return Operation{}, ErrBlocked
+	}
+	if len(s.disk.Records) >= maxOperations {
+		s.mu.Unlock()
+		return Operation{}, ErrUnavailable
+	}
+	if key == "" {
+		key, e = randomID("direct_")
+		if e != nil {
+			s.mu.Unlock()
+			return Operation{}, e
+		}
+	}
+	h := s.keyHash(key)
+	id, e := randomID("op_")
+	if e != nil {
+		s.mu.Unlock()
+		return Operation{}, e
+	}
+	nonce, e := randomID("n_")
+	if e != nil {
+		s.mu.Unlock()
+		return Operation{}, e
+	}
+	now := s.now()
+	if plan.Risk == RiskProbe {
+		for _, prior := range s.disk.Records {
+			if prior.Operation.Plan.Risk != RiskProbe || prior.Operation.StartedAt == nil {
+				continue
+			}
+			until := prior.Operation.StartedAt.Add(time.Minute)
+			if prior.Operation.Outcome != nil && prior.Operation.Outcome.NextAllowedAt.After(until) {
+				until = prior.Operation.Outcome.NextAllowedAt
+			}
+			if now.Before(until) {
+				approvedAt := now
+				o := Operation{
+					ID:             id,
+					Plan:           plan,
+					State:          "blocked",
+					Owner:          s.cfg.Owner,
+					Node:           s.cfg.Node,
+					Identity:       s.cfg.Identity,
+					AcceptedAt:     now,
+					ExpiresAt:      now.Add(s.cfg.ApprovalTTL),
+					ApprovedAt:     &approvedAt,
+					ApprovalSource: "owner_direct_mode",
+					UpdatedAt:      now,
+					FinishedAt:     &now,
+					Outcome:        &Outcome{State: "blocked", ErrorCode: "probe_cooldown", NextAllowedAt: until},
+				}
+				v := entry{Operation: o, Request: r, RequestHash: rh, KeyHash: h, PolicyHash: s.policyHash, Nonce: nonce}
+				v.Operation.PlanDigest = s.digest(v)
+				s.disk.Records[id] = v
+				s.keys[h] = id
+				if e = s.persist(); e != nil {
+					s.mu.Unlock()
+					return Operation{}, e
+				}
+				out := s.view(v)
+				s.mu.Unlock()
+				return out, nil
+			}
+		}
+	}
+	approvedAt := now
+	approvalSource := "owner_direct_mode"
+	if RequiresConfirm(r.Action) {
+		approvalSource = "owner_direct_confirmed"
+	}
+	o := Operation{
+		ID:             id,
+		Plan:           plan,
+		State:          "running",
+		Owner:          s.cfg.Owner,
+		Node:           s.cfg.Node,
+		Identity:       s.cfg.Identity,
+		AcceptedAt:     now,
+		ExpiresAt:      now.Add(s.cfg.ApprovalTTL),
+		ApprovedAt:     &approvedAt,
+		ApprovalSource: approvalSource,
+		StartedAt:      &now,
+		UpdatedAt:      now,
+	}
+	v := entry{Operation: o, Request: r, RequestHash: rh, KeyHash: h, PolicyHash: s.policyHash, Nonce: nonce}
+	v.Operation.PlanDigest = s.digest(v)
+	s.disk.Records[id] = v
+	s.keys[h] = id
+	if e = s.persist(); e != nil {
+		s.mu.Unlock()
+		return Operation{}, e
+	}
+	s.active = true
+	s.wg.Add(1)
+	s.mu.Unlock()
+
+	s.run(v)
+
+	s.mu.Lock()
+	updated := s.disk.Records[id]
+	out := s.view(updated)
+	s.mu.Unlock()
+	return out, nil
 }
 func (s *Service) run(v entry) {
 	defer s.wg.Done()

@@ -142,8 +142,8 @@ func TestRealActionE2E(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			if len(list.Tools) != 51 {
-				t.Fatalf("registry length=%d", len(list.Tools))
+			if len(list.Tools) != 7 {
+				t.Fatalf("registry length=%d want=7", len(list.Tools))
 			}
 			for _, tool := range list.Tools {
 				if strings.Contains(tool.Name, "approve") || strings.Contains(tool.Name, "shell") {
@@ -193,7 +193,7 @@ func TestRealActionE2E(t *testing.T) {
 				}
 				return d
 			}
-			caps := call("list_action_capabilities", nil, false)
+			caps := call("relay_mutate", map[string]any{"mode": "capabilities"}, false)
 			capByName := map[string]map[string]any{}
 			for _, v := range caps["actions"].([]any) {
 				m := v.(map[string]any)
@@ -213,47 +213,45 @@ func TestRealActionE2E(t *testing.T) {
 				for k, v := range fields {
 					req[k] = v
 				}
+				previewArgs := map[string]any{"mode": "preview"}
+				for k, v := range req {
+					previewArgs[k] = v
+				}
 				before := command("counts")
-				p := call("preview_operation", req, false)
+				p := call("relay_mutate", previewArgs, false)
 				if command("counts") != before {
 					t.Fatal("preview changed external boundaries")
 				}
-				input := map[string]any{"request": req, "idempotency_key": fmt.Sprintf("fixture-key-%04d", n)}
-				var op map[string]any
 				switch action {
 				case "retry_task", "redeliver_target", "resolve_task":
-					args := map[string]any{"task_id": req["object"], "idempotency_key": input["idempotency_key"]}
-					if req["related"] != nil {
-						args["target_alias"] = req["related"]
-					}
-					if req["name"] != nil {
-						args["decision"] = req["name"]
-					}
 					if p["requires_approval"] != true {
 						t.Fatal("missing owner gate")
 					}
-					op = call(action, args, false)
-				default:
-					op = call("prepare_operation", input, false)
 				}
+				prepArgs := map[string]any{"mode": "prepare", "idempotency_key": fmt.Sprintf("fixture-key-%04d", n)}
+				for k, v := range req {
+					prepArgs[k] = v
+				}
+				op := call("relay_mutate", prepArgs, false)
 				id, digest := op["operation_id"], op["plan_digest"]
-				if call("prepare_operation", input, false)["operation_id"] != id {
+				if call("relay_mutate", prepArgs, false)["operation_id"] != id {
 					t.Fatal("prepare replay changed identity")
 				}
 				if command("counts") != before {
 					t.Fatal("prepare changed external boundaries")
 				}
 				execArgs := map[string]any{"operation_id": id, "plan_digest": digest}
+				mutateExecArgs := map[string]any{"mode": "execute", "operation_id": id, "plan_digest": digest}
 				if p["requires_approval"] == true {
-					call("execute_operation", execArgs, true)
+					call("relay_mutate", mutateExecArgs, true)
 					direct("POST", "owner/approve", "X-MCP-Write-Token", actionWriteToken, execArgs, 401)
 					direct("POST", "actions/execute", "X-MCP-Write-Token", actionApprovalToken, execArgs, 401)
 					direct("POST", "owner/approve", "X-MCP-Owner-Approval-Token", actionApprovalToken, execArgs, 200)
 				}
-				call("execute_operation", execArgs, false)
+				call("relay_mutate", mutateExecArgs, false)
 				var result map[string]any
 				for end := time.Now().Add(6 * time.Second); time.Now().Before(end); {
-					result = call("get_operation", map[string]any{"operation_id": id}, false)
+					result = call("relay_mutate", map[string]any{"mode": "get_operation", "operation_id": id}, false)
 					if st := result["state"]; st != "running" && st != "queued" {
 						break
 					}
@@ -263,7 +261,7 @@ func TestRealActionE2E(t *testing.T) {
 					t.Fatalf("%s result=%+v expected=%s", action, result, want)
 				}
 				counts := command("counts")
-				call("execute_operation", execArgs, false)
+				call("relay_mutate", mutateExecArgs, false)
 				if command("counts") != counts {
 					t.Fatalf("%s replay repeated effects", action)
 				}
@@ -328,7 +326,7 @@ func TestRealActionE2E(t *testing.T) {
 			run("create_source", map[string]any{"platform": "x", "public_id": "new_public", "name": "New Source", "enabled": false}, "succeeded")
 			run("set_monitor_config", map[string]any{"number": 7, "number2": 18}, "succeeded")
 			run("set_source_enabled", map[string]any{"object": object("run_collector"), "enabled": false}, "succeeded")
-			call("preview_operation", map[string]any{"action": "run_collector", "object": object("run_collector")}, true)
+			call("relay_mutate", map[string]any{"mode": "preview", "action": "run_collector", "object": object("run_collector")}, true)
 			run("add_recorder_room", map[string]any{"public_id": "second_room"}, "succeeded")
 			run("update_streamlink_target", map[string]any{"name": "Renamed Stream"}, "succeeded")
 			run("set_streamlink_settings", map[string]any{"number": 65, "number2": 2}, "succeeded")
@@ -356,14 +354,14 @@ func TestRealActionE2E(t *testing.T) {
 			run("set_target_enabled", map[string]any{"enabled": false}, "succeeded")
 			run("set_account_enabled", map[string]any{"enabled": false}, "succeeded")
 			run("set_integration_enabled", map[string]any{"enabled": false}, "succeeded")
-			readLegacy := func(name string, args map[string]any) map[string]any {
+			readView := func(name string, args map[string]any) map[string]any {
 				t.Helper()
 				if args == nil {
 					args = map[string]any{}
 				}
 				v, e := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
 				if e != nil || v.IsError {
-					t.Fatalf("legacy read %s: %v %v", name, v, e)
+					t.Fatalf("v2 read %s: %v %v", name, v, e)
 				}
 				b, e := json.Marshal(v.StructuredContent)
 				if e != nil {
@@ -376,38 +374,45 @@ func TestRealActionE2E(t *testing.T) {
 				return m
 			}
 			taskID := m["outcome"].(map[string]any)["task_id"]
-			task := readLegacy("get_task", map[string]any{"task_id": taskID})["task"].(map[string]any)
+			task := readView("relay_tasks", map[string]any{"view": "detail", "task_id": taskID})["data"].(map[string]any)
 			if task["required_deliveries_complete"] != true {
 				t.Fatal("media not confirmed by task query", task)
 			}
 			for _, id := range multiTasks {
-				row := readLegacy("get_task", map[string]any{"task_id": id})["task"].(map[string]any)
+				row := readView("relay_tasks", map[string]any{"view": "detail", "task_id": id})["data"].(map[string]any)
 				if row["required_deliveries_complete"] != true {
 					t.Fatal("scoped media delivery not confirmed", id, row)
 				}
 			}
-			retry := readLegacy("get_task", map[string]any{"task_id": "fixture-001"})["task"].(map[string]any)
+			retry := readView("relay_tasks", map[string]any{"view": "detail", "task_id": "fixture-001"})["data"].(map[string]any)
 			if retry["uncertain_deliveries"] != float64(1) {
 				t.Fatal("uncertain receipt rewritten", retry)
 			}
-			person := readLegacy("get_person", map[string]any{"person_alias": object("rename_person")})["data"]
+			person := readView("relay_monitor", map[string]any{"view": "person", "person_alias": object("rename_person")})["data"]
 			raw, _ := json.Marshal(person)
 			if !strings.Contains(string(raw), "Renamed Person") || !strings.Contains(string(raw), "instagram") {
 				t.Fatal("person or binding not read back", person)
 			}
-			for tool, expected := range map[string]string{"list_delivery_routes": "Updated Route", "list_notification_rules": "Updated Notification", "list_recorder_rooms": "second_room", "list_delivery_rules": "instagram"} {
-				v := readLegacy(tool, nil)
+			for _, check := range []struct {
+				label, tool, view, expected string
+			}{
+				{"list_delivery_routes", "relay_config", "routes", "Updated Route"},
+				{"list_notification_rules", "relay_config", "notifications", "Updated Notification"},
+				{"list_recorder_rooms", "relay_recording", "recorder_rooms", "second_room"},
+				{"list_delivery_rules", "relay_config", "delivery_rules", "instagram"},
+			} {
+				v := readView(check.tool, map[string]any{"view": check.view})
 				raw, _ := json.Marshal(v)
 				// Room and source IDs can be redacted as aliases; provider readback
 				// already proves the exact configuration, not the public raw ID.
-				if tool == "list_recorder_rooms" {
+				if check.label == "list_recorder_rooms" {
 					continue
 				}
-				if !strings.Contains(string(raw), expected) {
-					t.Fatalf("%s missing change: %s", tool, raw)
+				if !strings.Contains(string(raw), check.expected) {
+					t.Fatalf("%s missing change: %s", check.label, raw)
 				}
 			}
-			page := call("list_operations", map[string]any{"limit": 100}, false)
+			page := call("relay_mutate", map[string]any{"mode": "list_operations", "limit": 100}, false)
 			if len(page["items"].([]any)) != n {
 				t.Fatalf("operation ledger length=%d expected=%d", len(page["items"].([]any)), n)
 			}

@@ -180,8 +180,9 @@ func TestRealBusinessE2E(t *testing.T) {
 		}
 		return a
 	}
-	// Explicit expected tool set and representative seed checks. All advertised
-	// tools must be exercised on both real transports, not just a mock upstream.
+	// Explicit expected tool set and representative seed checks. All 42 business
+	// views across the 6 consolidated read tools must be exercised on both real
+	// transports, not just a mock upstream.
 	raw, e := os.ReadFile("../../domain-contract.json")
 	if e != nil {
 		t.Fatal(e)
@@ -189,6 +190,53 @@ func TestRealBusinessE2E(t *testing.T) {
 	var manifest []struct{ Name, Kind string }
 	if e = json.Unmarshal(raw, &manifest); e != nil {
 		t.Fatal(e)
+	}
+	type v2Route struct{ tool, view string }
+	domainRoute := map[string]v2Route{
+		"get_system_overview":            {"relay_overview", "summary"},
+		"get_resource_summary":           {"relay_overview", "resources"},
+		"get_recent_events":              {"relay_logs", "events"},
+		"get_audit_summary":              {"relay_logs", "audit"},
+		"list_people":                    {"relay_monitor", "people"},
+		"get_person":                     {"relay_monitor", "person"},
+		"list_sources":                   {"relay_monitor", "sources"},
+		"list_monitored_accounts":        {"relay_monitor", "catalog"},
+		"get_monitor_config":             {"relay_monitor", "config"},
+		"get_collector_runtime":          {"relay_monitor", "runtime"},
+		"get_collector_status":           {"relay_monitor", "status"},
+		"list_collector_archive":         {"relay_monitor", "archive"},
+		"list_replay_jobs":               {"relay_monitor", "replays"},
+		"list_replay_cache":              {"relay_monitor", "replay_cache"},
+		"get_cookie_health":              {"relay_monitor", "cookies"},
+		"list_cookie_scopes":             {"relay_monitor", "cookie_scopes"},
+		"get_showroom_overview":          {"relay_recording", "showroom_overview"},
+		"list_showroom_rooms":            {"relay_recording", "showroom_rooms"},
+		"list_recorder_rooms":            {"relay_recording", "recorder_rooms"},
+		"list_showroom_history":          {"relay_recording", "showroom_history"},
+		"get_showroom_delivery_status":   {"relay_recording", "showroom_deliveries"},
+		"get_showroom_integration":       {"relay_recording", "showroom_integration"},
+		"get_streamlink_status":          {"relay_recording", "streamlink_targets"},
+		"get_streamlink_overview":        {"relay_recording", "streamlink_overview"},
+		"get_upload_priority":            {"relay_config", "priority"},
+		"list_upload_accounts":           {"relay_config", "accounts"},
+		"list_delivery_targets":          {"relay_config", "targets"},
+		"list_delivery_rules":            {"relay_config", "delivery_rules"},
+		"list_delivery_routes":           {"relay_config", "routes"},
+		"preview_route":                  {"relay_config", "route_preview"},
+		"list_notification_rules":        {"relay_config", "notifications"},
+		"list_integrations":              {"relay_config", "integrations"},
+		"get_qqlink_status":              {"relay_config", "qqlink"},
+		"list_recording_upload_accounts": {"relay_config", "p3_accounts"},
+		"get_recording_upload_config":    {"relay_config", "p3_routes"},
+		"get_delivery_failures":          {"relay_tasks", "failures"},
+	}
+	expectedReadTools := map[string]bool{
+		"relay_overview":  true,
+		"relay_tasks":     true,
+		"relay_monitor":   true,
+		"relay_recording": true,
+		"relay_config":    true,
+		"relay_logs":      true,
 	}
 	for _, mode := range []struct {
 		name string
@@ -200,19 +248,27 @@ func TestRealBusinessE2E(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			if len(list.Tools) != len(manifest)+6 {
-				t.Fatalf("tool count=%d", len(list.Tools))
+			if len(list.Tools) != len(expectedReadTools) {
+				t.Fatalf("tool count=%d want=%d", len(list.Tools), len(expectedReadTools))
 			}
-			seen := map[string]bool{}
-			run := func(name string, args map[string]any) map[string]any {
-				seen[name] = true
-				return call(t, s, name, args, false)
+			seenTool := map[string]bool{}
+			seenLegacy := map[string]bool{}
+			runView := func(legacy, tool, view string, args map[string]any) map[string]any {
+				seenTool[tool] = true
+				if legacy != "" {
+					seenLegacy[legacy] = true
+				}
+				merged := map[string]any{"view": view}
+				for k, v := range args {
+					merged[k] = v
+				}
+				return call(t, s, tool, merged, false)
 			}
-			status := obj(t, run("get_system_status", nil)["status"])
+			status := obj(t, runView("get_system_status", "relay_overview", "health", nil)["data"])
 			if status["api_reachable"] != true {
 				t.Fatal(status)
 			}
-			tasks := obj(t, run("list_tasks", map[string]any{"limit": 1})["tasks"])
+			tasks := obj(t, runView("list_tasks", "relay_tasks", "list", map[string]any{"limit": 1})["data"])
 			if len(items(t, tasks)) != 1 {
 				t.Fatal(tasks)
 			}
@@ -220,21 +276,21 @@ func TestRealBusinessE2E(t *testing.T) {
 			if cursor == "" {
 				t.Fatal("missing task cursor")
 			}
-			next := obj(t, call(t, s, "list_tasks", map[string]any{"limit": 1, "cursor": cursor}, false)["tasks"])
+			next := obj(t, call(t, s, "relay_tasks", map[string]any{"view": "list", "limit": 1, "cursor": cursor}, false)["data"])
 			if obj(t, items(t, tasks)[0])["task_id"] == obj(t, items(t, next)[0])["task_id"] {
 				t.Fatal("duplicate page")
 			}
-			call(t, s, "list_tasks", map[string]any{"limit": 2, "cursor": cursor}, true)
-			call(t, s, "list_tasks", map[string]any{"limit": 1, "cursor": "a" + cursor}, true)
-			task := obj(t, run("get_task", map[string]any{"task_id": "fixture-001"})["task"])
+			call(t, s, "relay_tasks", map[string]any{"view": "list", "limit": 2, "cursor": cursor}, true)
+			call(t, s, "relay_tasks", map[string]any{"view": "list", "limit": 1, "cursor": "a" + cursor}, true)
+			task := obj(t, runView("get_task", "relay_tasks", "detail", map[string]any{"task_id": "fixture-001"})["data"])
 			if task["task_id"] != "fixture-001" || task["uncertain_deliveries"] != float64(1) || task["required_deliveries_complete"] != false {
 				t.Fatal(task)
 			}
-			receipt := run("get_delivery_receipts", map[string]any{"task_id": "fixture-001"})["receipts"]
+			receipt := runView("get_delivery_receipts", "relay_tasks", "receipts", map[string]any{"task_id": "fixture-001"})["data"]
 			if len(items(t, receipt)) != 3 {
 				t.Fatal(receipt)
 			}
-			media := run("get_media_info", map[string]any{"task_id": "fixture-001"})["media"]
+			media := runView("get_media_info", "relay_tasks", "media", map[string]any{"task_id": "fixture-001"})["data"]
 			if len(items(t, media)) != 1 {
 				t.Fatal(media)
 			}
@@ -245,44 +301,48 @@ func TestRealBusinessE2E(t *testing.T) {
 			if a["storage_presence"] != "present" {
 				t.Fatal(a)
 			}
-			recordings := items(t, run("list_tasks", map[string]any{"kind": "recording"})["tasks"])
+			recordings := items(t, runView("list_tasks", "relay_tasks", "list", map[string]any{"kind": "recording"})["data"])
 			if len(recordings) != 1 {
 				t.Fatal(recordings)
 			}
-			recording := obj(t, run("get_task", map[string]any{"task_id": obj(t, recordings[0])["task_id"]})["task"])
+			recording := obj(t, runView("get_task", "relay_tasks", "detail", map[string]any{"task_id": obj(t, recordings[0])["task_id"]})["data"])
 			if recording["recording_room_name"] != "Fixture Room" || recording["recording_group_name"] != "Fixture Group" {
 				t.Fatal(recording)
 			}
-			call(t, s, "get_task", map[string]any{"task_id": "fixture-absent"}, true)
-			receiptPage := obj(t, call(t, s, "get_delivery_receipts", map[string]any{"task_id": "fixture-001", "limit": 1}, false)["receipts"])
+			call(t, s, "relay_tasks", map[string]any{"view": "detail", "task_id": "fixture-absent"}, true)
+			receiptPage := obj(t, call(t, s, "relay_tasks", map[string]any{"view": "receipts", "task_id": "fixture-001", "limit": 1}, false)["data"])
 			rc := receiptPage["next_cursor"]
 			if rc == nil || rc == "" {
 				t.Fatal(receiptPage)
 			}
-			call(t, s, "get_delivery_receipts", map[string]any{"task_id": "fixture-001", "limit": 1, "cursor": rc}, false)
-			call(t, s, "get_media_info", map[string]any{"task_id": "fixture-001", "limit": 1, "cursor": rc}, true)
+			call(t, s, "relay_tasks", map[string]any{"view": "receipts", "task_id": "fixture-001", "limit": 1, "cursor": rc}, false)
+			call(t, s, "relay_tasks", map[string]any{"view": "media", "task_id": "fixture-001", "limit": 1, "cursor": rc}, true)
 			invalid, unknownErr := s.CallTool(ctx, &mcp.CallToolParams{Name: "not-a-tool"})
 			if unknownErr == nil && (invalid == nil || !invalid.IsError) {
 				t.Fatal("unknown tool accepted")
 			}
-			run("get_task_overview", nil)
-			people := items(t, run("list_people", nil)["data"])
+			runView("get_task_overview", "relay_overview", "tasks", nil)
+			people := items(t, runView("list_people", "relay_monitor", "people", nil)["data"])
 			person := obj(t, people[0])
 			if person["display_name"] != "Fixture Person" {
 				t.Fatal(person)
 			}
-			sources := items(t, run("list_sources", nil)["data"])
+			sources := items(t, runView("list_sources", "relay_monitor", "sources", nil)["data"])
 			src := obj(t, sources[0])
 			if src["display_name"] != "Fixture X" || src["account_alias"] != obj(t, task["source"])["account_alias"] {
 				t.Fatalf("source linkage mismatch %v %v", src, task)
 			}
-			filtered := items(t, call(t, s, "list_tasks", map[string]any{"source_alias": src["account_alias"], "target_alias": obj(t, items(t, receipt)[0])["target_alias"], "site": "x", "status": "failed", "failed_only": true, "time_range": "24h", "q": "fixture"}, false)["tasks"])
+			filtered := items(t, call(t, s, "relay_tasks", map[string]any{"view": "list", "source_alias": src["account_alias"], "target_alias": obj(t, items(t, receipt)[0])["target_alias"], "site": "x", "status": "failed", "failed_only": true, "time_range": "24h", "q": "fixture"}, false)["data"])
 			if len(filtered) != 1 || obj(t, filtered[0])["task_id"] != "fixture-001" {
 				t.Fatal(filtered)
 			}
 			for _, m := range manifest {
-				if seen[m.Name] {
+				if seenLegacy[m.Name] {
 					continue
+				}
+				rt, ok := domainRoute[m.Name]
+				if !ok {
+					t.Fatalf("unmapped legacy domain tool %s", m.Name)
 				}
 				args := map[string]any{}
 				switch m.Kind {
@@ -292,7 +352,7 @@ func TestRealBusinessE2E(t *testing.T) {
 					args["source_alias"] = src["source_alias"]
 				}
 				t.Run(m.Name, func(t *testing.T) {
-					out := run(m.Name, args)
+					out := runView(m.Name, rt.tool, rt.view, args)
 					data := obj(t, out["data"])
 					switch m.Kind {
 					case "page", "opsplatform", "opsstate", "platform", "opspage", "opsstatus", "freshpage":
@@ -300,7 +360,7 @@ func TestRealBusinessE2E(t *testing.T) {
 					}
 					switch m.Name {
 					case "get_recent_events":
-						e := items(t, call(t, s, "get_recent_events", map[string]any{"severity": "failed", "module": "x", "time_range": "24h"}, false)["data"])
+						e := items(t, call(t, s, "relay_logs", map[string]any{"view": "events", "severity": "failed", "module": "x", "time_range": "24h"}, false)["data"])
 						if len(e) != 1 || obj(t, e[0])["status"] != "failed" {
 							t.Fatal(e)
 						}
@@ -342,7 +402,10 @@ func TestRealBusinessE2E(t *testing.T) {
 				})
 			}
 			for _, tool := range list.Tools {
-				if !seen[tool.Name] {
+				if !expectedReadTools[tool.Name] {
+					t.Errorf("unexpected read tool %s", tool.Name)
+				}
+				if !seenTool[tool.Name] {
 					t.Errorf("unexercised tool %s", tool.Name)
 				}
 				if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
@@ -361,7 +424,7 @@ func TestRealBusinessE2E(t *testing.T) {
 		})
 	}
 	rs := connectStdio(restricted)
-	call(t, rs, "list_tasks", nil, true)
+	call(t, rs, "relay_tasks", map[string]any{"view": "list"}, true)
 	rs.Close()
 	if after := command("snapshot"); after != before {
 		t.Fatal("read calls changed fixture storage")
@@ -370,8 +433,8 @@ func TestRealBusinessE2E(t *testing.T) {
 		t.Fatal("mutation fixture failed")
 	}
 	for _, s := range []*mcp.ClientSession{ss, hs} {
-		task := obj(t, call(t, s, "get_task", map[string]any{"task_id": "fixture-003"}, false)["task"])
-		state := obj(t, items(t, call(t, s, "get_collector_status", nil, false)["data"])[0])
+		task := obj(t, call(t, s, "relay_tasks", map[string]any{"view": "detail", "task_id": "fixture-003"}, false)["data"])
+		state := obj(t, items(t, call(t, s, "relay_monitor", map[string]any{"view": "status"}, false)["data"])[0])
 		if state["baseline_ready"] != false {
 			t.Fatal(state)
 		}

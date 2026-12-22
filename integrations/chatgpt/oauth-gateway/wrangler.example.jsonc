@@ -12,6 +12,8 @@
     "GITHUB_OWNER_ID": "REPLACE_WITH_NUMERIC_ID",
     "GITHUB_CLIENT_ID": "REPLACE_WITH_OAUTH_CLIENT_ID",
     "CHATGPT_REDIRECT_URI": "https://chatgpt.com/connector_platform_oauth_redirect",
-    "REMOTE_WRITE_ENABLED": "false"
+    "REMOTE_WRITE_ENABLED": "false",
+    "ACCESS_TOKEN_TTL": "3600",
+    "REFRESH_TOKEN_TTL": "5184000"
   }
 }

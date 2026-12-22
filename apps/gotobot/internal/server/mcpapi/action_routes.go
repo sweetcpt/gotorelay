@@ -82,16 +82,24 @@ func (s *Server) registerActionRoutes(mux *http.ServeMux) {
 	write("actions/preview", "POST", s.actionPreview)
 	write("actions/prepare", "POST", s.actionPrepare)
 	write("actions/execute", "POST", s.actionExecute)
+	write("actions/direct", "POST", s.actionDirect)
 	write("operations", "GET", s.actionList)
 	write("operation", "GET", s.actionGet)
-	owner("operation", "GET", s.actionGet)
-	owner("approve", "POST", s.ownerApprove)
-	owner("reject", "POST", s.ownerReject)
+	if s.cfg.ApprovalToken != "" {
+		owner("operation", "GET", s.actionGet)
+		owner("approve", "POST", s.ownerApprove)
+		owner("reject", "POST", s.ownerReject)
+	}
 }
 
 type prepareActionInput struct {
 	Request        mcpaction.Request `json:"request"`
 	IdempotencyKey string            `json:"idempotency_key"`
+}
+type directActionInput struct {
+	Request        mcpaction.Request `json:"request"`
+	IdempotencyKey string            `json:"idempotency_key,omitempty"`
+	Confirm        bool              `json:"confirm,omitempty"`
 }
 type operationReference struct {
 	ID     string `json:"operation_id"`
@@ -220,6 +228,18 @@ func (s *Server) actionExecute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	o, e := s.cfg.Actions.Execute(r.Context(), in.ID, in.Digest)
+	if e != nil {
+		actionError(w, e)
+		return
+	}
+	s.respond(w, o, FreshnessCurrent)
+}
+func (s *Server) actionDirect(w http.ResponseWriter, r *http.Request) {
+	var in directActionInput
+	if !decodeAction(w, r, &in) {
+		return
+	}
+	o, e := s.cfg.Actions.DirectExecute(r.Context(), in.Request, in.IdempotencyKey, in.Confirm)
 	if e != nil {
 		actionError(w, e)
 		return

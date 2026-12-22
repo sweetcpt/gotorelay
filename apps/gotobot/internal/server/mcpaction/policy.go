@@ -63,6 +63,12 @@ func DefinitionFor(action string) (Definition, bool) {
 	d.Fields = append([]string{}, d.Fields...)
 	return d, ok
 }
+
+// RequiresConfirm reports whether an action requires an explicit confirm=true
+// parameter even when owner direct mode is enabled.
+func RequiresConfirm(action string) bool {
+	return action == "redeliver_target" || action == "cancel_task"
+}
 func ValidScope(s string) bool {
 	switch s {
 	case ScopeRedeliver, ScopeResolve, ScopeTask, ScopeMonitor, ScopeRecording, ScopeConfig, ScopeProbe, ScopeOperations:
@@ -99,11 +105,21 @@ func safeName(s string) bool {
 	return true
 }
 func validSet(v []string, max int) bool {
+	return validSetWithWildcard(v, max, false)
+}
+func validSetWithWildcard(v []string, max int, allowWildcard bool) bool {
 	if len(v) > max {
 		return false
 	}
 	seen := map[string]bool{}
 	for _, s := range v {
+		if allowWildcard && s == "*" {
+			if seen[s] {
+				return false
+			}
+			seen[s] = true
+			continue
+		}
 		if !SafeID(s) || seen[s] {
 			return false
 		}
@@ -118,6 +134,9 @@ func contains(v []string, s string) bool {
 		}
 	}
 	return false
+}
+func matchesGrantValue(v []string, s string) bool {
+	return contains(v, "*") || contains(v, s)
 }
 
 func ValidateRequest(r Request) error {
@@ -149,7 +168,11 @@ func ValidateRequest(r Request) error {
 }
 
 func ValidatePolicy(scopes []string, grants []Grant) error {
-	if len(grants) == 0 || len(grants) > len(definitions) {
+	return ValidatePolicyWithMode(scopes, grants, false)
+}
+
+func ValidatePolicyWithMode(scopes []string, grants []Grant, ownerDirectMode bool) error {
+	if (!ownerDirectMode && len(grants) == 0) || len(grants) > len(definitions) {
 		return ErrInvalid
 	}
 	seen := map[string]bool{}
@@ -165,7 +188,7 @@ func ValidatePolicy(scopes []string, grants []Grant) error {
 	actions := map[string]bool{}
 	for _, g := range grants {
 		d, ok := DefinitionFor(g.Action)
-		if !ok || actions[g.Action] || !seen[d.Scope] || len(g.Objects) == 0 || !validSet(g.Objects, 100) || !validSet(g.Related, 100) || g.Direct && !d.DirectAllowed {
+		if !ok || actions[g.Action] || !seen[d.Scope] || len(g.Objects) == 0 || !validSetWithWildcard(g.Objects, 100, ownerDirectMode) || !validSetWithWildcard(g.Related, 100, ownerDirectMode) || (!ownerDirectMode && g.Direct && !d.DirectAllowed) {
 			return ErrInvalid
 		}
 		actions[g.Action] = true

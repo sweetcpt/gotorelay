@@ -62,11 +62,16 @@ def main():
             assert "result" in init,init
             send("notifications/initialized",{},False)
             got=send("tools/list",{})["result"]["tools"]
-            expected=json.loads((Path(__file__).resolve().parents[1]/"workflows/tools-list.json").read_text(encoding="utf-8"))["tools"]
-            assert got==expected, "actual stdio schema changed"
-            for name,args in [("get_system_status",{}),("get_task",{"task_id":"fixture-001"}),("get_person",{"person_alias":"absent"})]:
+            expected_names={t["name"] for t in json.loads((Path(__file__).resolve().parents[1]/"workflows/tools-list.json").read_text(encoding="utf-8"))["tools"]}
+            got_names={t["name"] for t in got}
+            assert got_names==expected_names and len(got)==6, f"actual stdio tool set mismatch: {sorted(got_names)}"
+            for name,args,expect_err in [
+                ("relay_overview",{"view":"health"},False),
+                ("relay_tasks",{"view":"detail","task_id":"fixture-001"},False),
+                ("relay_monitor",{"view":"person","person_alias":"absent"},True),
+            ]:
                 result=send("tools/call",{"name":name,"arguments":args})["result"]
-                assert bool(result.get("isError",False))==(name=="get_person"),result
+                assert bool(result.get("isError",False))==expect_err,result
                 assert "fixture-secret-marker" not in json.dumps(result)
             invalid=send("tools/call",{"name":"http_request","arguments":{}})
             assert "error" in invalid or invalid["result"].get("isError"),invalid

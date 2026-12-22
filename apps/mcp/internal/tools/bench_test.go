@@ -22,11 +22,6 @@ func newBenchClient(cfg *config.Config) *gotobotclient.Client {
 	return gotobotclient.New(cfg)
 }
 
-// BenchmarkAdapterCall measures in-process adapter overhead (in-memory MCP
-// transport, mock upstream) excluding upstream network time. The mock responds
-// instantly, so this approximates the "adapter p95 <= 50ms excluding upstream"
-// target from TASK-V2.md. Reported numbers are from `go test -bench`, not
-// asserted as pass/fail.
 func BenchmarkAdapterCall(b *testing.B) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -51,8 +46,8 @@ func BenchmarkAdapterCall(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		_, err := session.CallTool(context.Background(), &mcp.CallToolParams{
-			Name:      "get_task",
-			Arguments: map[string]any{"task_id": "task-001"},
+			Name:      "relay_tasks",
+			Arguments: map[string]any{"view": "detail", "task_id": "task-001"},
 		})
 		if err != nil {
 			b.Fatal(err)
@@ -60,7 +55,6 @@ func BenchmarkAdapterCall(b *testing.B) {
 	}
 }
 
-// BenchmarkConcurrent10 approximates 10 concurrent adapter calls.
 func BenchmarkConcurrent10(b *testing.B) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -86,7 +80,7 @@ func BenchmarkConcurrent10(b *testing.B) {
 				}
 				defer session.Close()
 				_, _ = session.CallTool(context.Background(), &mcp.CallToolParams{
-					Name: "get_task", Arguments: map[string]any{"task_id": "task-001"},
+					Name: "relay_tasks", Arguments: map[string]any{"view": "detail", "task_id": "task-001"},
 				})
 			}()
 		}
@@ -94,8 +88,6 @@ func BenchmarkConcurrent10(b *testing.B) {
 	}
 }
 
-// TestRSSSnapshot records a coarse heap snapshot for the RESULT.md evidence.
-// It is informational only and makes no pass/fail resource assertion.
 func TestRSSSnapshot(t *testing.T) {
 	runtime.GC()
 	var m runtime.MemStats

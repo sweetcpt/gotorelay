@@ -1,4 +1,4 @@
-# GotoRelay MCP v1.1 remote OAuth gateway
+# GotoRelay MCP v2 remote OAuth gateway
 
 Status: isolated development candidate; no public endpoint or ChatGPT installation verified.
 
@@ -13,7 +13,15 @@ The existing stdio and stateful local HTTP modes are unchanged by default.
 One explicitly configured GitHub numeric user ID is supported. GitHub OAuth
 is only an identity check, requests no repository scopes, and its token is
 not retained. This is not a multi-tenant service. Public OAuth access tokens
-last 900 seconds and refresh tokens 86400 seconds. Both are bound to the MCP
+default to 3600 seconds (1 hour) and refresh tokens to 5184000 seconds (60 days)
+with automatic `refresh_token` rotation (`ACCESS_TOKEN_TTL` / `REFRESH_TOKEN_TTL`
+in `wrangler.example.jsonc`). Per `@cloudflare/workers-oauth-provider` 1.3.0, each
+refresh rotates the refresh token while keeping only the immediately preceding
+refresh token valid for 1-step retry tolerance; once rotated again, earlier
+refresh tokens are evicted (`invalid_grant`). Expired or invalid access tokens
+return `401` with `WWW-Authenticate` (`resource_metadata`) and
+`_meta["mcp/www_authenticate"]` so clients can refresh or reconnect cleanly.
+Both are bound to the MCP
 resource; each call also checks the current owner allowlist. GitHub revocation
 does not itself instantly revoke issued MCP grants. For emergency cutoff,
 disable the gateway/Access service token first, then revoke grants or replace

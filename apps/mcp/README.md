@@ -1,25 +1,28 @@
-# GotoRelay MCP adapter
+# GotoRelay MCP Adapter (v2.0.0)
 
-42 项只读查询，官方 Go SDK。上游仅接受 loopback 的专用 /api/mcp/v1/* 机器 API；不回退旧 API 或 WebUI 会话。六个核心工具与 36 个领域工具，见 domain-contract.json 和 ../../integrations/chatgpt/workflows/contracts.json。所有工具具有输入/输出 schema 与只读注解，错误有固定错误码。无通用 HTTP、Shell 或文件读写能力。
+基于官方 Go MCP SDK 构建的 GotoRelay MCP v2 适配器。上游仅连接本机 loopback 专用 `/api/mcp/v1/*` 机器 API，不回退旧管理 API 或 WebUI 会话。
 
-默认 stdio；HTTP 模式另外需要客户端 token。服务端默认关闭，需要专用 token、独立私有签名 key 和 scope allowlist。参见 configs/examples/go.yaml 与 integrations/chatgpt/config/LOCAL-STDIO.md。运行 python integrations/chatgpt/tests/acceptance.py（从仓库根目录），验证隔离真实 store、两种传输、回归、vet、build、schema 和四个 Skills；不启动生产进程。poc/ 仅历史实验，不用于当前运行。
+## 7 工具聚合架构（Phase 1）
 
-默认查询模式之外，独立 opt-in 操作模式注册六项工具（能力、预览、准备、执行、操作查询、审计），实际动作按服务器 scope/grant/owner 过滤。不得暴露 owner 审批凭据。写入契约见 spec/gotobot-actions.yaml；完整说明见 ../../integrations/chatgpt/workflows/operation-matrix.md 和 config/LOCAL-STDIO.md。
+原有 56 个细粒度业务工具已收敛为 **7 个高内聚业务工具**（默认只读模式注册 6 项；启用写权限后注册全部 7 项）：
 
-## 任务控制与查询权限
+| 类别 | 工具名 | 说明 |
+|---|---|---|
+| 业务只读（6） | `relay_overview` | 系统总览、API 探活、磁盘/清理资源、任务计数、组件版本与发布状态 |
+| | `relay_tasks` | 任务列表、单任务详情、逐目标回执、媒体磁盘证据、投递失败清单、任务诊断 |
+| | `relay_monitor` | 人物、来源、监控账号目录、采集状态/配置/运行时/归档、回放、Cookie 元数据、来源诊断 |
+| | `relay_recording` | SHOWROOM/Streamlink 录制器总览、房间、历史、交付状态与集成配置 |
+| | `relay_config` | 上传优先级、账号、目标、规则、路由、路由预览、通知、集成、QQ LINK、P3 录制上传配置 |
+| | `relay_logs` | 结构化诊断日志、日志源、错误汇总、最近事件、管理审计摘要与操作诊断 |
+| 统一业务写（1） | `relay_mutate` | 覆盖全部 26 个业务写动作；开启 `mcp_owner_direct_mode` 后日常动作一步直通，`redeliver_target` / `cancel_task` 强制要求 `confirm: true` |
 
-GotoBot 按服务端 `mcp_scopes` 白名单授权，默认空。外部 OAuth 登录不会增加机器 API 权限。`get_cookie_health` 和 `list_cookie_scopes` 均须显式配置 `read:monitor:sensitive`，普通 `read:monitor` 不包含此权限。仅返回脱敏元数据。
+## 鉴权与接入
 
-`get_delivery_failures` 要求 `read:config`。同时有 `read:tasks` 时附加当前账本中每个 failed 或 uncertain 目标的证据，没有这两类目标的失败任务记一条。total 统计证据条数，同一事件可能同时有账号与账本证据。核销只关闭账本告警，历史诊断与账号通知记录保留。
+- **本地 / 远端 HTTP 模式**：`apps/mcp/internal/httpserve/guard.go` 同时支持 `X-MCP-Client-Token` 与标准 `Authorization: Bearer <token>` 常量时间校验。
+- **Cloudflare OAuth Gateway**：`integrations/chatgpt/oauth-gateway/wrangler.example.jsonc` 与 `worker.js` 正式默认配置为 **Access Token 1 小时（`ACCESS_TOKEN_TTL=3600`）+ Refresh Token 60 天（`REFRESH_TOKEN_TTL=5184000`）自动续签**，401/403 自动返回 `WWW-Authenticate` 重连提示。
+- **客户端接入模板**：参见 `integrations/chatgpt/config/LOCAL-REMOTE-HTTP.md`（Codex / Claude Code / Gemini CLI）与 `integrations/chatgpt/config/LOCAL-STDIO.md`。
 
-`python_monitor_status` 来自 Python 控制通道的签名心跳。未配置时诊断源标记为 not_configured。已配置但不可用时标记为 heartbeat_unavailable，检查 owner、签名、时钟和心跳有效期。健康心跳是 info，不产生错误桶。不要为查询自动启用写权限。
+## 验证与验收
 
-在独立写模式下，除 `read:operations` 外还需以下 `mcp_write_scopes`，并为对应 action 配置精确 objects（任务 ID）和 related（允许的目标别名）。三个工具都必须传 task_id 和稳定的 idempotency_key，不能启用 direct。
-
-| 工具 | 写权限 | 操作 |
-| --- | --- | --- |
-| retry_task | write:tasks | 仅重试保留源文件的失败目标，其他目标保持冻结 |
-| redeliver_target | write:tasks:redeliver | target_alias 必填。缺失或不安全的源返回 SOURCE_MISSING |
-| resolve_task | write:tasks:resolve | decision 为 sent 或 not_sent 时指定 uncertain 目标的 target_alias。acknowledge 不传别名，仅核销已无源且没有不确定目标的失败告警 |
-
-工具只准备审批请求。通用 preview_operation 使用 object、related、name 分别表示 task_id、target_alias、decision。本机 owner 核对目标、变更及 plan_digest 后独立批准，再用 execute_operation 执行。超时用 get_operation 查询同一操作，禁止换键重发。sent 记录人工结论，不生成平台回执或放行媒体清理。not_sent 仅转为失败，补投要重新审批。
+- 本地轻量快检：`go -C apps/mcp vet -mod=readonly ./...`、`go -C apps/mcp test -mod=readonly ./internal/httpserve ./internal/tools -run "TestProtocol|TestStreamable|TestStateless|TestConsolidated|TestMutate" -count=1`、`python -B integrations/chatgpt/tests/validate_plugin.py`。
+- 完整跨进程集成与 CI 验收：`python -B integrations/chatgpt/tests/acceptance.py`（交由 GitHub 托管 Runner 执行）。

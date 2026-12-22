@@ -20,6 +20,7 @@ const (
 	actionPreview
 	actionPrepare
 	actionExecute
+	actionDirect
 	actionGet
 	actionList
 )
@@ -27,6 +28,11 @@ const (
 type ActionPrepareInput struct {
 	Request        mcpapi.ActionRequest `json:"request"`
 	IdempotencyKey string               `json:"idempotency_key"`
+}
+type ActionDirectInput struct {
+	Request        mcpapi.ActionRequest `json:"request"`
+	IdempotencyKey string               `json:"idempotency_key,omitempty"`
+	Confirm        bool                 `json:"confirm,omitempty"`
 }
 type ActionExecuteInput struct {
 	ID     string `json:"operation_id"`
@@ -62,6 +68,9 @@ func actionCall[T any](ctx context.Context, c *Client, route actionRoute, input 
 		method = "POST"
 	case actionExecute:
 		path = "/api/mcp/v1/actions/execute"
+		method = "POST"
+	case actionDirect:
+		path = "/api/mcp/v1/actions/direct"
 		method = "POST"
 	case actionGet:
 		path = "/api/mcp/v1/operation"
@@ -141,6 +150,12 @@ func (c *Client) ExecuteAction(ctx context.Context, in ActionExecuteInput) (Doma
 		return DomainResult[mcpapi.Operation]{}, ErrInvalidArgument
 	}
 	return actionCall[mcpapi.Operation](ctx, c, actionExecute, in, nil)
+}
+func (c *Client) DirectAction(ctx context.Context, in ActionDirectInput) (DomainResult[mcpapi.Operation], *SafeError) {
+	if in.IdempotencyKey != "" && (validateTaskID(in.IdempotencyKey) != nil || len(in.IdempotencyKey) < 8 || len(in.IdempotencyKey) > 128) {
+		return DomainResult[mcpapi.Operation]{}, ErrInvalidArgument
+	}
+	return actionCall[mcpapi.Operation](ctx, c, actionDirect, in, nil)
 }
 func (c *Client) GetOperation(ctx context.Context, id string) (DomainResult[mcpapi.Operation], *SafeError) {
 	if validateTaskID(id) != nil {

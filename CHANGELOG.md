@@ -6,6 +6,11 @@
 
 ## Unreleased
 
+- **MCP v2 Phase 1（核心业务工具聚合、OAuth 长续签与插件 2.0.0）**：
+  - **OAuth 续签与本地直连鉴权**：Cloudflare OAuth Gateway 正式配置与默认策略确定为 **Access Token 1 小时（3600s）+ Refresh Token 60 天（5184000s）自动续签**，补齐 401/403 `WWW-Authenticate` 重连提示与客户端兼容（ChatGPT / Gemini）；`apps/mcp` HTTP 鉴权同时兼容 `X-MCP-Client-Token` 与 `Authorization: Bearer <token>`，新增 Codex / Claude Code / Gemini CLI 接入配置模板。
+  - **个人直通模式与 56 → 7 业务工具收敛**：新增 `mcp_owner_direct_mode` 配置，日常写操作一步直通、仅 `redeliver_target` 与 `cancel_task` 强制保留 `confirm: true` 门禁，非凭据业务字段放宽可读性、真实凭据/Cookie/Token/密码严格脱敏；原有 56 个细粒度业务工具收敛为 6 个默认只读查询工具（`relay_overview`/`relay_tasks`/`relay_monitor`/`relay_recording`/`relay_config`/`relay_logs`）+ 1 个 opt-in 统一业务写工具（`relay_mutate`）。
+  - **ChatGPT 插件 2.0.0、契约与 4 项真实 E2E 强制验收门禁**：插件清单、`package_remote.py`、四个 Agent Skills 及 `workflows/` 契约同步升版至 `2.0.0`；四个真实跨进程 E2E 测试（`real_business` / `real_action` / `real_diagnostic` / `real_python_owner`）完成 v2 契约迁移并纳入 `integrations/chatgpt/tests/acceptance.py` 强制验收门禁（缺失、跳过、失败或未完成均阻断放行）。
+
 - **Telegram 手动重下载**：手动发送已完成的相同链接会重新下载最新源并交付；排队、下载、等待上传、上传中的任务继续去重并返回实际状态，部分成功、不确定回执、取消及自动化采集任务保持原有幂等与清理保护，JSON 与 SQLite 账本行为一致。
 
 - Telegram 新增 `/get public <链接>`：仅对明确标为公开的 Instagram 帖子/Reel 使用第三方原生下载器，普通 `/get` 保留原登录下载路径；缺项图集不交付，Indown 混合图集按原顺序交付，沿用暂停与恢复门禁。

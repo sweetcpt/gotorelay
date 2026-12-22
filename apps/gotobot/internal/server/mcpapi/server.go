@@ -41,9 +41,10 @@ type Config struct {
 	Provider QueryProvider
 
 	// Actions is independently enabled; the owner token is never passed to the adapter.
-	Actions       *mcpaction.Service
-	WriteToken    string
-	ApprovalToken string
+	Actions         *mcpaction.Service
+	WriteToken      string
+	ApprovalToken   string
+	OwnerDirectMode bool
 
 	MaxPage          int
 	MaxResponseBytes int64
@@ -96,12 +97,16 @@ func New(cfg Config) (*Server, error) {
 		return nil, errors.New("mcpapi: invalid authentication credential")
 	}
 	if cfg.Actions != nil {
-		for _, token := range []string{cfg.WriteToken, cfg.ApprovalToken} {
+		tokens := []string{cfg.WriteToken}
+		if !cfg.OwnerDirectMode || cfg.ApprovalToken != "" {
+			tokens = append(tokens, cfg.ApprovalToken)
+		}
+		for _, token := range tokens {
 			if len(token) < 32 || strings.TrimSpace(token) != token || subtle.ConstantTimeCompare([]byte(token), []byte(cfg.Token)) == 1 {
 				return nil, errors.New("invalid independent action credential")
 			}
 		}
-		if subtle.ConstantTimeCompare([]byte(cfg.WriteToken), []byte(cfg.ApprovalToken)) == 1 {
+		if cfg.ApprovalToken != "" && subtle.ConstantTimeCompare([]byte(cfg.WriteToken), []byte(cfg.ApprovalToken)) == 1 {
 			return nil, errors.New("action and owner approval credentials must differ")
 		}
 	} else if cfg.WriteToken != "" || cfg.ApprovalToken != "" {
