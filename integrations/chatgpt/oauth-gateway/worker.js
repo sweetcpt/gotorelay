@@ -4,8 +4,8 @@ import diagnostic from "../workflows/diagnostic-contract.json";
 
 const READ = "mcp:read", WRITE = "mcp:write";
 const READ_TOOLS = new Set([...baseline.tools.map(t => t.name), ...(diagnostic.tools ? Object.keys(diagnostic.tools) : []),
-  "relay_overview", "relay_tasks", "relay_monitor", "relay_recording", "relay_config", "relay_logs"]);
-const WRITE_TOOLS = new Set(["relay_mutate"]);
+  "relay_overview", "relay_tasks", "relay_monitor", "relay_recording", "relay_config", "relay_logs", "vps_monitor"]);
+const WRITE_TOOLS = new Set(["relay_mutate", "vps_config", "vps_service", "vps_exec_safe"]);
 const METHODS = new Set(["initialize", "notifications/initialized", "server/discover", "ping", "tools/list", "tools/call"]);
 const LIMIT = 1024 * 1024;
 const text = (message, status = 400) => new Response(message, {status, headers: {"Cache-Control":"no-store", "Content-Type":"text/plain; charset=utf-8"}});

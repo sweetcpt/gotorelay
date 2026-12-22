@@ -396,6 +396,7 @@ func Register(server *mcp.Server, client *gotobotclient.Client) {
 			return unsupportedViewResult(view, logViews)
 		}
 	})
+	registerVPSMonitorTool(server, client)
 }
 
 // DescribeErr is kept as a small helper for tests/logging that need a fixed,

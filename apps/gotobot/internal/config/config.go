@@ -139,6 +139,9 @@ type Config struct {
 	MCPScopedMediaBwrap         string            `yaml:"mcp_scoped_media_bwrap"`
 	MCPWriteEnabled             bool              `yaml:"mcp_write_enabled"`
 	MCPOwnerDirectMode          bool              `yaml:"mcp_owner_direct_mode"`
+	MCPVPSExecSafeEnabled       bool              `yaml:"mcp_vps_exec_safe_enabled"`
+	MCPVPSServices              []string          `yaml:"mcp_vps_services"`
+	ConfigPath                  string            `yaml:"-"`
 	MCPWriteToken               string            `yaml:"mcp_write_token"`
 	MCPApprovalToken            string            `yaml:"mcp_approval_token"`
 	MCPWriteIdentity            string            `yaml:"mcp_write_identity"`
@@ -279,11 +282,26 @@ func Load(path string) (Config, error) {
 }
 
 func LoadWithOptions(path string, opts LoadOptions) (Config, error) {
-	var cfg Config
 	data, err := media.ReadBoundedFile(path, media.MaxMetadataFileBytes)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg, err := loadFromBytes(data, path, opts)
 	if err != nil {
 		return cfg, err
 	}
+	cfg.ConfigPath = filepath.Clean(path)
+	return cfg, nil
+}
+
+// LoadFromBytes parses YAML config bytes and applies runtime defaults without
+// reading from disk, so vps_config can validate candidate edits in memory.
+func LoadFromBytes(data []byte, opts LoadOptions) (Config, error) {
+	return loadFromBytes(data, "", opts)
+}
+
+func loadFromBytes(data []byte, path string, opts LoadOptions) (Config, error) {
+	var cfg Config
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return cfg, err
 	}
@@ -615,6 +633,9 @@ func LoadWithOptions(path string, opts LoadOptions) (Config, error) {
 	}
 	if v := strings.TrimSpace(os.Getenv("GOTORELAY_MCP_OWNER_DIRECT_MODE")); v != "" {
 		cfg.MCPOwnerDirectMode = strings.EqualFold(v, "true") || v == "1"
+	}
+	if v := strings.TrimSpace(os.Getenv("GOTORELAY_MCP_VPS_EXEC_SAFE_ENABLED")); v != "" {
+		cfg.MCPVPSExecSafeEnabled = strings.EqualFold(v, "true") || v == "1"
 	}
 	if v := os.Getenv("GOTORELAY_PYTHON_MONITOR_KEY"); v != "" {
 		cfg.PythonMonitorControlKey = v

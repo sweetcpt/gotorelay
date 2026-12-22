@@ -2,7 +2,7 @@
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "gotorelay",
   "version": "2.0.0",
-  "description": "GotoRelay MCP v2 集成：聚合 7 项核心业务工具（6 项只读查询 + 1 项统一写操作 relay_mutate），适配 SQLite 运行时与个人直通模式，含四个 Agent Skills。",
+  "description": "GotoRelay MCP v2 集成：聚合 11 项高内聚工具（6 业务查询 + 1 统一写操作 relay_mutate + 4 VPS 运维），适配 SQLite 运行时与个人直通模式，含四个 Agent Skills。",
   "author": {
     "name": "GotoRelay"
   },
@@ -17,8 +17,8 @@
     "com.openai": {
       "interface": {
         "displayName": "GotoRelay",
-        "shortDescription": "查询与操作 GotoRelay 任务、监控、录制与配置",
-        "longDescription": "GotoRelay MCP v2：聚合 6 项业务只读查询与 1 项统一写操作（relay_mutate，高危动作 redeliver_target/cancel_task 强制 confirm: true 门禁）。适配 SQLite 运行时与脱敏边界，不暴露原始凭据或 Cookie。",
+        "shortDescription": "查询与运维 GotoRelay 任务、监控、录制与 VPS",
+        "longDescription": "GotoRelay MCP v2：聚合 6 项业务只读查询、1 项统一写操作（relay_mutate，高危动作 confirm: true 门禁）及 4 项受控 VPS 运维工具（vps_monitor/vps_config/vps_service/vps_exec_safe）。适配 SQLite 运行时与脱敏边界，不暴露原始凭据或 Cookie。",
         "developerName": "GotoRelay",
         "category": "Productivity",
         "capabilities": [

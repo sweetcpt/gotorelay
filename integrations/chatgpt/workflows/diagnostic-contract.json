@@ -1,6 +1,7 @@
 {
   "version": "2.0.0",
   "consolidated_tool": "relay_logs",
+  "vps_diagnostic_tools": ["vps_monitor", "vps_service", "vps_exec_safe"],
   "views": {
     "sources": { "tool": "relay_logs", "method": "GET", "path": "/api/mcp/v1/diagnostics/sources", "scope": "read:diagnostics" },
     "logs": { "tool": "relay_logs", "method": "GET", "path": "/api/mcp/v1/diagnostics/logs", "scope": "read:diagnostics" },

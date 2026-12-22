@@ -1,13 +1,16 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"gotobot/internal/config"
 	"gotobot/internal/server/mcpapi"
+	"gotobot/internal/server/vpsops"
 )
 
 func buildMCP(cfg config.Config, provider mcpapi.QueryProvider) (*http.Server, error) {
@@ -29,8 +32,37 @@ func buildMCP(cfg config.Config, provider mcpapi.QueryProvider) (*http.Server, e
 		actionFields.ApprovalToken = cfg.MCPApprovalToken
 		actionFields.OwnerDirectMode = cfg.MCPOwnerDirectMode
 	}
+	allowedServices := append([]string(nil), cfg.MCPVPSServices...)
+	if len(allowedServices) == 0 {
+		allowedServices = []string{"gotobot", "gotorelay-mcp", "showroom-recorder", "cloudflared"}
+	}
+	if name := strings.TrimSpace(cfg.SystemdServiceName); name != "" {
+		allowedServices = append(allowedServices, name)
+	}
+	vpsService := vpsops.New(vpsops.Config{
+		ConfigPath: cfg.ConfigPath,
+		ValidateConfig: func(data []byte) error {
+			_, err := config.LoadFromBytes(data, config.LoadOptions{DataDir: cfg.DataDir})
+			return err
+		},
+		AllowedServices: allowedServices,
+		ExecSafeEnabled: cfg.MCPVPSExecSafeEnabled,
+		RuntimeStats: func(ctx context.Context) vpsops.RuntimeStats {
+			st := vpsops.RuntimeStats{
+				FailedArtifactRetention: cfg.FailedArtifactRetention.String(),
+				CleanupAfter:            "2h",
+			}
+			if provider != nil {
+				if ov, err := provider.Overview(ctx); err == nil {
+					st.ActiveTasks = ov.Tasks["running"] + ov.Tasks["downloading"] + ov.Tasks["uploading"]
+					st.QueuedTasks = ov.Tasks["queued"] + ov.Tasks["pending"]
+				}
+			}
+			return st
+		},
+	})
 	mcpServer, err := mcpapi.New(mcpapi.Config{
-		Actions: actionFields.Actions, WriteToken: actionFields.WriteToken, ApprovalToken: actionFields.ApprovalToken, OwnerDirectMode: actionFields.OwnerDirectMode,
+		Actions: actionFields.Actions, VPS: vpsService, WriteToken: actionFields.WriteToken, ApprovalToken: actionFields.ApprovalToken, OwnerDirectMode: actionFields.OwnerDirectMode,
 		Token:         cfg.MCPToken,
 		AllowedScopes: cfg.MCPScopes,
 		Owner:         cfg.MCPOwner,

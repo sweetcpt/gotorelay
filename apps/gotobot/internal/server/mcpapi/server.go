@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"gotobot/internal/server/mcpaction"
+	"gotobot/internal/server/vpsops"
 	"log"
 	"net"
 	"net/http"
@@ -42,6 +43,7 @@ type Config struct {
 
 	// Actions is independently enabled; the owner token is never passed to the adapter.
 	Actions         *mcpaction.Service
+	VPS             *vpsops.Service
 	WriteToken      string
 	ApprovalToken   string
 	OwnerDirectMode bool
@@ -96,9 +98,9 @@ func New(cfg Config) (*Server, error) {
 	if len(cfg.Token) < 32 || strings.TrimSpace(cfg.Token) != cfg.Token {
 		return nil, errors.New("mcpapi: invalid authentication credential")
 	}
-	if cfg.Actions != nil {
+	if cfg.Actions != nil || (cfg.VPS != nil && cfg.WriteToken != "") {
 		tokens := []string{cfg.WriteToken}
-		if !cfg.OwnerDirectMode || cfg.ApprovalToken != "" {
+		if cfg.Actions != nil && (!cfg.OwnerDirectMode || cfg.ApprovalToken != "") {
 			tokens = append(tokens, cfg.ApprovalToken)
 		}
 		for _, token := range tokens {
@@ -195,6 +197,9 @@ func (s *Server) routes() *http.ServeMux {
 	s.registerDiagnosticRoutes(mux)
 	if s.cfg.Actions != nil {
 		s.registerActionRoutes(mux)
+	}
+	if s.cfg.VPS != nil {
+		s.registerVPSRoutes(mux)
 	}
 	return mux
 }

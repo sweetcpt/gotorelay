@@ -22,4 +22,4 @@ metadata:
 
 ## 可选写操作模式
 
-当 `relay_mutate` 已注册时，按 [动作矩阵](../../workflows/operation-matrix.md) 执行 `probe_showroom`、`probe_streamlink`、`verify_account`、`add_recorder_room`、`update_streamlink_target`、`set_streamlink_settings`。证据仅覆盖实际探测，live 与 recording 不同；配置保存不代表外部录制器自动 reload。
+当 `relay_mutate` 已注册时，按 [动作矩阵](../../workflows/operation-matrix.md) 执行 `probe_showroom`、`probe_streamlink`、`verify_account`、`add_recorder_room`、`update_streamlink_target`、`set_streamlink_settings`。证据仅覆盖实际探测，live 与 recording 不同；配置保存不代表外部录制器自动 reload（如需重启服务请按权限通过 `vps_service` 单独操作）。

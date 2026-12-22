@@ -67,13 +67,13 @@ func TestConsolidatedSevenToolsAndMutateConfirmGate(t *testing.T) {
 	}
 	defer session.Close()
 
-	// Exactly 7 tools (6 read + 1 write).
+	// Exactly 11 tools (6 business read + 1 relay_mutate + 4 VPS ops).
 	listed, err := session.ListTools(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(listed.Tools) != 7 {
-		t.Fatalf("expected 7 consolidated tools (6 read + 1 write), got %d", len(listed.Tools))
+	if len(listed.Tools) != 11 {
+		t.Fatalf("expected 11 consolidated tools (6 business read + 1 write + 4 VPS ops), got %d", len(listed.Tools))
 	}
 	foundMutate := false
 	for _, tool := range listed.Tools {

@@ -141,8 +141,8 @@ func TestRealPythonOwnerE2E(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			if len(list.Tools) != 7 {
-				t.Fatalf("registry length=%d want=7", len(list.Tools))
+			if len(list.Tools) != 11 {
+				t.Fatalf("registry length=%d want=11", len(list.Tools))
 			}
 			for _, tool := range list.Tools {
 				if strings.Contains(tool.Name, "approve") || strings.Contains(tool.Name, "shell") {

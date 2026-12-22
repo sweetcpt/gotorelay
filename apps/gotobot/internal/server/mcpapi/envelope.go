@@ -12,6 +12,7 @@ const (
 	ErrInvalidArgument     = "INVALID_ARGUMENT"
 	ErrUnauthenticated     = "UNAUTHENTICATED"
 	ErrForbidden           = "FORBIDDEN"
+	ErrForbiddenField      = "FORBIDDEN_FIELD"
 	ErrNotFound            = "NOT_FOUND"
 	ErrMethodNotAllowed    = "METHOD_NOT_ALLOWED"
 	ErrRateLimited         = "RATE_LIMITED"
@@ -56,6 +57,8 @@ func safeMessage(code string) string {
 		return "authentication required"
 	case ErrForbidden:
 		return "permission denied"
+	case ErrForbiddenField:
+		return "credential or protected field cannot be modified"
 	case ErrNotFound:
 		return "object not found"
 	case ErrMethodNotAllowed:

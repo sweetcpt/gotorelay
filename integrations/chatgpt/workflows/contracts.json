@@ -6,10 +6,14 @@
     "relay_monitor",
     "relay_recording",
     "relay_config",
-    "relay_logs"
+    "relay_logs",
+    "vps_monitor"
   ],
   "write_tools": [
-    "relay_mutate"
+    "relay_mutate",
+    "vps_config",
+    "vps_service",
+    "vps_exec_safe"
   ],
   "tools": {
     "relay_overview": {
@@ -41,6 +45,11 @@
       "upstream": "GET /api/mcp/v1/diagnostics/*|events|audit",
       "scope": "read:diagnostics",
       "views": ["logs", "sources", "errors", "events", "audit", "diagnose_operation"]
+    },
+    "vps_monitor": {
+      "upstream": "GET /api/mcp/v1/vps/monitor",
+      "scope": "read:status",
+      "views": ["monitor"]
     }
   },
   "fixtures": {

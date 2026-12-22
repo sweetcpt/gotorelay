@@ -29,9 +29,9 @@ def make_package(url: str, output: Path, fixture: bool = False) -> str:
         raise ValueError("real remote endpoint required; use --fixture for testing only")
     plugin = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))
     plugin["version"] = "2.0.0"
-    plugin["description"] = "Private GotoRelay v2 media automation via owner-authorized OAuth MCP (7 consolidated core business tools) and four Agent Skills."
+    plugin["description"] = "Private GotoRelay v2 media automation and VPS ops via owner-authorized OAuth MCP (11 consolidated tools) and four Agent Skills."
     ui = plugin["extensions"]["com.openai"]["interface"]
-    ui.update(shortDescription="Query and operate GotoRelay", longDescription="Owner-authorized MCP v2 with 60-day OAuth sessions (1h access token with automatic refresh), 6 business read tools, and 1 unified write tool (relay_mutate with confirm: true gate on high-impact actions).", capabilities=["Read", "Write"])
+    ui.update(shortDescription="Query, operate, and maintain GotoRelay", longDescription="Owner-authorized MCP v2 with 60-day OAuth sessions (1h access token with automatic refresh), 6 business read tools, 1 unified write tool (relay_mutate with confirm: true gate on high-impact actions), and 4 controlled VPS ops tools.", capabilities=["Read", "Write"])
     plugin["keywords"] = ["mcp", "gotorelay", "media-automation", "self-hosted"]
     server = {
         "type": "streamable-http", "url": url,

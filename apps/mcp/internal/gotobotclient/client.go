@@ -505,7 +505,7 @@ func isAllowedPath(path string) bool {
 		return true
 	}
 	switch path {
-	case routeHealth, routeTasks, routeOverview:
+	case routeHealth, routeTasks, routeOverview, "/api/mcp/v1/vps/monitor":
 		return true
 	}
 	const taskPrefix = routeTasks + "/"

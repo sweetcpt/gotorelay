@@ -31,8 +31,9 @@ test("real OAuth provider + mocked GitHub and isolated upstream", async () => {
         last=await req.json();
         if(last.method==="tools/list")return Response.json({jsonrpc:"2.0",id:last.id,result:{tools:[
           {name:"relay_overview"},{name:"relay_tasks"},{name:"relay_monitor"},
-          {name:"relay_recording"},{name:"relay_config"},{name:"relay_logs"},
-          {name:"relay_mutate"},{name:"vps_monitor"},{name:"vps_config"},{name:"unknown_future_tool"}
+          {name:"relay_recording"},{name:"relay_config"},{name:"relay_logs"},{name:"vps_monitor"},
+          {name:"relay_mutate"},{name:"vps_config"},{name:"vps_service"},{name:"vps_exec_safe"},
+          {name:"unknown_future_tool"}
         ]}});
         return Response.json({jsonrpc:"2.0",id:last.id,result:{content:[{type:"text",text:"fixture"}]}});
       }
@@ -100,28 +101,36 @@ test("real OAuth provider + mocked GitHub and isolated upstream", async () => {
     const badToken=await rpc("invalid",{method:"tools/list"});assert.equal(badToken.status,401);
     const list=await rpc(read,{method:"tools/list"});assert.equal(list.status,200,await list.clone().text());
     const tools=(await list.json()).result.tools;
-    const expectedPhase1Read=["relay_overview","relay_tasks","relay_monitor","relay_recording","relay_config","relay_logs"];
-    assert.deepEqual(tools.map(t=>t.name),[...expectedPhase1Read,"relay_mutate"]);
-    for(const t of tools.slice(0,6)) assert.deepEqual(t.securitySchemes[0].scopes,["mcp:read"]);
-    assert.deepEqual(tools[6].securitySchemes[0].scopes,["mcp:read","mcp:write"]);
+    const expectedPhase2Read=["relay_overview","relay_tasks","relay_monitor","relay_recording","relay_config","relay_logs","vps_monitor"];
+    const expectedPhase2Write=["relay_mutate","vps_config","vps_service","vps_exec_safe"];
+    assert.deepEqual(tools.map(t=>t.name),[...expectedPhase2Read,...expectedPhase2Write]);
+    for(const t of tools.slice(0,7)) assert.deepEqual(t.securitySchemes[0].scopes,["mcp:read"]);
+    for(const t of tools.slice(7)) assert.deepEqual(t.securitySchemes[0].scopes,["mcp:read","mcp:write"]);
     const count=forwarded;
     const foreignOrigin=await rpc(read,{method:"tools/list"},{Origin:"https://evil.example"});assert.equal(foreignOrigin.status,403);assert.equal(forwarded,count);
     const deny=await rpc(read,{method:"tools/call",params:{name:"relay_mutate",arguments:{action:"retry_task"}}});assert.equal(deny.status,403);assert.equal(forwarded,count);
-    const denyVpsRead=await rpc(read,{method:"tools/call",params:{name:"vps_monitor",arguments:{}}});assert.equal(denyVpsRead.status,403);assert.equal(forwarded,count);
-    const denyVpsWrite=await rpc(read,{method:"tools/call",params:{name:"vps_config",arguments:{}}});assert.equal(denyVpsWrite.status,403);assert.equal(forwarded,count);
+    const denyVpsConfig=await rpc(read,{method:"tools/call",params:{name:"vps_config",arguments:{}}});assert.equal(denyVpsConfig.status,403);assert.equal(forwarded,count);
+    const denyVpsService=await rpc(read,{method:"tools/call",params:{name:"vps_service",arguments:{action:"status"}}});assert.equal(denyVpsService.status,403);assert.equal(forwarded,count);
+    const denyVpsExec=await rpc(read,{method:"tools/call",params:{name:"vps_exec_safe",arguments:{command:"uptime"}}});assert.equal(denyVpsExec.status,403);assert.equal(forwarded,count);
     const unknown=await rpc(read,{method:"tools/call",params:{name:"unknown_future_tool"}});assert.equal(unknown.status,403);assert.equal(forwarded,count);
     const ambiguous=await rpc(read,{method:"tools/call",params:{name:"relay_tasks",Name:"relay_mutate"}});assert.equal(ambiguous.status,400);assert.equal(forwarded,count);
     const session=await rpc(read,{method:"tools/list"},{"Mcp-Session-Id":"stolen"});assert.equal(session.status,400);
     const query=await rpc(read,{method:"tools/call",params:{name:"relay_tasks",arguments:{view:"detail",task_id:"fixture"}}},{Cookie:"untrusted=1","X-MCP-Client-Token":"evil"});
     assert.equal(query.status,200);assert.equal(last.params.name,"relay_tasks");
+    const vpsRead=await rpc(read,{method:"tools/call",params:{name:"vps_monitor",arguments:{}}});
+    assert.equal(vpsRead.status,200);assert.equal(last.params.name,"vps_monitor");
     const replay=await post("/token",lastTokenBody);assert.ok(replay.status>=400);
     assert.equal((await rpc(read,{method:"tools/list"})).status,401);
     const writeTokens=await authorize("mcp:read mcp:write");
     const write=writeTokens.access_token;
     const mutateCall=await rpc(write,{method:"tools/call",params:{name:"relay_mutate",arguments:{action:"retry_task",task_id:"fixture"}}});
     assert.equal(mutateCall.status,200);assert.equal(last.params.name,"relay_mutate");
-    const writeDenyVps=await rpc(write,{method:"tools/call",params:{name:"vps_service",arguments:{action:"status"}}});
-    assert.equal(writeDenyVps.status,403);
+    const vpsConfigCall=await rpc(write,{method:"tools/call",params:{name:"vps_config",arguments:{action:"get",file:"gotobot_config"}}});
+    assert.equal(vpsConfigCall.status,200);assert.equal(last.params.name,"vps_config");
+    const vpsServiceCall=await rpc(write,{method:"tools/call",params:{name:"vps_service",arguments:{action:"status"}}});
+    assert.equal(vpsServiceCall.status,200);assert.equal(last.params.name,"vps_service");
+    const vpsExecCall=await rpc(write,{method:"tools/call",params:{name:"vps_exec_safe",arguments:{command:"uptime"}}});
+    assert.equal(vpsExecCall.status,200);assert.equal(last.params.name,"vps_exec_safe");
     const forgedScope=await rpc("not-a-token",{method:"tools/call",params:{name:"relay_mutate"}});assert.equal(forgedScope.status,401);
   } finally { await mf.dispose(); }
 });
@@ -207,8 +216,9 @@ test("Gemini OAuth mode allows Google redirect prefixes and preserves ChatGPT co
         last = await req.json();
         if (last.method === "tools/list") return Response.json({jsonrpc:"2.0",id:last.id,result:{tools:[
           {name:"relay_overview"},{name:"relay_tasks"},{name:"relay_monitor"},
-          {name:"relay_recording"},{name:"relay_config"},{name:"relay_logs"},
-          {name:"relay_mutate"},{name:"vps_monitor"}
+          {name:"relay_recording"},{name:"relay_config"},{name:"relay_logs"},{name:"vps_monitor"},
+          {name:"relay_mutate"},{name:"vps_config"},{name:"vps_service"},{name:"vps_exec_safe"},
+          {name:"unknown_future_tool"}
         ]}});
         return Response.json({jsonrpc:"2.0",id:last.id,result:{content:[{type:"text",text:"fixture"}]}});
       }
@@ -263,7 +273,8 @@ test("Gemini OAuth mode allows Google redirect prefixes and preserves ChatGPT co
     const geminiCall = await mcpCall(accessToken, "https://gemini.google.com");
     assert.equal(geminiCall.status,200,await geminiCall.clone().text());
     assert.deepEqual((await geminiCall.json()).result.tools.map(t=>t.name),[
-      "relay_overview","relay_tasks","relay_monitor","relay_recording","relay_config","relay_logs","relay_mutate"
+      "relay_overview","relay_tasks","relay_monitor","relay_recording","relay_config","relay_logs","vps_monitor",
+      "relay_mutate","vps_config","vps_service","vps_exec_safe"
     ]);
 
     for (const bad of invalidRedirects) {
@@ -278,7 +289,8 @@ test("Gemini OAuth mode allows Google redirect prefixes and preserves ChatGPT co
     const chatgptCall = await mcpCall(chatgptToken, "https://chatgpt.com");
     assert.equal(chatgptCall.status,200,await chatgptCall.clone().text());
     assert.deepEqual((await chatgptCall.json()).result.tools.map(t=>t.name),[
-      "relay_overview","relay_tasks","relay_monitor","relay_recording","relay_config","relay_logs","relay_mutate"
+      "relay_overview","relay_tasks","relay_monitor","relay_recording","relay_config","relay_logs","vps_monitor",
+      "relay_mutate","vps_config","vps_service","vps_exec_safe"
     ]);
   } finally { await mf.dispose(); }
 });

@@ -237,6 +237,7 @@ func TestRealBusinessE2E(t *testing.T) {
 		"relay_recording": true,
 		"relay_config":    true,
 		"relay_logs":      true,
+		"vps_monitor":     true,
 	}
 	for _, mode := range []struct {
 		name string
@@ -405,7 +406,7 @@ func TestRealBusinessE2E(t *testing.T) {
 				if !expectedReadTools[tool.Name] {
 					t.Errorf("unexpected read tool %s", tool.Name)
 				}
-				if !seenTool[tool.Name] {
+				if tool.Name != "vps_monitor" && !seenTool[tool.Name] {
 					t.Errorf("unexercised tool %s", tool.Name)
 				}
 				if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {

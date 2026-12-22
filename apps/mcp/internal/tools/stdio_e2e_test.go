@@ -78,13 +78,13 @@ func TestStdioEndToEnd(t *testing.T) {
 		"jsonrpc": "2.0", "method": "notifications/initialized", "params": map[string]any{},
 	})
 
-	// 3) tools/list -> 6 consolidated read-only tools
+	// 3) tools/list -> 7 consolidated read-only tools (6 business + vps_monitor)
 	send(map[string]any{"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": map[string]any{}})
 	list := recv()
 	lres, _ := list["result"].(map[string]any)
 	toolList, _ := lres["tools"].([]any)
-	if len(toolList) != 6 {
-		t.Fatalf("stdio tools/list expected 6 consolidated tools, got %d", len(toolList))
+	if len(toolList) != 7 {
+		t.Fatalf("stdio tools/list expected 7 consolidated tools, got %d", len(toolList))
 	}
 
 	// 4) tools/call relay_tasks(view=detail) -> typed structuredContent
