@@ -170,11 +170,20 @@ func taskEventMessageWithResolver(task tasks.Task, summary string, resolve func(
 		}
 	}
 	if character == "" {
-		character = "未知来源"
+		if task.UserID != 0 || strings.Contains(strings.ToLower(task.ProducerID), "telegram") {
+			character = "TG下载bot"
+		} else {
+			character = "未知来源"
+		}
 	}
 	site := source.Site
-	if strings.EqualFold(site, "x") {
+	switch strings.ToLower(strings.TrimSuffix(strings.TrimSpace(site), ".com")) {
+	case "x", "twitter":
 		site = "X"
+	case "tiktok":
+		site = "TikTok"
+	case "instagram":
+		site = "INS"
 	}
 	action := strings.TrimSpace(summary)
 	for _, stage := range []struct{ from, to string }{
@@ -2256,7 +2265,68 @@ func (w *Worker) uploadFile(ctx context.Context, task tasks.Task, path string, f
 		defer cleanup()
 		return w.notifier.SendDocument(ctx, task.Target, docPath, w.protectContent)
 	}
+	if (task.UserID != 0 || strings.TrimSpace(task.URL) != "") && buildDirectMediaCaption(task, path) != "" {
+		caption := buildDirectMediaCaption(task, path)
+		if replaySender, ok := w.notifier.(interface {
+			SendReplayMedia(context.Context, tasks.Target, string, string, bool) error
+		}); ok {
+			return replaySender.SendReplayMedia(ctx, task.Target, path, caption, w.protectContent)
+		}
+	}
 	return w.notifier.SendStandardMedia(ctx, task.Target, path, w.protectContent)
+}
+
+func buildDirectMediaCaption(task tasks.Task, path string) string {
+	source := task.RoutingSource()
+	site := strings.TrimSpace(source.Site)
+	switch strings.ToLower(strings.TrimSuffix(site, ".com")) {
+	case "tiktok":
+		site = "TikTok"
+	case "instagram":
+		site = "INS"
+	case "x", "twitter":
+		site = "X"
+	}
+	var lines []string
+	var tags []string
+	if site != "" {
+		tags = append(tags, "#"+sanitizeUploadSegment(site))
+	}
+	person := sanitizeUploadSegment(strings.TrimPrefix(source.Account, "@"))
+	for _, d := range task.Deliveries {
+		if name := sanitizeUploadSegment(d.SourceDisplayName); name != "" {
+			person = name
+			break
+		}
+	}
+	if person != "" {
+		tags = append(tags, "#"+person)
+	} else if task.UserID != 0 || strings.Contains(strings.ToLower(task.ProducerID), "telegram") {
+		tags = append(tags, "#TG下载bot")
+	}
+	if len(tags) > 0 {
+		lines = append(lines, strings.Join(tags, " "))
+	}
+	base := strings.TrimSpace(strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)))
+	if lower := strings.ToLower(base); base != "" && !strings.HasPrefix(lower, "none_") && lower != "none" {
+		lines = append(lines, base)
+	}
+	src := strings.TrimSpace(task.URL)
+	if src == "" {
+		for _, d := range task.Deliveries {
+			if u := strings.TrimSpace(d.SourceURL); u != "" {
+				src = u
+				break
+			}
+		}
+	}
+	if src == "" && strings.HasPrefix(strings.TrimSpace(task.Text), "http") {
+		src = strings.TrimSpace(task.Text)
+	}
+	if src != "" {
+		lines = append(lines, src)
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (w *Worker) splitAndUpload(ctx context.Context, task tasks.Task, path string, size int64, forceDocument bool) (resultErr error) {

@@ -43,6 +43,10 @@ type retryBarrierNotifier struct {
 	release chan struct{}
 }
 
+func (n *retryBarrierNotifier) SendReplayMedia(ctx context.Context, target tasks.Target, path, _ string, remove bool) error {
+	return n.SendStandardMedia(ctx, target, path, remove)
+}
+
 func (n *retryBarrierNotifier) SendStandardMedia(ctx context.Context, target tasks.Target, path string, remove bool) error {
 	select {
 	case n.started <- struct{}{}:
