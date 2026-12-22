@@ -416,83 +416,9 @@ func buildSource(ctx context.Context, cfg Config, source config.CollectorSourceC
 
 func buildLINK(ctx context.Context, cfg Config, source config.CollectorSourceConfig, client *http.Client, platform string) (core.Collector, error) {
 	service := melink.NormalizeService(platform)
-	protoVersion, err := melink.NormalizeProtocolVersion(source.ProtocolVersion)
-	if err != nil {
+	if _, err := melink.NormalizeProtocolVersion(source.ProtocolVersion); err != nil {
 		return nil, err
 	}
-	if protoVersion == melink.V2ProtocolVersion {
-		return buildLINKV2(ctx, cfg, source, client, service)
-	}
-	devicePath := source.DeviceStateFile
-	if devicePath == "" {
-		devicePath = filepath.Join(cfg.Config.StateDir, service+"-"+strings.ToLower(source.AccountID)+"-device.json")
-	}
-	devicePath, err = absoluteConfiguredPath(devicePath)
-	if err != nil {
-		return nil, err
-	}
-	deviceUUID, err := melink.EnsureDeviceUUID(devicePath)
-	if err != nil {
-		return nil, err
-	}
-	accessRef := source.AccessTokenRef
-	if strings.TrimSpace(accessRef) == "" {
-		accessRef = source.CredentialRef
-	}
-	accessToken, err := resolveSecret(ctx, cfg.CredentialResolver, accessRef)
-	if err != nil {
-		return nil, err
-	}
-	refreshToken, err := resolveSecret(ctx, cfg.CredentialResolver, source.RefreshTokenRef)
-	if err != nil {
-		return nil, err
-	}
-	username, err := resolveSecret(ctx, cfg.CredentialResolver, source.UsernameRef)
-	if err != nil {
-		return nil, err
-	}
-	password, err := resolveSecret(ctx, cfg.CredentialResolver, source.PasswordRef)
-	if err != nil {
-		return nil, err
-	}
-	verificationKey, err := resolveSecret(ctx, cfg.CredentialResolver, source.RequestVerificationKeyRef)
-	if err != nil {
-		return nil, err
-	}
-	var tokenStore *melink.FileTokenStore
-	if source.TokenCacheFile != "" {
-		tokenPath, pathErr := absoluteConfiguredPath(source.TokenCacheFile)
-		if pathErr != nil {
-			return nil, pathErr
-		}
-		tokenStore, err = melink.NewFileTokenStore(tokenPath)
-		if err != nil {
-			return nil, err
-		}
-		if cached, found, loadErr := tokenStore.Load(); loadErr != nil {
-			return nil, loadErr
-		} else if found {
-			accessToken, refreshToken = mergeCachedLINKTokens(accessToken, refreshToken, cached, true)
-		}
-	}
-	var saveTokens melink.TokenSaver
-	if tokenStore != nil {
-		saveTokens = tokenStore.Save
-	}
-	apiBaseURL := source.APIBaseURL
-	if strings.TrimSpace(apiBaseURL) == "" {
-		apiBaseURL = source.BaseURL
-	}
-	// Source jitter schedules the next polling cycle. Per-request pacing remains
-	// bounded by CollectorRequestMinInterval so a history replay can progress.
-	melinkClient, err := melink.NewClient(melink.Config{Service: service, APIBaseURL: apiBaseURL, AuthBaseURL: source.AuthBaseURL, LoginPath: source.LoginPath, RefreshPath: source.RefreshPath, TalkRoomPath: source.TalkRoomPath, ChatPathTemplate: source.ChatPathTemplate, UserAgent: source.UserAgent, HTTPClient: client, AccessToken: accessToken, RefreshToken: refreshToken, Username: username, Password: password, DeviceUUID: deviceUUID, RequestVerificationKey: verificationKey, ArtistGroupUUID: source.ArtistGroupUUID, MinInterval: cfg.Config.CollectorRequestMinInterval, Jitter: 0, SaveTokens: saveTokens})
-	if err != nil {
-		return nil, err
-	}
-	return melink.NewCollector(melink.CollectorConfig{Platform: service, AccountID: source.AccountID, Client: melinkClient, RoomIDs: source.RoomIDs, PageSize: source.FetchLimit})
-}
-
-func buildLINKV2(ctx context.Context, cfg Config, source config.CollectorSourceConfig, client *http.Client, service string) (core.Collector, error) {
 	tenant, err := melink.TenantForService(service)
 	if err != nil {
 		return nil, err
@@ -509,8 +435,8 @@ func buildLINKV2(ctx context.Context, cfg Config, source config.CollectorSourceC
 	if err != nil {
 		return nil, err
 	}
-	// Reuse existing VPS account credentials (username_ref/password_ref) only for
-	// initial LOGGED_OUT v2 login. Never feed legacy v1 tokens into v2.
+	// Reuse existing account credentials (username_ref/password_ref) only for
+	// initial LOGGED_OUT v2 login.
 	username, err := resolveSecret(ctx, cfg.CredentialResolver, source.UsernameRef)
 	if err != nil {
 		return nil, err
@@ -525,6 +451,8 @@ func buildLINKV2(ctx context.Context, cfg Config, source config.CollectorSourceC
 	} else if configured := strings.TrimSpace(source.BaseURL); configured != "" && !isLegacyLINKV1URL(configured) {
 		gatewayURL = configured
 	}
+	// Source jitter schedules the next polling cycle. Per-request pacing remains
+	// bounded by CollectorRequestMinInterval so a history replay can progress.
 	v2Client, err := melink.NewV2Client(melink.V2ClientConfig{
 		TenantSlug:   tenant.Slug,
 		GatewayURL:   gatewayURL,
@@ -558,31 +486,11 @@ func isLegacyLINKV1URL(raw string) bool {
 		host == "v3.api.link.cosm.jp"
 }
 
-func mergeCachedLINKTokens(accessToken, refreshToken string, cached melink.TokenPair, found bool) (string, string) {
-	if !found {
-		return accessToken, refreshToken
-	}
-	accessToken = cached.AccessToken
-	if strings.TrimSpace(cached.RefreshToken) != "" {
-		refreshToken = cached.RefreshToken
-	}
-	return accessToken, refreshToken
-}
-
 func validateLINKSourceIsolation(cfg config.Config) error {
 	type owner struct {
 		key       string
 		service   string
-		access    string
-		refresh   string
-		username  string
-		password  string
-		device    string
-		token     string
 		sessionV2 string
-		verify    string
-		artistID  string
-		inherited bool
 	}
 	owners := make([]owner, 0)
 	for _, source := range cfg.CollectorSources {
@@ -599,114 +507,26 @@ func validateLINKSourceIsolation(cfg config.Config) error {
 		if account == "" {
 			return errors.New("LINK source account_id is required")
 		}
-		protoVersion, pvErr := melink.NormalizeProtocolVersion(source.ProtocolVersion)
-		if pvErr != nil {
+		if _, pvErr := melink.NormalizeProtocolVersion(source.ProtocolVersion); pvErr != nil {
 			return fmt.Errorf("%s: %w", service+":"+account, pvErr)
 		}
-		if protoVersion == melink.V2ProtocolVersion {
-			if _, tenantErr := melink.TenantForService(service); tenantErr != nil {
-				return fmt.Errorf("%s: %w", service+":"+account, tenantErr)
-			}
-			sessionV2 := strings.TrimSpace(source.SessionStateFile)
-			if sessionV2 == "" && strings.TrimSpace(cfg.StateDir) != "" {
-				sessionV2 = filepath.Join(cfg.StateDir, service+"-"+account+"-v2-session.json")
-			}
-			if abs, err := absoluteConfiguredPath(sessionV2); err == nil {
-				sessionV2 = strings.ToLower(abs)
-			}
-			current := owner{key: service + ":" + account, service: service, sessionV2: sessionV2}
-			for _, previous := range owners {
-				if current.key == previous.key {
-					return fmt.Errorf("duplicate LINK source %s", current.key)
-				}
-				if current.sessionV2 != "" && current.sessionV2 == previous.sessionV2 {
-					return fmt.Errorf("LINK sources must not share session_state_file")
-				}
-			}
-			owners = append(owners, current)
-			continue
+		if _, tenantErr := melink.TenantForService(service); tenantErr != nil {
+			return fmt.Errorf("%s: %w", service+":"+account, tenantErr)
 		}
-		if service == melink.ServiceJOYLink {
-			if strings.TrimSpace(source.APIBaseURL) == "" && strings.TrimSpace(source.BaseURL) == "" {
-				return fmt.Errorf("%s must configure its own api_base_url", service+":"+account)
-			}
-			if strings.TrimSpace(source.AuthBaseURL) == "" {
-				return fmt.Errorf("%s must configure its own auth_base_url", service+":"+account)
-			}
-			if strings.TrimSpace(source.RefreshPath) == "" {
-				return fmt.Errorf("%s must configure its own refresh_path", service+":"+account)
-			}
-			if strings.TrimSpace(source.TalkRoomPath) == "" || strings.TrimSpace(source.ChatPathTemplate) == "" {
-				return fmt.Errorf("%s must configure its own talk_room_path and chat_path_template", service+":"+account)
-			}
-			if strings.TrimSpace(source.UserAgent) == "" {
-				return fmt.Errorf("%s must configure its own user_agent", service+":"+account)
-			}
+		sessionV2 := strings.TrimSpace(source.SessionStateFile)
+		if sessionV2 == "" && strings.TrimSpace(cfg.StateDir) != "" {
+			sessionV2 = filepath.Join(cfg.StateDir, service+"-"+account+"-v2-session.json")
 		}
-		access := strings.TrimSpace(source.AccessTokenRef)
-		if access == "" {
-			access = strings.TrimSpace(source.CredentialRef)
+		if abs, err := absoluteConfiguredPath(sessionV2); err == nil {
+			sessionV2 = strings.ToLower(abs)
 		}
-		hasTokenCache := strings.TrimSpace(source.TokenCacheFile) != ""
-		hasLoginCredentials := strings.TrimSpace(source.UsernameRef) != "" && strings.TrimSpace(source.PasswordRef) != ""
-		if access == "" && !hasTokenCache && !hasLoginCredentials {
-			return fmt.Errorf("%s must configure its own access token credential ref", service+":"+account)
-		}
-		if strings.TrimSpace(source.RefreshTokenRef) == "" && !hasTokenCache && !hasLoginCredentials {
-			return fmt.Errorf("%s must configure its own refresh token credential ref", service+":"+account)
-		}
-		if strings.TrimSpace(source.ArtistGroupUUID) == "" {
-			return fmt.Errorf("%s must configure its own artist_group_uuid", service+":"+account)
-		}
-		device := strings.TrimSpace(source.DeviceStateFile)
-		if device == "" {
-			device = filepath.Join(cfg.StateDir, service+"-"+account+"-device.json")
-		}
-		if abs, err := absoluteConfiguredPath(device); err == nil {
-			device = strings.ToLower(abs)
-		}
-		token := strings.TrimSpace(source.TokenCacheFile)
-		if token != "" {
-			if abs, err := absoluteConfiguredPath(token); err == nil {
-				token = strings.ToLower(abs)
-			}
-		}
-		current := owner{key: service + ":" + account, service: service, access: access, refresh: strings.TrimSpace(source.RefreshTokenRef), device: device, token: token, verify: strings.TrimSpace(source.RequestVerificationKeyRef), artistID: strings.TrimSpace(source.ArtistGroupUUID), inherited: source.InheritMELinkCredentials}
-		current.username = strings.TrimSpace(source.UsernameRef)
-		current.password = strings.TrimSpace(source.PasswordRef)
+		current := owner{key: service + ":" + account, service: service, sessionV2: sessionV2}
 		for _, previous := range owners {
 			if current.key == previous.key {
 				return fmt.Errorf("duplicate LINK source %s", current.key)
 			}
-			// ME LINK and JOY LINK are separate applications. Only reject identity/
-			// state reuse across those app boundaries. Multiple sources within the
-			// same app may legitimately share an authenticated app session.
-			if current.service != previous.service {
-				sharedMELinkLogin := (current.service == melink.ServiceJOYLink && current.inherited && previous.service == melink.ServiceMELink) || (previous.service == melink.ServiceJOYLink && previous.inherited && current.service == melink.ServiceMELink)
-				if current.device != "" && current.device == previous.device {
-					return fmt.Errorf("ME LINK and JOY LINK must not share device_state_file")
-				}
-				if current.token != "" && current.token == previous.token {
-					return fmt.Errorf("ME LINK and JOY LINK must not share token_cache_file")
-				}
-				if current.access != "" && current.access == previous.access {
-					return fmt.Errorf("ME LINK and JOY LINK must not share access token credential refs")
-				}
-				if current.refresh != "" && current.refresh == previous.refresh {
-					return fmt.Errorf("ME LINK and JOY LINK must not share refresh token credential refs")
-				}
-				if !sharedMELinkLogin && current.username != "" && current.username == previous.username {
-					return fmt.Errorf("ME LINK and JOY LINK must not share username credential refs")
-				}
-				if !sharedMELinkLogin && current.password != "" && current.password == previous.password {
-					return fmt.Errorf("ME LINK and JOY LINK must not share password credential refs")
-				}
-				if current.artistID != "" && current.artistID == previous.artistID {
-					return fmt.Errorf("ME LINK and JOY LINK must not share artist_group_uuid")
-				}
-				if current.verify != "" && current.verify == previous.verify {
-					return fmt.Errorf("ME LINK and JOY LINK must not share request verification credential refs")
-				}
+			if current.sessionV2 != "" && current.sessionV2 == previous.sessionV2 {
+				return fmt.Errorf("LINK sources must not share session_state_file")
 			}
 		}
 		owners = append(owners, current)
@@ -715,18 +535,10 @@ func validateLINKSourceIsolation(cfg config.Config) error {
 }
 
 // effectiveLINKSource lets JOY LINK reuse the ME LINK login account while
-// keeping its app-specific API, device, token cache, session tokens, and
-// verification key independent.
+// keeping its tenant session state file independent.
 func effectiveLINKSource(cfg config.Config, source config.CollectorSourceConfig) config.CollectorSourceConfig {
 	if !strings.EqualFold(strings.TrimSpace(source.Platform), melink.ServiceJOYLink) {
 		return source
-	}
-	if strings.TrimSpace(source.TokenCacheFile) == "" {
-		account := strings.ToLower(strings.TrimSpace(source.AccountID))
-		stateDir := strings.TrimSpace(cfg.StateDir)
-		if account != "" && stateDir != "" {
-			source.TokenCacheFile = filepath.Join(stateDir, melink.ServiceJOYLink+"-"+account+"-token.json")
-		}
 	}
 	if !source.InheritMELinkCredentials {
 		return source
@@ -742,8 +554,6 @@ func effectiveLINKSource(cfg config.Config, source config.CollectorSourceConfig)
 	if melinkSource == nil {
 		return source
 	}
-	// The account is shared, but an authenticated JOY session is not. Never
-	// inherit ME access/refresh token refs or the ME credential-ref fallback.
 	if strings.TrimSpace(source.UsernameRef) == "" {
 		source.UsernameRef = melinkSource.UsernameRef
 	}

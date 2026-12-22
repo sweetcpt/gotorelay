@@ -3,9 +3,15 @@ package melink
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -519,4 +525,112 @@ func extractV2Reason(err error) string {
 		return verr.Reason
 	}
 	return ""
+}
+
+type requestLimiter struct {
+	mu          sync.Mutex
+	minInterval time.Duration
+	jitter      time.Duration
+	maxRequests int
+	now         func() time.Time
+	last        time.Time
+	used        int
+}
+
+func (l *requestLimiter) resetBudget(maxRequests int) {
+	l.mu.Lock()
+	l.used = 0
+	l.maxRequests = maxRequests
+	l.mu.Unlock()
+}
+
+func (l *requestLimiter) wait(ctx context.Context) error {
+	l.mu.Lock()
+	if l.maxRequests > 0 && l.used >= l.maxRequests {
+		l.mu.Unlock()
+		return errors.New("LINK request limit reached for this run")
+	}
+	now := l.now()
+	delay := time.Duration(0)
+	if !l.last.IsZero() && l.minInterval > 0 {
+		delay = l.last.Add(l.minInterval).Sub(now)
+		if delay < 0 {
+			delay = 0
+		}
+	}
+	if l.jitter > 0 {
+		var raw [8]byte
+		if _, err := rand.Read(raw[:]); err == nil {
+			delay += time.Duration(binary.LittleEndian.Uint64(raw[:]) % uint64(l.jitter+1))
+		}
+	}
+	l.used++
+	l.last = now.Add(delay)
+	l.mu.Unlock()
+	if delay <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func normalizeBaseURL(raw string) (string, error) {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return "", errors.New("base URL must be an absolute HTTP(S) URL")
+	}
+	if parsed.Scheme == "http" {
+		host := parsed.Hostname()
+		if host != "localhost" && (net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback()) {
+			return "", errors.New("base URL must use HTTPS unless it is local")
+		}
+	}
+	return strings.TrimRight(parsed.String(), "/"), nil
+}
+
+func parseRetryAfter(raw string, now time.Time) time.Duration {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0
+	}
+	if seconds, err := strconv.Atoi(raw); err == nil && seconds > 0 {
+		return time.Duration(seconds) * time.Second
+	}
+	if when, err := http.ParseTime(raw); err == nil {
+		if delay := when.Sub(now); delay > 0 {
+			return delay
+		}
+	}
+	return 0
+}
+
+func readLimited(reader io.Reader, maxBytes int64) ([]byte, error) {
+	if maxBytes <= 0 {
+		maxBytes = defaultV2MaxResponseBytes
+	}
+	data, err := io.ReadAll(io.LimitReader(reader, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, errors.New("response exceeds limit")
+	}
+	return data, nil
+}
+
+func newOpaqueID() (string, error) {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	raw[6] = (raw[6] & 0x0f) | 0x40
+	raw[8] = (raw[8] & 0x3f) | 0x80
+	encoded := hex.EncodeToString(raw[:])
+	return encoded[:8] + "-" + encoded[8:12] + "-" + encoded[12:16] + "-" + encoded[16:20] + "-" + encoded[20:], nil
 }

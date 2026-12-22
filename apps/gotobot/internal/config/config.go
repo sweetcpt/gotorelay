@@ -242,20 +242,9 @@ type CollectorSourceConfig struct {
 	RSSURLTemplate            string   `yaml:"rss_url_template"`
 	CredentialRef             string   `yaml:"credential_ref"`
 	CookieRef                 string   `yaml:"cookie_ref"`
-	AccessTokenRef            string   `yaml:"access_token_ref"`
-	RefreshTokenRef           string   `yaml:"refresh_token_ref"`
 	UsernameRef               string   `yaml:"username_ref"`
 	PasswordRef               string   `yaml:"password_ref"`
-	TokenCacheFile            string   `yaml:"token_cache_file"`
-	DeviceStateFile           string   `yaml:"device_state_file"`
-	RequestVerificationKeyRef string   `yaml:"request_verification_key_ref"`
-	ArtistGroupUUID           string   `yaml:"artist_group_uuid"`
 	APIBaseURL                string   `yaml:"api_base_url"`
-	AuthBaseURL               string   `yaml:"auth_base_url"`
-	LoginPath                 string   `yaml:"login_path"`
-	RefreshPath               string   `yaml:"refresh_path"`
-	TalkRoomPath              string   `yaml:"talk_room_path"`
-	ChatPathTemplate          string   `yaml:"chat_path_template"`
 	UserAgent                 string   `yaml:"user_agent"`
 	ProtocolVersion           string   `yaml:"protocol_version"`
 	SessionStateFile          string   `yaml:"session_state_file"`

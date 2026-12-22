@@ -458,7 +458,7 @@ func PreviewV2Switch(platform, accountID, protocolVersion string, session V2Sess
 	service := NormalizeService(platform)
 	entry := SwitchPreviewEntry{
 		SourceKey:       service + ":" + strings.ToLower(strings.TrimSpace(accountID)),
-		CurrentProtocol: V1ProtocolVersion,
+		CurrentProtocol: V2ProtocolVersion,
 		SessionState:    SessionStateLoggedOut,
 	}
 	if pv, err := NormalizeProtocolVersion(protocolVersion); err == nil {

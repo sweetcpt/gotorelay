@@ -8,8 +8,6 @@ import (
 const (
 	// V2ProtocolVersion selects the LINK 2.x Connect RPC implementation.
 	V2ProtocolVersion = "v2"
-	// V1ProtocolVersion keeps the legacy REST implementation for controlled rollback only.
-	V1ProtocolVersion = "v1"
 
 	// DefaultV2GatewayURL is the shared LINK 2.x Connect RPC gateway.
 	DefaultV2GatewayURL = "https://api.link.cosm.jp"
@@ -19,13 +17,27 @@ const (
 	TenantSlugEqualLove      = "equal-love"
 	TenantSlugNearlyEqualJoy = "nearly-equal-joy"
 
-	// Canonical GotoRelay platform ID for ＝LOVE LINK (distinct from melink).
+	// Canonical GotoRelay platform IDs for LINK services.
+	ServiceMELink   = "melink"
+	ServiceJOYLink  = "joylink"
 	ServiceLOVELink = "lovelink"
 
 	// Auth profile names from talk-vault-v2 auth/profile.py.
 	V2ProfileAndroid = "android"
 	V2ProfileWeb     = "web"
 )
+
+// NormalizeService maps raw platform names to canonical LINK service IDs.
+func NormalizeService(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case ServiceJOYLink:
+		return ServiceJOYLink
+	case ServiceLOVELink:
+		return ServiceLOVELink
+	default:
+		return ServiceMELink
+	}
+}
 
 // V2Tenant describes one LINK 2.x brand tenant. All three share the same
 // gateway but maintain strictly isolated sessions, tokens, and storage keys.
@@ -91,16 +103,14 @@ func TenantForService(service string) (V2Tenant, error) {
 	}
 }
 
-// NormalizeProtocolVersion validates the per-source protocol switch.
-// Empty defaults to v1 so production is never switched implicitly.
+// NormalizeProtocolVersion validates the per-source protocol setting.
+// Only LINK 2.x (v2) is supported; empty defaults to v2.
 func NormalizeProtocolVersion(raw string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "", V1ProtocolVersion:
-		return V1ProtocolVersion, nil
-	case V2ProtocolVersion:
+	case "", V2ProtocolVersion:
 		return V2ProtocolVersion, nil
 	default:
-		return "", fmt.Errorf("unsupported LINK protocol_version %q (must be v1 or v2)", raw)
+		return "", fmt.Errorf("unsupported LINK protocol_version %q (only v2 is supported)", raw)
 	}
 }
 

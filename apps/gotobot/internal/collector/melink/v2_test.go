@@ -115,8 +115,11 @@ func TestV2TenantAliasesAndServiceMapping(t *testing.T) {
 	if _, err := NormalizeProtocolVersion("v3"); err == nil {
 		t.Fatal("expected error for unsupported protocol_version")
 	}
-	if v, err := NormalizeProtocolVersion(""); err != nil || v != V1ProtocolVersion {
-		t.Fatalf("empty protocol_version must default to v1, got %q err=%v", v, err)
+	if _, err := NormalizeProtocolVersion("v1"); err == nil {
+		t.Fatal("expected error for retired v1 protocol_version")
+	}
+	if v, err := NormalizeProtocolVersion(""); err != nil || v != V2ProtocolVersion {
+		t.Fatalf("empty protocol_version must default to v2, got %q err=%v", v, err)
 	}
 }
 
@@ -526,11 +529,11 @@ func TestV2StageTaggedErrorsAndPreviewSwitch(t *testing.T) {
 		t.Fatalf("unexpected error classification: %v", err)
 	}
 
-	p1 := PreviewV2Switch(ServiceMELink, "me", "v1", V2Session{}, false)
+	p1 := PreviewV2Switch(ServiceMELink, "me", "v2", V2Session{}, false)
 	if p1.CanSwitch || p1.TenantSlug != TenantSlugNotEqualMe || p1.ActionRequired != "needs_official_relogin" {
 		t.Fatalf("unexpected preview for melink missing session: %+v", p1)
 	}
-	p2 := PreviewV2Switch(ServiceJOYLink, "joy", "v1", V2Session{State: SessionStateValid}, true)
+	p2 := PreviewV2Switch(ServiceJOYLink, "joy", "v2", V2Session{State: SessionStateValid}, true)
 	if !p2.CanSwitch || p2.TenantSlug != TenantSlugNearlyEqualJoy {
 		t.Fatalf("unexpected preview for joylink valid session: %+v", p2)
 	}
