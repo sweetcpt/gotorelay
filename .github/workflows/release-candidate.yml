@@ -93,7 +93,7 @@ jobs:
           jq -e '
             .jobs as $jobs
             | ["go (linux, ubuntu-24.04)", "go (windows, windows-2025)", "python", "webui", "hygiene",
-               "race", "docker", "mcp-acceptance (linux, ubuntu-24.04)", "mcp-acceptance (windows, windows-2025)"]
+               "race", "docker", "mcp-acceptance (linux, ubuntu-24.04)", "mcp-acceptance (windows, windows-2025)", "ci-gate"]
             | all(.[]; . as $name | any($jobs[]; .name == $name and .conclusion == "success"))
           ' "$RUNNER_TEMP/full-ci-jobs.json" >/dev/null
           jq -e 'any(.jobs[] | select(.name == "go (linux, ubuntu-24.04)") | .steps[];

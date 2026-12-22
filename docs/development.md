@@ -288,13 +288,14 @@ python -B tools/run_acceptance.py --suite go --suite python --suite pipeline --s
 
 On a Linux host with an isolated Docker Engine, run `python -B tools/run_acceptance.py --suite docker`. The suite builds the repository Dockerfile, verifies HTTP health inside a loopback-only container namespace, replaces the container while keeping its named volume, and restores a verified backup into a fresh named volume. Its synthetic Telegram proxy discards input and has no external network.
 
-Routine pull requests and branch pushes always run Go (Linux/Windows), Python
-component tests (including delivery integration), WebUI, and Security checks.
-The [CI scope policy](../tools/ci_scope.py) adds race for Go changes, MCP/OAuth
-for changes affecting that interface, and Docker or release rehearsal for
-deployment and packaging changes. Unknown changes or unavailable history run
-everything. This avoids rerunning the pipeline subset in a separate step:
-its Go and Python cases are still covered by component discovery.
+Pull requests and pushes to master, main and review/rc-* use the
+[CI scope policy](../tools/ci_scope.py). The hygiene summary explains each
+selection. Documentation-only changes can skip all test jobs. Embedded UI
+assets select Go and WebUI. Worker changes select Go, race, MCP and Python
+to exercise the Streamlink cross-process scenario. Release rehearsal also
+requires Go. Unknown changes or unavailable history run everything.
+The ci-gate job rejects a failed plan or a mismatch between planned and
+actual job results. Security checks run separately and must also pass.
 A `review/rc-*` push or manual CI dispatch runs all suites; only the manual
 full run on the exact `master` commit satisfies the release gate.
 
@@ -305,7 +306,7 @@ immutable archive. A normal push does not publish or deploy. If `master` moves,
 rerun full CI for the new commit. The Linux full job keeps the rehearsal artifact
 and its checksum; Docker retains its acceptance report.
 
-All temporary artifacts and binaries are isolated under a per-run temp root and removed on exit (pass, fail, or abnormal exception). Sanitized summaries (`summary.json`, `summary.md` recording Git SHA, exit codes, executed items, and explicit skip reasons) and redacted failure logs (`failures/*.log`) are written outside the checkout (`$TEMP/gotorelay-acceptance-reports/...` by default or `--report-dir`). Unselected suites and gated sub-checks are recorded in `skipped_items` with explicit reasons, zero discovered tests fail closed, and missing prerequisites fail rather than silently skipping. The `go-race` suite runs `-race` across `./...` in both `apps/gotobot` and `apps/mcp`, so new Go packages are covered automatically.
+All temporary artifacts and binaries are isolated under a per-run temp root and removed on exit (pass, fail, or abnormal exception). Sanitized summaries (`summary.json`, `summary.md` recording Git SHA, exit codes, executed items, and explicit skip reasons) and redacted failure logs (`failures/*.log`) are written outside the checkout (`$TEMP/gotorelay-acceptance-reports/...` by default or `--report-dir`). Unselected suites and gated sub-checks are recorded in `skipped_items` with explicit reasons, zero discovered tests fail closed, and missing prerequisites fail rather than silently skipping. `summary.json` also records per-step `test_counts` (`discovered`, `started`, `passed`, `failed`, `skipped`, `no_final_result`) and required `business_evidence` outcomes; `summary.md` renders those outcomes and names each fixture/mock/loopback boundary. Required business tests that are missing, skipped, failed, or lack a final result fail the step, while auxiliary optional-dependency skips remain allowed. These evidence rows verify local control-plane behavior and are not real platform success receipts. The `go-race` suite runs `-race` across `./...` in both `apps/gotobot` and `apps/mcp`, so new Go packages are covered automatically.
 
 The workflow [ci.yml](../.github/workflows/ci.yml) keeps Windows/Linux Go
 tests, vet, builds, Linux payload/rollback verification, and SQLite integration; it discovers
