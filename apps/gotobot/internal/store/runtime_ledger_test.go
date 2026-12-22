@@ -1145,4 +1145,52 @@ func TestSQLiteManualTelegramRedownloadConsistencyAndRollback(t *testing.T) {
 	if got, existing, err := s.CreateOrGetRuntimeRecord(canDup); err != nil || !existing || got.ID != can.ID {
 		t.Fatalf("canceled dup must be blocked, got id:%s existing:%v err:%v", got.ID, existing, err)
 	}
+
+	// 5. Cleaned KindTag and non-retryable failed KindGet after a delivery attempt must stay blocked.
+	cleanedTag := makeRec("tag-cleaned-1", tasks.KindTag, "", "", "")
+	cleanedTag.Task.Tag = "cleaned-tag"
+	cleanedTag.DedupeKey = tasks.DedupeKey(cleanedTag.Task)
+	cleanedTag.RequestFingerprint = ""
+	if _, existing, err := s.CreateOrGetRuntimeRecord(cleanedTag); err != nil || existing {
+		t.Fatalf("cleanedTag create = existing:%v err:%v", existing, err)
+	}
+	if _, err := s.UpdateRuntimeRecord(cleanedTag.ID, func(r *tasks.Record) error {
+		r.Status = tasks.StatusCleaned
+		r.Task.Status = tasks.StatusCleaned
+		r.Queue.State = tasks.QueueCompleted
+		r.Deliveries[0].Status = tasks.DeliverySuccess
+		r.Deliveries[0].ExternalID = "msg-tag-cleaned"
+		r.Deliveries[0].ReceiptVerifiedAt = now
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cleanedTagDup := makeRec("tag-cleaned-2", tasks.KindTag, "", "", "")
+	cleanedTagDup.Task.Tag = "cleaned-tag"
+	cleanedTagDup.DedupeKey = tasks.DedupeKey(cleanedTagDup.Task)
+	cleanedTagDup.RequestFingerprint = ""
+	if got, existing, err := s.CreateOrGetRuntimeRecord(cleanedTagDup); err != nil || !existing || got.ID != cleanedTag.ID {
+		t.Fatalf("cleaned KindTag dup must be blocked in SQLite, got id:%s existing:%v err:%v", got.ID, existing, err)
+	}
+
+	attemptedFail := makeRec("att-fail-1", tasks.KindGet, "https://www.tiktok.com/@demo/video/attempted-fail", "", "")
+	if _, existing, err := s.CreateOrGetRuntimeRecord(attemptedFail); err != nil || existing {
+		t.Fatalf("attemptedFail create = existing:%v err:%v", existing, err)
+	}
+	if _, err := s.UpdateRuntimeRecord(attemptedFail.ID, func(r *tasks.Record) error {
+		r.Status = tasks.StatusFailed
+		r.Task.Status = tasks.StatusFailed
+		r.Queue.State = tasks.QueueCompleted
+		r.ArtifactPaths = nil
+		r.Deliveries[0].Status = tasks.DeliveryFailed
+		r.Deliveries[0].Attempts = 1
+		r.Deliveries[0].Error = "upload rejected"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	attemptedFailDup := makeRec("att-fail-2", tasks.KindGet, "https://www.tiktok.com/@demo/video/attempted-fail", "", "")
+	if got, existing, err := s.CreateOrGetRuntimeRecord(attemptedFailDup); err != nil || !existing || got.ID != attemptedFail.ID {
+		t.Fatalf("attempted non-retryable failed dup must be blocked in SQLite, got id:%s existing:%v err:%v", got.ID, existing, err)
+	}
 }

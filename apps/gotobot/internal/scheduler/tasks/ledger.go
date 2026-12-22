@@ -197,7 +197,16 @@ func (l *Ledger) findExistingLocked(record Record, now time.Time) (Record, bool,
 	}
 	if record.DedupeKey != "" {
 		for _, existing := range l.records {
-			if existing.DedupeKey == record.DedupeKey && blocksNewDedupe(existing, now) && !AllowsManualRedownload(existing, record, now) {
+			if existing.DedupeKey != record.DedupeKey {
+				continue
+			}
+			var blocked bool
+			if strings.TrimSpace(record.Entry) == "telegram" || strings.TrimSpace(existing.Entry) == "telegram" {
+				blocked = !AllowsManualRedownload(existing, record, now)
+			} else {
+				blocked = blocksNewDedupe(existing, now)
+			}
+			if blocked {
 				if fingerprintsConflict(existing, record) {
 					return Record{}, false, ErrIdempotencyConflict
 				}

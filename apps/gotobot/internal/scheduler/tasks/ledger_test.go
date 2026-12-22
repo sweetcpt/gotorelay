@@ -621,4 +621,73 @@ func TestJSONLedgerManualRedownloadConsistency(t *testing.T) {
 	if got, existing, err := ledger.CreateOrGet(partialDup); err != nil || !existing || got.ID != partial.ID {
 		t.Fatalf("partial-success failed dup must be blocked, got id:%s existing:%t err:%v", got.ID, existing, err)
 	}
+
+	// Cleaned KindTag under telegram entry must still be blocked via CreateOrGet (matching SQLite).
+	cleanedTag := RecordForTask(Task{
+		ID:        "j-tag-cleaned",
+		Kind:      KindTag,
+		ChatID:    target.ID,
+		Target:    target,
+		Site:      "instagram",
+		Tag:       "cleaned-tag",
+		Count:     2,
+		Status:    StatusPending,
+		CreatedAt: now,
+		UpdatedAt: now,
+		Deliveries: []Delivery{
+			{TargetID: "telegram:8", Platform: PlatformTelegram, Target: target, Required: true, Status: DeliveryPending},
+		},
+	}, "telegram", true)
+	if _, existing, err := ledger.CreateOrGet(cleanedTag); err != nil || existing {
+		t.Fatalf("create cleanedTag = existing:%t err:%v", existing, err)
+	}
+	if _, err := ledger.Update(cleanedTag.ID, func(r *Record) {
+		r.Status = StatusCleaned
+		r.Task.Status = StatusCleaned
+		r.Queue.State = QueueCompleted
+		r.Deliveries[0].Status = DeliverySuccess
+		r.Deliveries[0].ExternalID = "msg-tag-1"
+		r.Deliveries[0].ReceiptVerifiedAt = now
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cleanedTagDup := cleanedTag
+	cleanedTagDup.ID = "j-tag-cleaned-dup"
+	if got, existing, err := ledger.CreateOrGet(cleanedTagDup); err != nil || !existing || got.ID != cleanedTag.ID {
+		t.Fatalf("cleaned KindTag dup must be blocked in JSON ledger, got id:%s existing:%t err:%v", got.ID, existing, err)
+	}
+
+	// Non-retryable failed KindGet after a delivery attempt must remain blocked via CreateOrGet (matching SQLite).
+	attemptedFail := RecordForTask(Task{
+		ID:        "j-attempted-fail",
+		Kind:      KindGet,
+		ChatID:    target.ID,
+		Target:    target,
+		URL:       "https://www.tiktok.com/@demo/video/attempted-fail",
+		Status:    StatusPending,
+		CreatedAt: now,
+		UpdatedAt: now,
+		Deliveries: []Delivery{
+			{TargetID: "telegram:8", Platform: PlatformTelegram, Target: target, Required: true, Status: DeliveryPending},
+		},
+	}, "telegram", true)
+	if _, existing, err := ledger.CreateOrGet(attemptedFail); err != nil || existing {
+		t.Fatalf("create attemptedFail = existing:%t err:%v", existing, err)
+	}
+	if _, err := ledger.Update(attemptedFail.ID, func(r *Record) {
+		r.Status = StatusFailed
+		r.Task.Status = StatusFailed
+		r.Queue.State = QueueCompleted
+		r.ArtifactPaths = nil
+		r.Deliveries[0].Status = DeliveryFailed
+		r.Deliveries[0].Attempts = 1
+		r.Deliveries[0].Error = "upload rejected"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	attemptedFailDup := attemptedFail
+	attemptedFailDup.ID = "j-attempted-fail-dup"
+	if got, existing, err := ledger.CreateOrGet(attemptedFailDup); err != nil || !existing || got.ID != attemptedFail.ID {
+		t.Fatalf("attempted non-retryable failed dup must be blocked in JSON ledger, got id:%s existing:%t err:%v", got.ID, existing, err)
+	}
 }
