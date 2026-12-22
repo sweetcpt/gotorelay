@@ -50,6 +50,10 @@ func (n *partialPublishNotifier) SendMediaGroup(ctx context.Context, target task
 	return n.recordingNotifier.SendMediaGroup(ctx, target, paths, protect)
 }
 
+func (n *partialPublishNotifier) SendReplayDocument(ctx context.Context, target tasks.Target, path, _ string, protect bool) error {
+	return n.SendDocument(ctx, target, path, protect)
+}
+
 func (n *partialPublishNotifier) SendDocument(ctx context.Context, target tasks.Target, path string, protect bool) error {
 	n.documentCalls++
 	if n.documentCalls == n.failDocumentAt {

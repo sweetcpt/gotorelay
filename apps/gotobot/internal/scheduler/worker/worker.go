@@ -1353,6 +1353,45 @@ func withUploadFilename(rawPath, filename string) (string, func(), error) {
 	return dst, cleanup, nil
 }
 
+func buildSocialUploadArchiveName(task tasks.Task, count int) string {
+	sample := buildSocialUploadFilename(task, task.Text, "archive.zip", 0)
+	base := strings.TrimSuffix(sample, "-01.zip")
+	if base == "" || base == sample {
+		base = "media-archive"
+	}
+	return fmt.Sprintf("%s-%02dp.zip", base, count)
+}
+
+func socialSourceLabel(task tasks.Task) string {
+	person := ""
+	for _, d := range task.Deliveries {
+		if name := sanitizeUploadSegment(d.SourceDisplayName); name != "" {
+			person = name
+			break
+		}
+	}
+	if person == "" {
+		person = sanitizeUploadSegment(strings.TrimPrefix(task.Source.Account, "@"))
+	}
+	platform := strings.ToLower(strings.TrimSpace(task.Source.Site))
+	switch platform {
+	case "twitter", "x":
+		platform = "X"
+	case "instagram":
+		platform = "IG"
+	}
+	if person != "" && platform != "" {
+		return person + " · " + platform
+	}
+	if person != "" {
+		return person
+	}
+	if platform != "" {
+		return platform
+	}
+	return "原图"
+}
+
 func (w *Worker) uploadInstagramImages(ctx context.Context, task tasks.Task, paths []string, caption string) (resultErr error) {
 	sender, ok := w.notifier.(instagramImageSender)
 	if !ok {
@@ -2022,19 +2061,32 @@ func (w *Worker) processAndUpload(ctx context.Context, task tasks.Task, root str
 		published = true
 	}
 
-	// Keep an archive only for image-heavy jobs; do not resend each image as a document.
+	// Keep a full archive for image-heavy jobs with mandatory source naming;
+	// include every image (never drop the first two) and rename entries inside.
 	if !isMissAV && len(images) > 5 {
 		archiveDir, err := os.MkdirTemp(filepath.Dir(images[0]), ".tgbot-image-archive-")
 		if err != nil {
 			return fmt.Errorf("create image archive directory: %w", err)
 		}
 		defer os.RemoveAll(archiveDir)
-		zipPath := filepath.Join(archiveDir, "images_bundle.zip")
-		w.sendTaskProgress(ctx, task, task.Target, fmt.Sprintf("检测到 %d 张图片，正在打包索引 2 起的图片为 ZIP...", len(images)))
-		if err := w.zipFiles(images[2:], zipPath); err != nil {
+		zipName := buildSocialUploadArchiveName(task, len(images))
+		zipPath := filepath.Join(archiveDir, zipName)
+		entryNames := make([]string, len(images))
+		for i, imgPath := range images {
+			entryNames[i] = buildSocialUploadFilename(task, task.Text, imgPath, i)
+		}
+		w.sendTaskProgress(ctx, task, task.Target, fmt.Sprintf("检测到 %d 张图片，正在全量打包为 %s...", len(images), zipName))
+		if err := w.zipFilesNamed(images, entryNames, zipPath); err != nil {
 			return fmt.Errorf("create image archive: %w", err)
 		}
-		if err := w.notifier.SendDocument(ctx, task.Target, zipPath, w.protectContent); err != nil {
+		caption := fmt.Sprintf("%s · 原图打包 共 %d 张", socialSourceLabel(task), len(images))
+		if replaySender, ok := w.notifier.(interface {
+			SendReplayDocument(context.Context, tasks.Target, string, string, bool) error
+		}); ok {
+			if err := replaySender.SendReplayDocument(ctx, task.Target, zipPath, caption, w.protectContent); err != nil {
+				return fmt.Errorf("send image archive: %w", err)
+			}
+		} else if err := w.notifier.SendDocument(ctx, task.Target, zipPath, w.protectContent); err != nil {
 			return fmt.Errorf("send image archive: %w", err)
 		}
 	}
@@ -2195,7 +2247,14 @@ func (w *Worker) uploadFile(ctx context.Context, task tasks.Task, path string, f
 	}
 
 	if forceDocument {
-		return w.notifier.SendDocument(ctx, task.Target, path, w.protectContent)
+		uploadName := buildSocialUploadFilename(task, task.Text, path, 0)
+		docPath, cleanup, renameErr := withUploadFilename(path, uploadName)
+		if renameErr != nil {
+			docPath = path
+			cleanup = func() {}
+		}
+		defer cleanup()
+		return w.notifier.SendDocument(ctx, task.Target, docPath, w.protectContent)
 	}
 	return w.notifier.SendStandardMedia(ctx, task.Target, path, w.protectContent)
 }
@@ -2406,6 +2465,10 @@ func firstNonEmpty(values ...string) string {
 }
 
 func (w *Worker) zipFiles(files []string, zipPath string) (resultErr error) {
+	return w.zipFilesNamed(files, nil, zipPath)
+}
+
+func (w *Worker) zipFilesNamed(files []string, names []string, zipPath string) (resultErr error) {
 	newZipFile, err := os.Create(zipPath)
 	if err != nil {
 		return err
@@ -2417,15 +2480,19 @@ func (w *Worker) zipFiles(files []string, zipPath string) (resultErr error) {
 		resultErr = errors.Join(resultErr, zipWriter.Close(), newZipFile.Close())
 	}()
 
-	for _, file := range files {
-		if err := addFileToZip(zipWriter, file); err != nil {
+	for i, file := range files {
+		entryName := ""
+		if i < len(names) {
+			entryName = names[i]
+		}
+		if err := addFileToZip(zipWriter, file, entryName); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func addFileToZip(zipWriter *zip.Writer, filename string) error {
+func addFileToZip(zipWriter *zip.Writer, filename, entryName string) error {
 	fileToZip, err := os.Open(filename)
 	if err != nil {
 		return err
@@ -2441,7 +2508,11 @@ func addFileToZip(zipWriter *zip.Writer, filename string) error {
 	if err != nil {
 		return err
 	}
-	header.Name = filepath.Base(filename)
+	if strings.TrimSpace(entryName) != "" {
+		header.Name = entryName
+	} else {
+		header.Name = filepath.Base(filename)
+	}
 	header.Method = zip.Deflate
 
 	writer, err := zipWriter.CreateHeader(header)
