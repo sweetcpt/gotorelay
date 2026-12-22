@@ -87,25 +87,39 @@ def _classify_path(path: str) -> tuple[str, frozenset[str]] | None:
     if path.startswith("apps/mcp/") and path.endswith(("/go.mod", "/go.sum")):
         return "shared", ALL_SUITES
     if path.startswith("apps/gotobot/tools/"):
+        if path.startswith("apps/gotobot/tools/smoke_") or path == "apps/gotobot/tools/_test_renderx.js":
+            return "webui", frozenset({"go", "webui"})
+        if path.endswith(".go"):
+            return "go", frozenset({"go", "race"})
         return "python", frozenset({"python"})
     if path.startswith("apps/gotobot/internal/server/ops/web/") or (
         path.startswith("apps/gotobot/internal/server/ops/")
-        and path.endswith((".css", ".js"))
+        and (
+            path.endswith((".css", ".js", "_ui_test.go"))
+            or path == "apps/gotobot/internal/server/ops/dashboard_ui.go"
+        )
     ):
         # WebUI assets are embedded in the Go binary and covered by browser UI tests.
         return "webui", frozenset({"go", "webui"})
+    if path.startswith((
+        "apps/gotobot/internal/server/acceptance/",
+        "apps/gotobot/internal/server/api/",
+    )):
+        # Python contract tests launch these real Go HTTP servers in subprocesses.
+        return "go", frozenset({"go", "race", "mcp", "python"})
     if path.startswith("apps/gotobot/cmd/mcp-e2e/"):
         return "mcp", frozenset({"go", "race", "mcp"})
     if path.startswith("apps/gotobot/internal/scheduler/worker/"):
-        return "worker", frozenset({"go", "race", "mcp"})
+        return "worker", frozenset({"go", "race", "mcp", "python"})
     if path.startswith((
         "apps/gotobot/internal/scheduler/tasks/",
         "apps/gotobot/internal/scheduler/taskqueue/",
+        "apps/gotobot/internal/scheduler/queue/",
         "apps/gotobot/internal/store/",
     )):
-        return "ledger", frozenset({"go", "race", "mcp"})
+        return "ledger", frozenset({"go", "race", "mcp", "python"})
     if path.startswith("apps/gotobot/internal/delivery/"):
-        return "delivery", frozenset({"go", "race", "mcp"})
+        return "delivery", frozenset({"go", "race", "mcp", "python"})
     if path.startswith(GOTOBOT_COUPLED):
         return "go", frozenset({"go", "race", "mcp"})
     if path.startswith("apps/gotobot/"):
@@ -151,6 +165,10 @@ def select(paths: list[str]) -> Selection:
         for suite in suites:
             suite_sources.setdefault(suite, {}).setdefault(category, path)
     selected = {"security"} | set(suite_sources)
+    release_requires_go = "release" in selected and "go" not in suite_sources
+    if "release" in selected:
+        # The release rehearsal step is embedded in the Go Linux job.
+        selected.add("go")
     reasons: dict[str, str] = {}
     if categories:
         context = f"changed categories ({', '.join(sorted(categories))}) do not require it"
@@ -160,15 +178,26 @@ def select(paths: list[str]) -> Selection:
         if suite == "security":
             reasons[suite] = "selected: mandatory security checks always run"
         elif suite in selected:
-            sources = "; ".join(
-                f"{category} {_shown(path)}"
-                for category, path in sorted(suite_sources.get(suite, {}).items())
-            )
-            reasons[suite] = f"selected: {sources}" if sources else "selected"
+            if suite == "go" and release_requires_go:
+                reasons[suite] = (
+                    "selected: required by release suite "
+                    "(release step runs inside the Go Linux job)"
+                )
+            else:
+                sources = "; ".join(
+                    f"{category} {_shown(path)}"
+                    for category, path in sorted(suite_sources.get(suite, {}).items())
+                )
+                reasons[suite] = f"selected: {sources}" if sources else "selected"
         else:
             reasons[suite] = f"not selected: {context}"
     heavy = selected & HEAVY
-    profile = "Full" if heavy == HEAVY else "Targeted" if heavy else "Routine"
+    if selected == ALL_SUITES:
+        profile = "Full"
+    elif heavy:
+        profile = "Targeted"
+    else:
+        profile = "Routine"
     return Selection(
         profile=profile,
         selected=frozenset(selected),
