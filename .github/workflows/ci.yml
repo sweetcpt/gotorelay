@@ -10,12 +10,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   go:
     needs: hygiene
+    if: needs.hygiene.outputs.go == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     strategy:
@@ -116,6 +117,7 @@ jobs:
           fi
           python -B tools/run_acceptance.py --suite go --suite data --report-dir "$RUNNER_TEMP/acceptance-reports/go-${{ matrix.name }}"
       - name: Verify Linux amd64 release, SHA-256, and rollback rehearsal
+        id: rehearsal
         if: ${{ runner.os == 'Linux' && needs.hygiene.outputs.release == 'true' }}
         shell: bash
         run: |
@@ -123,6 +125,9 @@ jobs:
           python -B tools/run_acceptance.py --suite release --require-clean-export \
             --report-dir "$report" --release-output "$report/gotorelay-linux-amd64-rc.tar.gz"
           (cd "$report" && sha256sum gotorelay-linux-amd64-rc.tar.gz > gotorelay-linux-amd64-rc.tar.gz.sha256)
+      - name: Require selected Linux rehearsal
+        if: runner.os == 'Linux' && needs.hygiene.outputs.release == 'true' && steps.rehearsal.outcome != 'success'
+        run: exit 1
       - name: Test SQLite queue and end-to-end integration
         if: runner.os == 'Linux'
         shell: bash
@@ -291,6 +296,8 @@ jobs:
           if-no-files-found: error
 
   python:
+    needs: hygiene
+    if: needs.hygiene.outputs.python == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -350,6 +357,8 @@ jobs:
           if-no-files-found: warn
 
   webui:
+    needs: hygiene
+    if: needs.hygiene.outputs.webui == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -500,6 +509,9 @@ jobs:
     timeout-minutes: 10
     outputs:
       profile: ${{ steps.scope.outputs.profile }}
+      go: ${{ steps.scope.outputs.go }}
+      python: ${{ steps.scope.outputs.python }}
+      webui: ${{ steps.scope.outputs.webui }}
       race: ${{ steps.scope.outputs.race }}
       docker: ${{ steps.scope.outputs.docker }}
       mcp: ${{ steps.scope.outputs.mcp }}
@@ -523,3 +535,31 @@ jobs:
             git merge-base --is-ancestor "$CI_BASE_SHA" "$GITHUB_SHA"; then
             git diff --check "$CI_BASE_SHA" "$GITHUB_SHA" --
           fi
+
+  ci-gate:
+    needs: [hygiene, go, python, webui, race, docker, mcp-acceptance]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Verify selected jobs
+        shell: python
+        env:
+          CI_NEEDS: ${{ toJSON(needs) }}
+        run: |
+          import json, os
+          jobs = json.loads(os.environ["CI_NEEDS"])
+          plan = jobs["hygiene"]["outputs"]
+          if jobs["hygiene"]["result"] != "success":
+              raise SystemExit("CI planning failed")
+          if plan.get("release") not in ("true", "false") or (
+              plan["release"] == "true" and plan.get("go") != "true"
+          ):
+              raise SystemExit("Invalid release plan")
+          for name, job in jobs.items():
+              if name == "hygiene":
+                  continue
+              key = "mcp" if name == "mcp-acceptance" else name
+              expected = {"true": "success", "false": "skipped"}.get(plan.get(key))
+              if not expected or job["result"] != expected:
+                  raise SystemExit(f"{name}: expected {expected}, got {job['result']}")

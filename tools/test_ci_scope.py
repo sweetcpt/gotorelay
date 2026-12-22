@@ -351,11 +351,13 @@ class CIScopeTests(unittest.TestCase):
     def test_main_writes_github_output_and_reason_fields(self):
         with tempfile.TemporaryDirectory(prefix="ci-scope-output-") as temp:
             output = Path(temp) / "github-output"
-            env = {"GITHUB_OUTPUT": str(output)}
+            summary = Path(temp) / "summary.md"
+            env = {"GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary)}
             with patch.object(sys, "argv", ["ci_scope.py", "--full"]), \
                     patch.dict(os.environ, env, clear=False):
                 main()
             text = output.read_text(encoding="utf-8")
+            self.assertIn("CI plan · Full", summary.read_text(encoding="utf-8"))
         mapping = dict(line.split("=", 1) for line in text.splitlines())
         self.assertEqual(mapping["profile"], "Full")
         self.assertEqual(mapping["selected"], ",".join(sorted(ALL_SUITES)))

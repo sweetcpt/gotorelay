@@ -288,13 +288,14 @@ python -B tools/run_acceptance.py --suite go --suite python --suite pipeline --s
 
 On a Linux host with an isolated Docker Engine, run `python -B tools/run_acceptance.py --suite docker`. The suite builds the repository Dockerfile, verifies HTTP health inside a loopback-only container namespace, replaces the container while keeping its named volume, and restores a verified backup into a fresh named volume. Its synthetic Telegram proxy discards input and has no external network.
 
-Routine pull requests and branch pushes always run Go (Linux/Windows), Python
-component tests (including delivery integration), WebUI, and Security checks.
-The [CI scope policy](../tools/ci_scope.py) adds race for Go changes, MCP/OAuth
-for changes affecting that interface, and Docker or release rehearsal for
-deployment and packaging changes. Unknown changes or unavailable history run
-everything. This avoids rerunning the pipeline subset in a separate step:
-its Go and Python cases are still covered by component discovery.
+Pull requests and pushes to master, main and review/rc-* use the
+[CI scope policy](../tools/ci_scope.py). The hygiene summary explains each
+selection. Documentation-only changes can skip all test jobs. Embedded UI
+assets select Go and WebUI. Worker changes select Go, race, MCP and Python
+to exercise the Streamlink cross-process scenario. Release rehearsal also
+requires Go. Unknown changes or unavailable history run everything.
+The ci-gate job rejects a failed plan or a mismatch between planned and
+actual job results. Security checks run separately and must also pass.
 A `review/rc-*` push or manual CI dispatch runs all suites; only the manual
 full run on the exact `master` commit satisfies the release gate.
 

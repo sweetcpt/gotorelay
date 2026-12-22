@@ -347,7 +347,9 @@ def _parse_unittest_output(output: str) -> TestParseResult:
             flush_pending()
             continue
         entry = UNITTEST_ENTRY_RE.match(line)
-        if entry:
+        # Verbose unittest repeats the method name at the end of its ID.
+        # A docstring such as "Description (details) ... ok" is not a test.
+        if entry and entry.group("id").endswith("." + entry.group("name")):
             test_id = entry.group("id")
             status_text = entry.group("status")
             if entry.group("sub") is not None:
@@ -356,7 +358,7 @@ def _parse_unittest_output(output: str) -> TestParseResult:
                 if status_text:
                     merge_entry(test_id, _unittest_outcome(status_text))
                 continue
-            if status_text is None or not status_text.strip():
+            if not status_text or _unittest_outcome(status_text) == "no_final_result":
                 flush_pending()
                 pending_id = test_id
                 continue
@@ -366,7 +368,8 @@ def _parse_unittest_output(output: str) -> TestParseResult:
             merge_entry(test_id, _unittest_outcome(status_text))
             continue
         if pending_id is not None:
-            status_match = UNITTEST_STATUS_RE.search(line)
+            # A diagnostic written to stderr may split the header from "ok".
+            status_match = UNITTEST_STATUS_RE.search(line) or UNITTEST_STATUS_RE.fullmatch("... " + line)
             if status_match:
                 merge_entry(pending_id, _unittest_outcome(status_match.group("status")))
                 pending_id = None

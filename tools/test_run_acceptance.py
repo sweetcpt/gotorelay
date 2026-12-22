@@ -384,6 +384,17 @@ FAILED (failures=1, skipped=1)
         self.assertEqual(subtest_result.no_final_result, 0)
         self.assertEqual(subtest_result.outcomes["test_sample.SubTests.test_sub"], "failed")
 
+    def test_unittest_diagnostics_and_docstrings_do_not_mask_results(self):
+        output = (
+            "test_log (sample.Case.test_log) ... warning from fixture\nok\n"
+            "test_doc (sample.Case.test_doc)\nDescription (details) ... ok\n"
+            "Ran 2 tests in 0.001s\nOK\n"
+        )
+        result = run_acceptance._parse_unittest_output(output)
+        self.assertEqual(result.outcomes, {
+            "sample.Case.test_log": "passed", "sample.Case.test_doc": "passed",
+        })
+
     def _fake_runner(self, repo_name: str = "report-policy-repo"):
         repo = self.base / repo_name
         repo.mkdir(parents=True, exist_ok=True)

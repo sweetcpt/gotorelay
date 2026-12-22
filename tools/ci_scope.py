@@ -265,6 +265,16 @@ def main() -> None:
     args = parser.parse_args()
     selection = plan_result(args.base, args.head, args.full)
     lines = format_output(selection)
+    summary = os.getenv("GITHUB_STEP_SUMMARY")
+    if summary:
+        import html
+        with Path(summary).open("a", encoding="utf-8") as stream:
+            stream.write(f"## CI plan · {selection.profile}\n\n")
+            for suite, reason in sorted(selection.reasons.items()):
+                label = "Selected" if suite in selection.selected else "Skipped"
+                if suite == "security":
+                    label, reason = "Separate workflow", "Check Security checks independently"
+                stream.write(f"- **{suite}** · {label} · <code>{html.escape(_output_value(reason))}</code>\n")
     output = os.getenv("GITHUB_OUTPUT")
     if output:
         with Path(output).open("a", encoding="utf-8") as stream:

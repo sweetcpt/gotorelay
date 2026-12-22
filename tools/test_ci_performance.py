@@ -39,6 +39,43 @@ def _steps_using(job: dict, action_prefix: str) -> list[dict]:
 
 
 class CIPerformanceWorkflowTests(unittest.TestCase):
+    def test_gate_checks_actual_jobs_against_plan(self):
+        import json
+        import os
+        from unittest.mock import patch
+        jobs = _load_ci()["jobs"]
+        gate = jobs["ci-gate"]
+        self.assertEqual(set(gate["needs"]), set(jobs) - {"ci-gate"})
+        self.assertEqual(gate["if"], "always()")
+        script = gate["steps"][0]["run"]
+        for job in ("go", "webui", "python", "docker", "race", "mcp-acceptance"):
+            key = "mcp" if job == "mcp-acceptance" else job
+            self.assertIn("outputs." + key, jobs[job]["if"])
+            self.assertEqual(jobs[job]["needs"], "hygiene")
+        for selected, outcome, valid in [
+            ("true", "success", True), ("false", "skipped", True),
+            ("true", "skipped", False), ("true", "failure", False),
+            ("true", "cancelled", False), ("", "skipped", False),
+        ]:
+            plan = {key: "false" for key in ("go", "webui", "python", "race", "docker", "mcp", "release")}
+            plan["python"] = selected
+            needs = {key: {"result": "skipped"} for key in gate["needs"]}
+            needs["hygiene"] = {"result": "success", "outputs": plan}
+            needs["python"]["result"] = outcome
+            with patch.dict(os.environ, {"CI_NEEDS": json.dumps(needs)}):
+                if valid:
+                    exec(script, {})
+                else:
+                    with self.assertRaises(SystemExit):
+                        exec(script, {})
+        for planning, release in [("failure", "false"), ("success", "true")]:
+            plan.update(python="false", release=release)
+            needs["python"]["result"] = "skipped"
+            needs["hygiene"]["result"] = planning
+            with patch.dict(os.environ, {"CI_NEEDS": json.dumps(needs)}):
+                with self.assertRaises(SystemExit):
+                    exec(script, {})
+
     def test_release_required_jobs_and_step_names_preserved(self) -> None:
         jobs = _load_ci()["jobs"]
         for job_name in ("go", "race", "python", "webui", "docker", "mcp-acceptance", "hygiene"):
