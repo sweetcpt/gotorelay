@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, field
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -50,6 +50,145 @@ PYTHON_COMPONENTS = (
     "deploy",
 )
 UNITTEST_RAN_RE = re.compile(r"Ran (\d+) tests? in ")
+TEST_COUNT_KEYS = ("discovered", "started", "passed", "failed", "skipped", "no_final_result")
+UNITTEST_ENTRY_RE = re.compile(
+    r"^(?P<name>\S+) \((?P<id>[^)]+)\)"
+    r"(?: \((?P<sub>[^)]*)\))?"
+    r"(?:\s+\.\.\.\s*(?P<status>.*))?$"
+)
+UNITTEST_STATUS_RE = re.compile(
+    r"\.\.\.\s+(?P<status>ok|FAIL|ERROR|skipped(?:\s+.*)?|expected failure|unexpected success)\s*$"
+)
+UNITTEST_FINAL_RE = re.compile(r"(?m)^(?:OK|FAILED|NO TESTS RAN)(?:\s*\(.*\))?\s*$")
+UNITTEST_SUMMARY_LINE_RE = re.compile(r"^(?:OK|FAILED|NO TESTS RAN)(?:\s*\(.*\))?$")
+
+
+@dataclass
+class TestParseResult:
+    discovered: int
+    started: int
+    passed: int
+    failed: int
+    skipped: int
+    no_final_result: int
+    outcomes: dict[str, str] = field(default_factory=dict)
+    started_ids: set[str] = field(default_factory=set)
+    packages: list[str] = field(default_factory=list)
+    summary_lines: list[str] = field(default_factory=list)
+    final_result_missing: bool = False
+
+    def counts(self) -> dict[str, int]:
+        return {key: getattr(self, key) for key in TEST_COUNT_KEYS}
+
+
+@dataclass(frozen=True)
+class BusinessEvidenceSpec:
+    id: str
+    kind: str  # "go" or "unittest"
+    package: str
+    test: str
+    boundary: str
+
+
+BUSINESS_EVIDENCE: tuple[BusinessEvidenceSpec, ...] = (
+    BusinessEvidenceSpec(
+        id="collector-replay-failed-writes",
+        kind="go",
+        package="internal/collector",
+        test="TestReplayFailedWritesDoNotInventDeliveryProgress",
+        boundary="local synthetic replay fixture with failing ledger writes and fake deliverer; does not prove real platform deliveries",
+    ),
+    BusinessEvidenceSpec(
+        id="collector-replay-uncertain-quarantine",
+        kind="go",
+        package="internal/collector",
+        test="TestReplayUncertainMessageQuarantinedWithoutBlockingSubsequentMessages",
+        boundary="local synthetic replay fixture with an uncertain message and fake deliverer; does not prove real platform deliveries",
+    ),
+    BusinessEvidenceSpec(
+        id="collector-replay-restart-uncertain",
+        kind="go",
+        package="internal/collector",
+        test="TestReplayResidualSendingTransitionsToUncertainOnRestart",
+        boundary="local synthetic restart fixture with persisted replay state and fake deliverer; does not prove real platform deliveries",
+    ),
+    BusinessEvidenceSpec(
+        id="collector-replay-queue-write-retry",
+        kind="go",
+        package="internal/collector",
+        test="TestReplayIncrementalQueueWriteFailureCanRetryWithoutLosingPost",
+        boundary="local synthetic replay fixture with injected queue-write failure and fake deliverer; does not prove real platform deliveries",
+    ),
+    BusinessEvidenceSpec(
+        id="collector-replay-multi-target",
+        kind="go",
+        package="internal/collector",
+        test="TestReplayMultiTargetIndependentDelivery",
+        boundary="local synthetic replay fixture with multiple fake targets; does not prove real platform deliveries",
+    ),
+    BusinessEvidenceSpec(
+        id="collector-runner-replay-blocked",
+        kind="go",
+        package="internal/collector",
+        test="TestRunnerRecordsReplayBlockedWithoutSourceBackoff",
+        boundary="local synthetic collector fixture with a fake source and replay blocked state; does not prove real platform deliveries",
+    ),
+    BusinessEvidenceSpec(
+        id="acceptance-pipeline-cleanup-gate",
+        kind="go",
+        package="internal/server/acceptance",
+        test="TestPipelineCollectionDownloadQueueMultiTargetReceiptAndCleanupGate",
+        boundary="local synthetic acceptance pipeline fixture with fake delivery targets and simulated receipts; does not prove real platform deliveries",
+    ),
+    BusinessEvidenceSpec(
+        id="acceptance-managed-download-uncertain",
+        kind="go",
+        package="internal/server/acceptance",
+        test="TestManagedDownloadCleanupGateBlocksUncertainUntilReconciled",
+        boundary="local synthetic acceptance fixture with simulated uncertain download state; does not prove real platform deliveries",
+    ),
+    BusinessEvidenceSpec(
+        id="acceptance-recording-handoff-boundary",
+        kind="go",
+        package="internal/server/acceptance",
+        test="TestRecordingHandoffQueueAndExternalCleanupBoundary",
+        boundary="local synthetic acceptance fixture with temporary media and simulated external cleanup boundary; does not prove real platform deliveries",
+    ),
+    BusinessEvidenceSpec(
+        id="streamlink-multi-target-retry-restart-cleanup",
+        kind="unittest",
+        package="services/streamlink",
+        test="test_delivery_integrity.DeliveryIntegrityTests.test_streamlink_real_go_api_multi_target_retry_restart_and_cleanup",
+        boundary="local loopback fixture with temporary media, fake HTTP transport and local Go API process; does not prove real platform deliveries",
+    ),
+    BusinessEvidenceSpec(
+        id="streamlink-cleanup-after-complete-receipt",
+        kind="unittest",
+        package="services/streamlink",
+        test="test_delivery_integrity.DeliveryIntegrityTests.test_delete_after_delivery_removes_media_only_after_complete_receipt",
+        boundary="local loopback fixture with temporary media and simulated receipt responses; does not prove real platform deliveries",
+    ),
+    BusinessEvidenceSpec(
+        id="streamlink-cleanup-failure-retry",
+        kind="unittest",
+        package="services/streamlink",
+        test="test_delivery_integrity.DeliveryIntegrityTests.test_cleanup_failure_is_persisted_and_retried_without_resubmitting",
+        boundary="local loopback fixture with an injected cleanup failure and fake transport; does not prove real platform deliveries",
+    ),
+    BusinessEvidenceSpec(
+        id="streamlink-uncertain-blocks-cleanup",
+        kind="unittest",
+        package="services/streamlink",
+        test="test_delivery_integrity.DeliveryIntegrityTests.test_uncertain_and_incomplete_receipts_never_allow_cleanup",
+        boundary="local loopback fixture with synthetic uncertain and incomplete receipts; does not prove real platform deliveries",
+    ),
+)
+_BUSINESS_EVIDENCE_BY_ID = {item.id: item for item in BUSINESS_EVIDENCE}
+GO_BUSINESS_EVIDENCE_IDS = [item.id for item in BUSINESS_EVIDENCE if item.kind == "go"]
+ACCEPTANCE_BUSINESS_EVIDENCE_IDS = [
+    item.id for item in BUSINESS_EVIDENCE if item.kind == "go" and item.package == "internal/server/acceptance"
+]
+STREAMLINK_BUSINESS_EVIDENCE_IDS = [item.id for item in BUSINESS_EVIDENCE if item.kind == "unittest"]
 
 
 @dataclass
@@ -63,6 +202,9 @@ class StepRecord:
     detail: str = ""
     tests_executed: int | None = None
     failure_log: str | None = None
+    test_counts: dict[str, int] | None = None
+    required_evidence: list[str] | None = None
+    evidence_checks: list[dict[str, object]] | None = None
 
 
 @dataclass
@@ -92,38 +234,320 @@ def _truncate_output(text: str, max_chars: int = 40000) -> str:
     return f"{head}\n\n... [truncated {len(text) - len(head) - len(tail)} chars] ...\n\n{tail}"
 
 
-def _parse_go_test_json(stdout: str) -> tuple[int, int, list[str]]:
-    ran = 0
-    failed = 0
+def _parse_go_test_json(stdout: str) -> TestParseResult:
+    discovered: set[str] = set()
+    started: set[str] = set()
+    final_actions: dict[str, str] = {}
     packages: list[str] = []
     seen_pkgs: set[str] = set()
-    summary_lines: list[str] = []
+    package_status: dict[str, str] = {}
+    package_outputs: dict[str, list[str]] = {}
+    test_outputs: list[tuple[str, str]] = []
+    raw_lines: list[str] = []
     for raw in stdout.splitlines():
         line = raw.strip()
+        if not line:
+            continue
         if not line.startswith("{"):
-            if line:
-                summary_lines.append(line)
+            raw_lines.append(line)
             continue
         try:
             event = json.loads(line)
         except json.JSONDecodeError:
-            summary_lines.append(line)
+            raw_lines.append(line)
             continue
         action = event.get("Action")
-        pkg = event.get("Package", "")
-        test = event.get("Test", "")
-        if action == "run" and test:
-            ran += 1
-        elif action == "fail" and test:
-            failed += 1
-        if action in {"pass", "fail", "skip"} and not test and pkg and pkg not in seen_pkgs:
-            seen_pkgs.add(pkg)
-            packages.append(pkg)
-        if action == "output" and event.get("Output"):
-            out = event["Output"].rstrip("\r\n")
-            if out and (failed > 0 or action == "fail" or "FAIL" in out):
-                summary_lines.append(out)
-    return ran, failed, summary_lines
+        pkg = str(event.get("Package", "") or "")
+        test = str(event.get("Test", "") or "")
+        if test:
+            key = f"{pkg}::{test}"
+            if action in {"run", "pass", "fail", "skip"}:
+                discovered.add(key)
+            if action == "run":
+                started.add(key)
+            elif action in {"pass", "fail", "skip"}:
+                final_actions[key] = action
+            elif action == "output" and event.get("Output"):
+                test_outputs.append((key, str(event["Output"]).rstrip("\r\n")))
+            continue
+        if action in {"pass", "fail", "skip"} and pkg:
+            if pkg not in seen_pkgs:
+                seen_pkgs.add(pkg)
+                packages.append(pkg)
+            package_status[pkg] = action
+        elif action == "output" and event.get("Output"):
+            package_outputs.setdefault(pkg, []).append(str(event["Output"]).rstrip("\r\n"))
+
+    outcomes = {
+        key: {"pass": "passed", "fail": "failed", "skip": "skipped"}[action]
+        for key, action in final_actions.items()
+    }
+    passed = sum(1 for value in outcomes.values() if value == "passed")
+    failed = sum(1 for value in outcomes.values() if value == "failed")
+    skipped = sum(1 for value in outcomes.values() if value == "skipped")
+    no_final_result = len(started - set(final_actions))
+    summary_lines = list(raw_lines)
+    for key, output in test_outputs:
+        outcome = outcomes.get(key)
+        if outcome == "failed" or "FAIL" in output or "panic:" in output:
+            summary_lines.append(output)
+    for pkg, outputs in package_outputs.items():
+        for output in outputs:
+            if package_status.get(pkg) == "fail" or "FAIL" in output or "panic:" in output:
+                summary_lines.append(output)
+    return TestParseResult(
+        discovered=len(discovered),
+        started=len(started),
+        passed=passed,
+        failed=failed,
+        skipped=skipped,
+        no_final_result=no_final_result,
+        outcomes=outcomes,
+        started_ids=started,
+        packages=packages,
+        summary_lines=summary_lines,
+    )
+
+
+def _unittest_outcome(status_text: str) -> str:
+    low = status_text.strip().lower()
+    if low == "ok" or low.startswith("expected failure"):
+        return "passed"
+    if low.startswith("skipped"):
+        return "skipped"
+    if low.startswith("fail") or low.startswith("error") or low.startswith("unexpected success"):
+        return "failed"
+    return "no_final_result"
+
+
+def _parse_unittest_output(output: str) -> TestParseResult:
+    entries: dict[str, str] = {}
+    pending_id: str | None = None
+
+    def flush_pending() -> None:
+        nonlocal pending_id
+        if pending_id is not None:
+            entries.setdefault(pending_id, "no_final_result")
+            pending_id = None
+
+    def merge_entry(test_id: str, outcome: str) -> None:
+        previous = entries.get(test_id)
+        if previous is None or previous == outcome:
+            entries[test_id] = outcome
+        elif "failed" in (previous, outcome):
+            entries[test_id] = "failed"
+        elif "skipped" in (previous, outcome):
+            entries[test_id] = "skipped"
+
+    for raw in output.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if UNITTEST_SUMMARY_LINE_RE.match(line):
+            flush_pending()
+            continue
+        entry = UNITTEST_ENTRY_RE.match(line)
+        if entry:
+            test_id = entry.group("id")
+            status_text = entry.group("status")
+            if entry.group("sub") is not None:
+                if pending_id == test_id:
+                    pending_id = None
+                if status_text:
+                    merge_entry(test_id, _unittest_outcome(status_text))
+                continue
+            if status_text is None or not status_text.strip():
+                flush_pending()
+                pending_id = test_id
+                continue
+            if pending_id is not None and pending_id != test_id:
+                flush_pending()
+            pending_id = None
+            merge_entry(test_id, _unittest_outcome(status_text))
+            continue
+        if pending_id is not None:
+            status_match = UNITTEST_STATUS_RE.search(line)
+            if status_match:
+                merge_entry(pending_id, _unittest_outcome(status_match.group("status")))
+                pending_id = None
+                continue
+            if line.startswith(("======", "Ran ", "OK", "FAILED")):
+                flush_pending()
+    flush_pending()
+
+    ran_matches = list(UNITTEST_RAN_RE.finditer(output))
+    ran_count = 0
+    final_result_missing = True
+    if ran_matches:
+        last = ran_matches[-1]
+        ran_count = int(last.group(1))
+        tail = output[last.end():]
+        final_result_missing = UNITTEST_FINAL_RE.search(tail) is None
+
+    if final_result_missing:
+        observed_ids = list(entries)
+        outcomes = {test_id: "no_final_result" for test_id in observed_ids}
+        total = max(len(observed_ids), ran_count)
+        return TestParseResult(
+            discovered=total,
+            started=total,
+            passed=0,
+            failed=0,
+            skipped=0,
+            no_final_result=total,
+            outcomes=outcomes,
+            started_ids=set(observed_ids),
+            final_result_missing=True,
+        )
+
+    outcomes = dict(entries)
+    observed_count = len(outcomes)
+    total = max(observed_count, ran_count)
+    unresolved_entries = sum(1 for value in outcomes.values() if value == "no_final_result")
+    no_final_result = max(0, ran_count - observed_count) + unresolved_entries
+    return TestParseResult(
+        discovered=total,
+        started=total,
+        passed=sum(1 for value in outcomes.values() if value == "passed"),
+        failed=sum(1 for value in outcomes.values() if value == "failed"),
+        skipped=sum(1 for value in outcomes.values() if value == "skipped"),
+        no_final_result=no_final_result,
+        outcomes=outcomes,
+        started_ids=set(outcomes),
+        final_result_missing=False,
+    )
+
+
+def _evidence_outcome(result: TestParseResult, spec: BusinessEvidenceSpec) -> str:
+    if spec.kind == "go":
+        expected_pkg = "gotobot/" + spec.package
+        matched: list[str] = []
+        for key, outcome in result.outcomes.items():
+            pkg, _, test = key.partition("::")
+            if test == spec.test and (
+                pkg == expected_pkg or pkg == spec.package or pkg.endswith("/" + spec.package)
+            ):
+                matched.append(outcome)
+        if matched:
+            return "failed" if "failed" in matched else matched[0]
+        for key in result.started_ids:
+            pkg, _, test = key.partition("::")
+            if test == spec.test and (
+                pkg == expected_pkg or pkg == spec.package or pkg.endswith("/" + spec.package)
+            ):
+                return "no_final_result"
+        return "missing"
+
+    if spec.test in result.outcomes:
+        return result.outcomes[spec.test]
+    suffix = "." + spec.test
+    for key, outcome in result.outcomes.items():
+        if key.endswith(suffix):
+            return outcome
+    return "missing"
+
+
+def _evaluate_required_evidence(
+    result: TestParseResult, required_ids: list[str] | None
+) -> list[dict[str, object]]:
+    checks: list[dict[str, object]] = []
+    for evidence_id in required_ids or []:
+        spec = _BUSINESS_EVIDENCE_BY_ID.get(evidence_id)
+        if spec is None:
+            checks.append({
+                "id": evidence_id,
+                "kind": "unknown",
+                "package": "",
+                "test": "",
+                "outcome": "missing",
+                "status": "FAIL",
+                "boundary": "unknown evidence id",
+            })
+            continue
+        outcome = _evidence_outcome(result, spec)
+        checks.append({
+            "id": spec.id,
+            "kind": spec.kind,
+            "package": spec.package,
+            "test": spec.test,
+            "outcome": outcome,
+            "status": "PASS" if outcome == "passed" else "FAIL",
+            "boundary": spec.boundary,
+        })
+    return checks
+
+
+def _format_test_counts(counts: dict[str, int]) -> str:
+    return " ".join(f"{key}={counts[key]}" for key in TEST_COUNT_KEYS)
+
+
+def _md_cell(text: str) -> str:
+    return text.replace("|", "\\|").replace("\n", " ")
+
+
+def _summarize_business_evidence(steps: list[StepRecord]) -> list[dict[str, object]]:
+    observations: dict[str, list[dict[str, object]]] = {}
+    for step in steps:
+        for check in step.evidence_checks or []:
+            observations.setdefault(str(check.get("id", "")), []).append(check)
+    rows: list[dict[str, object]] = []
+    for spec in BUSINESS_EVIDENCE:
+        checks = observations.get(spec.id, [])
+        if not checks:
+            rows.append({
+                "id": spec.id,
+                "kind": spec.kind,
+                "package": spec.package,
+                "test": spec.test,
+                "boundary": spec.boundary,
+                "status": "NOT_RUN",
+                "outcome": "not_run",
+            })
+            continue
+        outcomes = [str(check.get("outcome", "missing")) for check in checks]
+        if all(outcome == "passed" for outcome in outcomes):
+            outcome = "passed"
+        else:
+            outcome = next(outcome for outcome in outcomes if outcome != "passed")
+        rows.append({
+            "id": spec.id,
+            "kind": spec.kind,
+            "package": spec.package,
+            "test": spec.test,
+            "boundary": spec.boundary,
+            "status": "PASS" if outcome == "passed" else "FAIL",
+            "outcome": outcome,
+        })
+    return rows
+
+
+def _judge_test_result(
+    result: TestParseResult,
+    returncode: int,
+    label: str,
+    checks: list[dict[str, object]],
+) -> tuple[str, str]:
+    counts = result.counts()
+    failures: list[str] = []
+    if returncode != 0:
+        failures.append(f"exit={returncode}")
+    if result.final_result_missing:
+        failures.append("unittest final summary missing")
+    if result.discovered == 0 or result.started == 0:
+        failures.append(f"zero {label} were discovered/executed")
+    if result.failed > 0:
+        failures.append(f"failed={result.failed}")
+    if result.no_final_result > 0:
+        failures.append(f"no_final_result={result.no_final_result}")
+    if result.started > 0 and result.passed == 0 and not result.final_result_missing:
+        failures.append(f"no {label} passed (passed=0, skipped={result.skipped})")
+    for check in checks:
+        if check.get("status") != "PASS":
+            failures.append(
+                f"required evidence {check.get('id')} outcome={check.get('outcome')}"
+            )
+    detail = "; ".join(failures) if failures else f"passed {result.passed} tests"
+    return ("FAIL" if failures else "PASS"), f"{detail} [{_format_test_counts(counts)}]"
 
 
 def _sha256_file(path: Path) -> str:
@@ -225,10 +649,12 @@ class AcceptanceRunner:
         go_json: bool = False,
         expect_unittest: bool = False,
         expect_text: str | None = None,
+        required_evidence: list[str] | None = None,
     ) -> StepRecord:
         started = time.monotonic()
         effective_timeout = int(timeout * self.args.timeout_scale)
         run_env = self.base_env if env is None else env
+        required_list = list(required_evidence) if required_evidence else None
         print(f"[{suite}:{name}] + {_format_cmd(cmd)}", flush=True)
         try:
             proc = subprocess.run(
@@ -245,31 +671,32 @@ class AcceptanceRunner:
             elapsed = time.monotonic() - started
             combined = (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")
             tests_executed: int | None = None
+            test_counts: dict[str, int] | None = None
+            evidence_checks: list[dict[str, object]] | None = None
             status = "PASS" if proc.returncode == 0 else "FAIL"
             detail = f"exit={proc.returncode}"
 
             if go_json:
-                ran, failed, summary_lines = _parse_go_test_json(proc.stdout or "")
-                tests_executed = ran
-                if proc.returncode == 0 and ran == 0:
-                    status = "FAIL"
-                    detail = "zero Go tests were discovered/executed"
-                elif proc.returncode != 0 or failed > 0:
-                    status = "FAIL"
-                    detail = f"exit={proc.returncode} ran={ran} failed={failed}"
-                else:
-                    detail = f"ran={ran} tests"
+                parsed = _parse_go_test_json(proc.stdout or "")
+                tests_executed = parsed.started
+                test_counts = parsed.counts()
+                evidence_checks = _evaluate_required_evidence(parsed, required_list)
+                status, detail = _judge_test_result(
+                    parsed, proc.returncode, "Go tests", evidence_checks
+                )
+                summary_lines = list(parsed.summary_lines)
                 if proc.stderr:
                     summary_lines.append(proc.stderr.strip())
-                combined = "\n".join(summary_lines) if summary_lines else combined
+                if summary_lines:
+                    combined = "\n".join(summary_lines)
             elif expect_unittest:
-                counts = [int(m.group(1)) for m in UNITTEST_RAN_RE.finditer(combined)]
-                tests_executed = sum(counts)
-                if proc.returncode == 0 and tests_executed == 0:
-                    status = "FAIL"
-                    detail = "zero unittest cases were discovered/executed"
-                elif proc.returncode == 0:
-                    detail = f"ran={tests_executed} tests"
+                parsed = _parse_unittest_output(combined)
+                tests_executed = parsed.started
+                test_counts = parsed.counts()
+                evidence_checks = _evaluate_required_evidence(parsed, required_list)
+                status, detail = _judge_test_result(
+                    parsed, proc.returncode, "unittest cases", evidence_checks
+                )
             elif expect_text and proc.returncode == 0 and expect_text not in combined:
                 status = "FAIL"
                 detail = f"expected output marker {expect_text!r} not observed"
@@ -291,6 +718,9 @@ class AcceptanceRunner:
                 detail=detail,
                 tests_executed=tests_executed,
                 failure_log=failure_log,
+                test_counts=test_counts,
+                required_evidence=required_list,
+                evidence_checks=evidence_checks,
             )
         except subprocess.TimeoutExpired as exc:
             elapsed = time.monotonic() - started
@@ -342,7 +772,7 @@ class AcceptanceRunner:
         steps = [
             self._run_cmd("go", "gotobot-mod-verify", ["go", "-C", "apps/gotobot", "mod", "verify"]),
             self._run_cmd("go", "mcp-mod-verify", ["go", "-C", "apps/mcp", "mod", "verify"]),
-            self._run_cmd("go", "gotobot-test", ["go", "-C", "apps/gotobot", "test", "-mod=readonly", "-json", "./...", "-count=1"], timeout=900, go_json=True),
+            self._run_cmd("go", "gotobot-test", ["go", "-C", "apps/gotobot", "test", "-mod=readonly", "-json", "./...", "-count=1"], timeout=900, go_json=True, required_evidence=GO_BUSINESS_EVIDENCE_IDS),
             self._run_cmd("go", "gotobot-vet", ["go", "-C", "apps/gotobot", "vet", "-mod=readonly", "./..."]),
             self._run_cmd("go", "mcp-test", ["go", "-C", "apps/mcp", "test", "-mod=readonly", "-json", "./...", "-count=1"], go_json=True),
             self._run_cmd("go", "mcp-vet", ["go", "-C", "apps/mcp", "vet", "-mod=readonly", "./..."]),
@@ -394,6 +824,7 @@ class AcceptanceRunner:
             env=race_env,
             timeout=900,
             go_json=True,
+            required_evidence=GO_BUSINESS_EVIDENCE_IDS,
         )
         s2 = self._run_cmd(
             "go-race",
@@ -418,6 +849,9 @@ class AcceptanceRunner:
                 comp.replace("/", "-"),
                 [sys.executable, "-B", "tools/run_python_tests.py", comp],
                 expect_unittest=True,
+                required_evidence=(
+                    STREAMLINK_BUSINESS_EVIDENCE_IDS if comp == "services/streamlink" else None
+                ),
             )
             ok = ok and s.status == "PASS"
         showroom_env = dict(self.base_env, PYTHONPATH=os.pathsep.join([".", "upstream"]))
@@ -467,6 +901,7 @@ class AcceptanceRunner:
              "./internal/scheduler/taskqueue", "./internal/store", "./internal/server/acceptance", "-count=1"],
             timeout=300,
             go_json=True,
+            required_evidence=ACCEPTANCE_BUSINESS_EVIDENCE_IDS,
         )
         return step.status == "PASS"
 
@@ -476,6 +911,7 @@ class AcceptanceRunner:
             "go-end-to-end",
             ["go", "-C", "apps/gotobot", "test", "-mod=readonly", "-json", "./internal/server/acceptance", "-count=1"],
             go_json=True,
+            required_evidence=ACCEPTANCE_BUSINESS_EVIDENCE_IDS,
         )
         ok = s_go.status == "PASS"
         python_chains = [
@@ -499,6 +935,9 @@ class AcceptanceRunner:
                 [sys.executable, "-B", "-m", "unittest", "-v", *modules],
                 cwd=self.repo / rel_dir,
                 expect_unittest=True,
+                required_evidence=(
+                    STREAMLINK_BUSINESS_EVIDENCE_IDS if rel_dir == "services/streamlink" else None
+                ),
             )
             ok = ok and s.status == "PASS"
         return ok
@@ -910,6 +1349,18 @@ class AcceptanceRunner:
         self.report_dir.mkdir(parents=True, exist_ok=True)
         executed = [asdict(s) for s in self.steps]
         skipped = [asdict(item) for item in self.skipped_items]
+        test_totals = {key: 0 for key in TEST_COUNT_KEYS}
+        for step in self.steps:
+            if step.test_counts:
+                for key in TEST_COUNT_KEYS:
+                    test_totals[key] += int(step.test_counts.get(key, 0))
+        business_evidence = _summarize_business_evidence(self.steps)
+        business_summary = {
+            "total": len(business_evidence),
+            "passed": sum(1 for row in business_evidence if row["status"] == "PASS"),
+            "failed": sum(1 for row in business_evidence if row["status"] == "FAIL"),
+            "not_run": sum(1 for row in business_evidence if row["status"] == "NOT_RUN"),
+        }
         summary = {
             "schema_version": 2,
             "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -920,6 +1371,9 @@ class AcceptanceRunner:
             "executed_items": executed,
             "skipped_items": skipped,
             "steps": executed,
+            "test_counts": test_totals,
+            "business_evidence": business_evidence,
+            "business_evidence_summary": business_summary,
         }
         (self.report_dir / "summary.json").write_text(
             json.dumps(summary, indent=2, ensure_ascii=False) + "\n",
@@ -962,6 +1416,41 @@ class AcceptanceRunner:
                 lines.append(f"| `{item.suite}` | `{item.item}` | `{item.reason}` |")
         else:
             lines.append("| `-` | `-` | `none` |")
+        lines.extend([
+            "",
+            "## Test Outcomes",
+            "",
+            "| Suite | Step | Discovered | Started | Passed | Failed | Skipped | No Final Result |",
+            "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+        ])
+        test_steps = [step for step in self.steps if step.test_counts]
+        if test_steps:
+            for step in test_steps:
+                counts = step.test_counts or {}
+                lines.append(
+                    f"| `{step.suite}` | `{step.name}` | {counts.get('discovered', 0)} | "
+                    f"{counts.get('started', 0)} | {counts.get('passed', 0)} | "
+                    f"{counts.get('failed', 0)} | {counts.get('skipped', 0)} | "
+                    f"{counts.get('no_final_result', 0)} |"
+                )
+        else:
+            lines.append("| `-` | `-` | 0 | 0 | 0 | 0 | 0 | 0 |")
+        lines.extend([
+            "",
+            "## Business Evidence",
+            "",
+            "These checks run on local fixtures, mocks or loopback services. They verify "
+            "GotoRelay control-plane behavior and are not real platform success receipts "
+            "or delivery confirmations.",
+            "",
+            "| ID | Kind | Test | Status | Outcome | Boundary |",
+            "| --- | --- | --- | --- | --- | --- |",
+        ])
+        for row in business_evidence:
+            lines.append(
+                f"| `{row['id']}` | `{row['kind']}` | `{_md_cell(str(row['test']))}` | "
+                f"`{row['status']}` | `{row['outcome']}` | {_md_cell(str(row['boundary']))} |"
+            )
         (self.report_dir / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
         print(f"Sanitized report written to {self.report_dir}", flush=True)
 
