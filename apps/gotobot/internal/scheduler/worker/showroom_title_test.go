@@ -1,7 +1,9 @@
 package worker
 
 import (
+	"context"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -29,5 +31,47 @@ func TestNativeShowroomTitleUsesRecordingTimeNotUploadTime(t *testing.T) {
 	task.ProducerID = "showroom-bilibili"
 	if got := renderDeliveryTemplate("Existing title 20261214 030405", task, delivery); got != "Existing title 20261214 030405" {
 		t.Fatal(got)
+	}
+}
+
+func TestShowroomDaySequenceNumbersStreamsPerMemberPerDay(t *testing.T) {
+	ledger, err := tasks.NewLedger(filepath.Join(t.TempDir(), "ledger.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	first := tasks.Task{
+		ID:         "rec-1",
+		ProducerID: "native-recording",
+		Source:     tasks.RouteSource{Site: "showroom", Account: "me_shiori_nagata", ContentID: "1001"},
+		MediaPaths: []string{filepath.Join(dir, "ME_SHIORI_NAGATA_20261223_100000.mp4")},
+		CreatedAt:  time.Date(2026, 12, 23, 1, 0, 0, 0, time.UTC),
+	}
+	second := tasks.Task{
+		ID:         "rec-2",
+		ProducerID: "native-recording",
+		Source:     tasks.RouteSource{Site: "showroom", Account: "ME_SHIORI_NAGATA", ContentID: "1002"},
+		MediaPaths: []string{filepath.Join(dir, "ME_SHIORI_NAGATA_20261223_200000.mp4")},
+		CreatedAt:  time.Date(2026, 12, 23, 11, 0, 0, 0, time.UTC),
+	}
+	otherDay := tasks.Task{
+		ID:         "rec-prev",
+		ProducerID: "native-recording",
+		Source:     tasks.RouteSource{Site: "showroom", Account: "ME_SHIORI_NAGATA", ContentID: "1000"},
+		MediaPaths: []string{filepath.Join(dir, "ME_SHIORI_NAGATA_20261222_220000.mp4")},
+		CreatedAt:  time.Date(2026, 12, 22, 13, 0, 0, 0, time.UTC),
+	}
+	for _, tk := range []tasks.Task{otherDay, first, second} {
+		if _, _, err := ledger.CreateOrGet(tasks.RecordForTask(tk, "recording", true)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := &Worker{ledger: ledger}
+	delivery := tasks.Delivery{SourceDisplayName: "永田詩央里"}
+	if got := renderDeliveryTemplate("【{person}】SHOWROOM {date}-{day_seq}", first, delivery, "{day_seq}", strconv.Itoa(w.showroomDaySequence(context.Background(), first))); got != "【永田詩央里】SHOWROOM 2026-12-23-1" {
+		t.Fatalf("first title = %q", got)
+	}
+	if got := renderDeliveryTemplate("【{person}】SHOWROOM {date}-{day_seq}", second, delivery, "{day_seq}", strconv.Itoa(w.showroomDaySequence(context.Background(), second))); got != "【永田詩央里】SHOWROOM 2026-12-23-2" {
+		t.Fatalf("second title = %q", got)
 	}
 }

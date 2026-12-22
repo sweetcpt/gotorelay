@@ -736,6 +736,87 @@ func collectionProgressRank(d tasks.Delivery) int {
 	}
 }
 
+func showroomRecordingStamp(task tasks.Task) time.Time {
+	jst := time.FixedZone("JST", 9*60*60)
+	stamp := task.CreatedAt.In(jst)
+	if len(task.MediaPaths) == 1 {
+		if at, ok := media.ShowroomRecordingTime(task.MediaPaths[0]); ok {
+			return at.In(jst)
+		}
+	}
+	return stamp
+}
+
+func (w *Worker) showroomDaySequence(ctx context.Context, task tasks.Task) int {
+	source := task.RoutingSource()
+	site := strings.ToLower(strings.TrimSpace(source.Site))
+	account := strings.ToLower(strings.TrimSpace(source.Account))
+	if w == nil || w.ledger == nil || site == "" || account == "" {
+		return 1
+	}
+	targetDate := showroomRecordingStamp(task).Format("2006-01-02")
+	type seqItem struct {
+		id        string
+		contentID string
+		stamp     time.Time
+		createdAt time.Time
+	}
+	byKey := make(map[string]seqItem)
+	add := func(t tasks.Task) {
+		src := t.RoutingSource()
+		if !strings.EqualFold(strings.TrimSpace(src.Site), site) || !strings.EqualFold(strings.TrimSpace(src.Account), account) {
+			return
+		}
+		st := showroomRecordingStamp(t)
+		if st.Format("2006-01-02") != targetDate {
+			return
+		}
+		key := t.ID
+		if key == "" {
+			key = src.ContentID
+		}
+		byKey[key] = seqItem{
+			id:        t.ID,
+			contentID: src.ContentID,
+			stamp:     st,
+			createdAt: t.CreatedAt,
+		}
+	}
+	_ = w.ledger.WalkRecords(ctx, func(rec tasks.Record) bool {
+		if rec.Task.ID == "" {
+			rec.Task.ID = rec.ID
+		}
+		if rec.Task.CreatedAt.IsZero() {
+			rec.Task.CreatedAt = rec.CreatedAt
+		}
+		add(rec.Task)
+		return true
+	})
+	add(task)
+	items := make([]seqItem, 0, len(byKey))
+	for _, it := range byKey {
+		items = append(items, it)
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if !items[i].stamp.Equal(items[j].stamp) {
+			return items[i].stamp.Before(items[j].stamp)
+		}
+		if !items[i].createdAt.Equal(items[j].createdAt) {
+			return items[i].createdAt.Before(items[j].createdAt)
+		}
+		if items[i].contentID != items[j].contentID {
+			return items[i].contentID < items[j].contentID
+		}
+		return items[i].id < items[j].id
+	})
+	for idx, it := range items {
+		if (task.ID != "" && it.id == task.ID) || (task.ID == "" && it.contentID == source.ContentID) {
+			return idx + 1
+		}
+	}
+	return 1
+}
+
 func renderDeliveryTemplate(template string, task tasks.Task, delivery tasks.Delivery, extra ...string) string {
 	source := task.RoutingSource()
 	sourceURL := deliverySourceURL(task, delivery)
@@ -756,12 +837,7 @@ func renderDeliveryTemplate(template string, task tasks.Task, delivery tasks.Del
 	if source.Site == "showroom" && task.ProducerID == "native-recording" {
 		// New captures carry their JST timestamp in the durable file name.
 		// Older staged captures can only use the original task creation time.
-		stamp = task.CreatedAt.In(time.FixedZone("JST", 9*60*60))
-		if len(task.MediaPaths) == 1 {
-			if at, ok := media.ShowroomRecordingTime(task.MediaPaths[0]); ok {
-				stamp = at
-			}
-		}
+		stamp = showroomRecordingStamp(task)
 		legacyTitle = stamp.Format("20060102 150405")
 		template = strings.ReplaceAll(template, "{title}", legacyTitle)
 	}
@@ -774,7 +850,7 @@ func renderDeliveryTemplate(template string, task tasks.Task, delivery tasks.Del
 		"{content_id}", source.ContentID,
 	}
 	pairs = append(pairs, extra...)
-	pairs = append(pairs, "{text}", text, "{source_url}", sourceURL)
+	pairs = append(pairs, "{day_seq}", "1", "{text}", text, "{source_url}", sourceURL)
 	return strings.TrimSpace(strings.NewReplacer(pairs...).Replace(template))
 }
 
@@ -966,15 +1042,16 @@ func (w *Worker) deliverResult(ctx context.Context, task *tasks.Task, result dow
 			if err != nil {
 				deliveryErr = err
 			} else {
-				title := renderDeliveryTemplate(delivery.TitleTemplate, *task, *delivery)
+				daySeq := strconv.Itoa(w.showroomDaySequence(deliveryCtx, *task))
+				title := renderDeliveryTemplate(delivery.TitleTemplate, *task, *delivery, "{day_seq}", daySeq)
 				if title == "" {
 					fallback := "【{person}】{site} {date}"
 					if task.RoutingSource().Site == "showroom" && task.ProducerID == "native-recording" {
-						fallback = "【{person}】SHOWROOM {title}"
+						fallback = "【{person}】SHOWROOM {date}-{day_seq}"
 					}
-					title = renderDeliveryTemplate(fallback, *task, *delivery)
+					title = renderDeliveryTemplate(fallback, *task, *delivery, "{day_seq}", daySeq)
 				}
-				description := renderDeliveryTemplate(delivery.Description, *task, *delivery)
+				description := renderDeliveryTemplate(delivery.Description, *task, *delivery, "{day_seq}", daySeq)
 				sourceURL := deliverySourceURL(*task, *delivery)
 				var collectionAdder BilibiliCollectionAdder
 				if platform == tasks.PlatformBilibili && strings.TrimSpace(delivery.SeasonID) != "" {

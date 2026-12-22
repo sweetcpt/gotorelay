@@ -192,3 +192,32 @@ func TestExpiredNumericChannelRevalidatesKnownUsernameAndThrottlesMismatch(t *te
 		})
 	}
 }
+
+func TestExpiredPrivateBotChannelReusesCachedAccessHash(t *testing.T) {
+	const id int64 = 4324801567
+	const hash int64 = 7939410605187236821
+	cache := &channelResolveCache{
+		peer: store.Peer{
+			AccountID:  "bot",
+			Kind:       "channel",
+			ID:         id,
+			AccessHash: hash,
+			Username:   "",
+			UpdatedAt:  time.Now().Add(-3 * peerCacheTTL).Unix(),
+		},
+	}
+	client := &Client{
+		sender:         message.NewSender(nil),
+		peerCache:      cache,
+		peerAccountID:  "bot",
+		peerAccountBot: true,
+	}
+	result, err := client.resolvePeer(context.Background(), tasks.Target{Kind: tasks.PeerChannel, ID: id})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	channel, ok := result.(*tg.InputPeerChannel)
+	if !ok || channel.ChannelID != id || channel.AccessHash != hash {
+		t.Fatalf("got %#v, want channel %d hash %d", result, id, hash)
+	}
+}

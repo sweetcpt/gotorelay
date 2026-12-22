@@ -594,6 +594,9 @@ func (c *Client) resolvePeer(ctx context.Context, target tasks.Target) (tg.Input
 			}
 			if err == nil && previous.AccountID == account && previous.Kind == kind && previous.ID == target.ID {
 				target.Username = strings.TrimSpace(previous.Username)
+				if target.Username == "" && previous.AccessHash != 0 {
+					return &tg.InputPeerChannel{ChannelID: target.ID, AccessHash: previous.AccessHash}, nil
+				}
 			}
 		}
 		if target.Username == "" && cache != nil && api != nil && !bot {
