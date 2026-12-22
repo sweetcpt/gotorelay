@@ -12,7 +12,7 @@ func TestEventFormatUsesOccurrenceTimeAndTaskID(t *testing.T) {
 		OccurredAt: time.Date(2026, 11, 23, 8, 47, 4, 0, time.UTC), TaskID: "task-123", Status: "started",
 	}
 	message := event.Format()
-	for _, expected := range []string{"#示例成员13 #X", "17:47:04 JST 开始下载", "任务编号：task-123"} {
+	for _, expected := range []string{"#示例成员13 #X", "⬇️ 17:47:04 JST 开始下载", "任务编号：task-123"} {
 		if !strings.Contains(message, expected) {
 			t.Fatalf("formatted notice missing %q: %q", expected, message)
 		}
@@ -26,7 +26,7 @@ func TestEventFormatLabelsUncertainDeliveryAndError(t *testing.T) {
 		Status: "uncertain", Error: "timeout",
 	}
 	message := event.Format()
-	if !strings.Contains(message, "转发待确认：timeout") || !strings.Contains(message, "任务编号：task-456") {
+	if !strings.Contains(message, "⚠️ 17:47:04 JST 转发待确认：timeout") || !strings.Contains(message, "任务编号：task-456") {
 		t.Fatalf("uncertain notice = %q", message)
 	}
 }

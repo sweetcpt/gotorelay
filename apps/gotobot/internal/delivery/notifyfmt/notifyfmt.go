@@ -39,10 +39,10 @@ func (e Event) Format() string {
 	return Stage(e.Character, e.Platform, action, ref, e.OccurredAt)
 }
 
-// Stage renders the compact three-line notice:
+// Stage renders the compact three-line notice with visual emoji badges:
 //
-//	#人物 #来源
-//	HH:mm:ss JST 动作
+//	#人物 #平台
+//	<emoji> HH:mm:ss JST 动作
 //	任务/来源标识
 func Stage(person, site, action, reference string, at time.Time) string {
 	var tags []string
@@ -50,17 +50,56 @@ func Stage(person, site, action, reference string, at time.Time) string {
 		tags = append(tags, "#"+tag)
 	}
 	if tag := hashtag(site); tag != "" {
-		tags = append(tags, "#"+tag)
+		tags = append(tags, "#"+platformBadge(tag))
 	}
 	if len(tags) == 0 {
 		tags = append(tags, "#任务")
 	}
 	head := strings.Join(tags, " ")
-	line := at.In(jstZone).Format("15:04:05") + " JST " + strings.TrimSpace(action)
+	trimmedAction := strings.TrimSpace(action)
+	icon := stageEmoji(trimmedAction)
+	line := at.In(jstZone).Format("15:04:05") + " JST " + trimmedAction
+	if icon != "" {
+		line = icon + " " + line
+	}
 	if reference = strings.TrimSpace(reference); reference != "" {
 		return fmt.Sprintf("%s\n%s\n%s", head, line, reference)
 	}
 	return head + "\n" + line
+}
+
+func platformBadge(site string) string {
+	switch strings.ToLower(strings.TrimSuffix(site, ".com")) {
+	case "tiktok":
+		return "TikTok"
+	case "instagram", "ins":
+		return "INS"
+	case "x", "twitter":
+		return "X"
+	case "youtube", "yt":
+		return "YouTube"
+	default:
+		return site
+	}
+}
+
+func stageEmoji(action string) string {
+	switch {
+	case strings.Contains(action, "失败"):
+		return "❌"
+	case strings.Contains(action, "待确认"), strings.Contains(action, "不确定"), strings.Contains(action, "限流"), strings.Contains(action, "风控"):
+		return "⚠️"
+	case strings.Contains(action, "完成"), strings.Contains(action, "已投递"), strings.Contains(action, "成功"):
+		return "✅"
+	case strings.Contains(action, "上传"), strings.Contains(action, "转发"):
+		return "⬆️"
+	case strings.Contains(action, "下载"), strings.Contains(action, "抓取"):
+		return "⬇️"
+	case strings.Contains(action, "入队"), strings.Contains(action, "排队"), strings.Contains(action, "等待"):
+		return "⏳"
+	default:
+		return "ℹ️"
+	}
 }
 
 func hashtag(value string) string {

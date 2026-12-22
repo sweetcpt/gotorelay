@@ -363,8 +363,8 @@ func TestProcessForwardManagedSuccessSchedulesTwoHourCleanup(t *testing.T) {
 	if record.CleanupAfter.IsZero() {
 		t.Fatal("managed forward success must persist a cleanup deadline")
 	}
-	if delta := time.Until(record.CleanupAfter); delta < time.Hour+55*time.Minute || delta > 2*time.Hour+5*time.Second {
-		t.Fatalf("cleanup after = %s, want ~2h", record.CleanupAfter)
+	if delta := time.Until(record.CleanupAfter); delta < tasks.DefaultManagedArtifactRetention-time.Minute || delta > tasks.DefaultManagedArtifactRetention+5*time.Second {
+		t.Fatalf("cleanup after = %s, want ~%s", record.CleanupAfter, tasks.DefaultManagedArtifactRetention)
 	}
 
 	// The deadline is a retention window, not an instruction to delete from the
@@ -642,7 +642,7 @@ func TestManagedSuccessSchedulesTwoHourCleanup(t *testing.T) {
 	if !found || record.Status != tasks.StatusDone || !record.ManagedByTGBot || len(record.ArtifactPaths) != 1 {
 		t.Fatalf("ledger record = %#v", record)
 	}
-	if delta := time.Until(record.CleanupAfter); delta < time.Hour+55*time.Minute || delta > 2*time.Hour+5*time.Second {
+	if delta := time.Until(record.CleanupAfter); delta < tasks.DefaultManagedArtifactRetention-time.Minute || delta > tasks.DefaultManagedArtifactRetention+5*time.Second {
 		t.Fatalf("cleanup after = %s, delta=%s", record.CleanupAfter, delta)
 	}
 }

@@ -178,12 +178,12 @@ func (h *Handler) enqueueGetWithMode(ctx context.Context, chat tasks.Target, use
 			return "", err
 		}
 		if existing {
-			return "任务已存在，未重复入队", nil
+			return "ℹ️ 任务已存在，未重复入队", nil
 		}
 		if err := h.recent.Upsert(task); err != nil {
 			log.Printf("enqueueGet: recent store upsert failed (non-fatal): %v", err)
 		}
-		return "任务已入队", nil
+		return "⏳ 任务已入队", nil
 	}
 	if h.ledger != nil {
 		_, existing, err := h.ledger.CreateOrGet(tasks.RecordForTask(task, "telegram", true))
@@ -191,7 +191,7 @@ func (h *Handler) enqueueGetWithMode(ctx context.Context, chat tasks.Target, use
 			return "", err
 		}
 		if existing {
-			return "任务已存在，未重复入队", nil
+			return "ℹ️ 任务已存在，未重复入队", nil
 		}
 	}
 	if err := h.recent.Upsert(task); err != nil {
@@ -204,7 +204,7 @@ func (h *Handler) enqueueGetWithMode(ctx context.Context, chat tasks.Target, use
 		h.markLedgerFailed(task.ID, "Queue error: "+err.Error())
 		return "", err
 	}
-	return "任务已入队", nil
+	return "⏳ 任务已入队", nil
 }
 
 func (h *Handler) enqueueTag(ctx context.Context, chat tasks.Target, userID int64, args []string) (string, error) {
@@ -245,12 +245,12 @@ func (h *Handler) enqueueTag(ctx context.Context, chat tasks.Target, userID int6
 			return "", err
 		}
 		if existing {
-			return fmt.Sprintf("tag 任务已存在，未重复入队，数量上限 %d", count), nil
+			return fmt.Sprintf("ℹ️ tag 任务已存在，未重复入队（上限 %d）", count), nil
 		}
 		if err := h.recent.Upsert(task); err != nil {
 			log.Printf("enqueueTag: recent store upsert failed (non-fatal): %v", err)
 		}
-		return fmt.Sprintf("tag 任务已入队，数量上限 %d", count), nil
+		return fmt.Sprintf("⏳ tag 任务已入队（上限 %d）", count), nil
 	}
 	if h.ledger != nil {
 		_, existing, err := h.ledger.CreateOrGet(tasks.RecordForTask(task, "telegram", true))
@@ -258,7 +258,7 @@ func (h *Handler) enqueueTag(ctx context.Context, chat tasks.Target, userID int6
 			return "", err
 		}
 		if existing {
-			return fmt.Sprintf("tag 任务已存在，未重复入队，数量上限 %d", count), nil
+			return fmt.Sprintf("ℹ️ tag 任务已存在，未重复入队（上限 %d）", count), nil
 		}
 	}
 	if err := h.recent.Upsert(task); err != nil {
@@ -271,7 +271,7 @@ func (h *Handler) enqueueTag(ctx context.Context, chat tasks.Target, userID int6
 		h.markLedgerFailed(task.ID, "Queue error: "+err.Error())
 		return "", err
 	}
-	return fmt.Sprintf("tag 任务已入队，数量上限 %d", count), nil
+	return fmt.Sprintf("⏳ tag 任务已入队（上限 %d）", count), nil
 }
 
 func (h *Handler) planTask(task tasks.Task) (tasks.Task, error) {

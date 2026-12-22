@@ -92,6 +92,7 @@ func (j *Janitor) Run(ctx context.Context) {
 	}
 	_ = j.ExpireDueRecordings(time.Now().UTC())
 	_ = j.CleanExpired(time.Now().UTC())
+	_ = j.EnforceTempCap(time.Now().UTC(), DefaultMaxTempBytes)
 	_ = j.Prune(time.Now().UTC())
 	ticker := time.NewTicker(j.every)
 	defer ticker.Stop()
@@ -105,9 +106,101 @@ func (j *Janitor) Run(ctx context.Context) {
 			// it eligible for the cleanup and prune passes that follow.
 			_ = j.ExpireDueRecordings(now.UTC())
 			_ = j.CleanExpired(now.UTC())
+			_ = j.EnforceTempCap(now.UTC(), DefaultMaxTempBytes)
 			_ = j.Prune(now.UTC())
 		}
 	}
+}
+
+// DefaultMaxTempBytes caps the managed temp directory at 3 GiB; when exceeded,
+// already-delivered bot-owned records are reclaimed oldest-first without
+// touching active, queued, uncertain, or failed records.
+const DefaultMaxTempBytes = int64(3) * 1024 * 1024 * 1024
+
+// EnforceTempCap evicts settled, bot-owned artifacts oldest-first while the
+// first cleanup root (temp dir) exceeds maxBytes.
+func (j *Janitor) EnforceTempCap(now time.Time, maxBytes int64) error {
+	if j == nil || j.ledger == nil || maxBytes <= 0 || len(j.cleanupRoots) == 0 {
+		return nil
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	root := j.cleanupRoots[0]
+	total := dirSizeBytes(root)
+	if total <= maxBytes {
+		return nil
+	}
+	records := j.ledger.Records()
+	var candidates []Record
+	for _, r := range records {
+		if r.Status != StatusDone || !r.ManagedByTGBot || r.EffectiveSourceOwnership() != SourceOwnedByTGBot {
+			continue
+		}
+		if len(r.ArtifactPaths) == 0 || !r.DeliveriesSettledForManagedCleanup() {
+			continue
+		}
+		if !pathWithinRoot(r.ArtifactPaths[0], root) {
+			continue
+		}
+		candidates = append(candidates, r)
+	}
+	// Evict oldest settled tasks first (by CleanupAfter, then UpdatedAt).
+	for i := 0; i < len(candidates); i++ {
+		for k := i + 1; k < len(candidates); k++ {
+			ti := candidates[i].CleanupAfter
+			if ti.IsZero() {
+				ti = candidates[i].UpdatedAt
+			}
+			tk := candidates[k].CleanupAfter
+			if tk.IsZero() {
+				tk = candidates[k].UpdatedAt
+			}
+			if tk.Before(ti) {
+				candidates[i], candidates[k] = candidates[k], candidates[i]
+			}
+		}
+	}
+	var failures []error
+	for _, r := range candidates {
+		if total <= maxBytes {
+			break
+		}
+		var freed int64
+		for _, p := range r.ArtifactPaths {
+			if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() {
+				freed += info.Size()
+			}
+		}
+		r.CleanupAfter = now
+		failures = append(failures, j.cleanPage(now, []Record{r})...)
+		total -= freed
+	}
+	return errors.Join(failures...)
+}
+
+func dirSizeBytes(root string) int64 {
+	var total int64
+	_ = filepath.WalkDir(root, func(_ string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if info, statErr := d.Info(); statErr == nil && info.Mode().IsRegular() {
+			total += info.Size()
+		}
+		return nil
+	})
+	return total
+}
+
+func pathWithinRoot(path, root string) bool {
+	absPath, err1 := filepath.Abs(filepath.Clean(path))
+	absRoot, err2 := filepath.Abs(filepath.Clean(root))
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	rel, err := filepath.Rel(absRoot, absPath)
+	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // ExpireDueRecordings settles every recording whose retention window has

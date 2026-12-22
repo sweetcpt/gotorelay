@@ -49,7 +49,7 @@ func TestEnqueueGetDoesNotQueueNormalizedDuplicate(t *testing.T) {
 	target := tasks.Target{Kind: tasks.PeerChannel, ID: 8}
 
 	message, err := h.enqueueGet(context.Background(), target, 3, "https://EXAMPLE.com/video#one")
-	if err != nil || message != "任务已入队" {
+	if err != nil || message != "⏳ 任务已入队" {
 		t.Fatalf("first enqueue = %q, %v", message, err)
 	}
 	first := <-q.Pop()
@@ -58,7 +58,7 @@ func TestEnqueueGetDoesNotQueueNormalizedDuplicate(t *testing.T) {
 	}
 
 	message, err = h.enqueueGet(context.Background(), target, 3, "https://example.com/video")
-	if err != nil || message != "任务已存在，未重复入队" {
+	if err != nil || message != "ℹ️ 任务已存在，未重复入队" {
 		t.Fatalf("duplicate enqueue = %q, %v", message, err)
 	}
 	select {
@@ -78,7 +78,7 @@ func TestEnqueueGetSubmitterDoesNotClaimExistingTaskWasQueued(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if message != "任务已存在，未重复入队" {
+	if message != "ℹ️ 任务已存在，未重复入队" {
 		t.Fatalf("existing submitter response = %q", message)
 	}
 	if len(recent.items) != 0 {
@@ -100,7 +100,7 @@ func TestEnqueueTagSubmitterDoesNotClaimExistingTaskWasQueued(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if message != "tag 任务已存在，未重复入队，数量上限 2" {
+	if message != "ℹ️ tag 任务已存在，未重复入队（上限 2）" {
 		t.Fatalf("existing tag submitter response = %q", message)
 	}
 	if len(recent.items) != 0 {
@@ -121,7 +121,7 @@ func TestEnqueueTagLegacyLedgerDoesNotClaimExistingTaskWasQueued(t *testing.T) {
 	h := &Handler{queue: queue.New(2), recent: recent, ledger: ledger, runtimeCfg: runtimeCfg}
 	target := tasks.Target{Kind: tasks.PeerChannel, ID: 8}
 
-	if message, err := h.enqueueTag(context.Background(), target, 3, []string{"instagram", "creator"}); err != nil || message != "tag 任务已入队，数量上限 2" {
+	if message, err := h.enqueueTag(context.Background(), target, 3, []string{"instagram", "creator"}); err != nil || message != "⏳ tag 任务已入队（上限 2）" {
 		t.Fatalf("first tag enqueue = %q, %v", message, err)
 	}
 	<-h.queue.Pop()
@@ -129,7 +129,7 @@ func TestEnqueueTagLegacyLedgerDoesNotClaimExistingTaskWasQueued(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if message != "tag 任务已存在，未重复入队，数量上限 2" {
+	if message != "ℹ️ tag 任务已存在，未重复入队（上限 2）" {
 		t.Fatalf("existing tag ledger response = %q", message)
 	}
 	if len(recent.items) != 1 {
@@ -183,7 +183,7 @@ func TestTelegramInstagramPublicOptIn(t *testing.T) {
 		{"/get public https://www.instagram.com/user/", 3, false, false, ""},
 	} {
 		msg, err := h.HandleMessage(context.Background(), IncomingMessage{Text: tc.text, Chat: tasks.Target{Kind: tasks.PeerUser, ID: 3}, From: tasks.Target{Kind: tasks.PeerUser, ID: tc.user}})
-		if err != nil || (msg == "任务已入队") != tc.accept {
+		if err != nil || (msg == "⏳ 任务已入队") != tc.accept {
 			t.Fatalf("%q: %q %v", tc.text, msg, err)
 		}
 		select {

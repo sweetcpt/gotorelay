@@ -2270,10 +2270,48 @@ func (w *Worker) uploadFile(ctx context.Context, task tasks.Task, path string, f
 		if replaySender, ok := w.notifier.(interface {
 			SendReplayMedia(context.Context, tasks.Target, string, string, bool) error
 		}); ok {
-			return replaySender.SendReplayMedia(ctx, task.Target, path, caption, w.protectContent)
+			if err := replaySender.SendReplayMedia(ctx, task.Target, path, caption, w.protectContent); err != nil {
+				return err
+			}
+			if isDirectVideoFile(path) {
+				return w.sendOriginalVideoDocument(ctx, task, path)
+			}
+			return nil
 		}
 	}
-	return w.notifier.SendStandardMedia(ctx, task.Target, path, w.protectContent)
+	if err := w.notifier.SendStandardMedia(ctx, task.Target, path, w.protectContent); err != nil {
+		return err
+	}
+	if isDirectVideoFile(path) {
+		return w.sendOriginalVideoDocument(ctx, task, path)
+	}
+	return nil
+}
+
+func isDirectVideoFile(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".mp4", ".mkv", ".mov", ".webm":
+		return true
+	default:
+		return false
+	}
+}
+
+func (w *Worker) sendOriginalVideoDocument(ctx context.Context, task tasks.Task, path string) error {
+	uploadName := buildSocialUploadFilename(task, task.Text, path, 0)
+	docPath, cleanup, renameErr := withUploadFilename(path, uploadName)
+	if renameErr != nil {
+		docPath = path
+		cleanup = func() {}
+	}
+	defer cleanup()
+	caption := "📦 原画无损文档 · " + filepath.Base(docPath)
+	if docSender, ok := w.notifier.(interface {
+		SendReplayDocument(context.Context, tasks.Target, string, string, bool) error
+	}); ok {
+		return docSender.SendReplayDocument(ctx, task.Target, docPath, caption, w.protectContent)
+	}
+	return w.notifier.SendDocument(ctx, task.Target, docPath, w.protectContent)
 }
 
 func buildDirectMediaCaption(task tasks.Task, path string) string {

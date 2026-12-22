@@ -51,6 +51,30 @@ type Client struct {
 	channelCooldownMu sync.Mutex
 	channelCooldown   map[string]time.Time
 	channelLastSend   map[string]time.Time
+	streamMu          sync.Mutex
+	streamMsgs        map[string]streamMsgState
+}
+
+type streamMsgState struct {
+	msgID      int
+	lastEditAt time.Time
+	lastText   string
+}
+
+const defaultProgressEditInterval = 2 * time.Second
+
+func streamProgressKey(text string) string {
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "任务编号：") {
+			return strings.TrimSpace(strings.TrimPrefix(line, "任务编号："))
+		}
+	}
+	return ""
+}
+
+func isTerminalProgressText(text string) bool {
+	return strings.Contains(text, "✅") || strings.Contains(text, "❌") || strings.Contains(text, "⚠️")
 }
 
 const defaultChannelSendInterval = 2 * time.Second
@@ -238,7 +262,100 @@ func (c *Client) SendText(ctx context.Context, target tasks.Target, text string)
 }
 
 func (c *Client) SendProgress(ctx context.Context, target tasks.Target, text string) error {
+	if key := streamProgressKey(text); key != "" {
+		return c.SendOrEditProgress(ctx, target, key, text)
+	}
 	return c.SendMTProtoText(ctx, target, text)
+}
+
+// SendOrEditProgress keeps a single streaming status message per (chat, key)
+// and edits it in place with throttling so status updates do not spam chats
+// or trigger Telegram FLOOD_WAIT limits.
+func (c *Client) SendOrEditProgress(ctx context.Context, target tasks.Target, key, text string) error {
+	c.mu.RLock()
+	sender, api := c.sender, c.api
+	c.mu.RUnlock()
+	if sender == nil || api == nil {
+		return ErrSenderNotReady
+	}
+	peer, err := c.resolvePeer(ctx, target)
+	if err != nil {
+		return textNotSent{cause: err}
+	}
+	if target.IsSelf {
+		peer = &tg.InputPeerSelf{}
+	}
+	mapKey := fmt.Sprintf("%s:%d:%s|%s", target.Kind, target.ID, strings.ToLower(strings.TrimSpace(target.Username)), key)
+	now := time.Now()
+	c.streamMu.Lock()
+	if c.streamMsgs == nil {
+		c.streamMsgs = make(map[string]streamMsgState)
+	}
+	state, hasState := c.streamMsgs[mapKey]
+	c.streamMu.Unlock()
+
+	if hasState && state.msgID > 0 {
+		if state.lastText == text {
+			return nil
+		}
+		if !isTerminalProgressText(text) && now.Sub(state.lastEditAt) < defaultProgressEditInterval {
+			return nil
+		}
+		_, editErr := api.MessagesEditMessage(ctx, &tg.MessagesEditMessageRequest{
+			Peer:    peer,
+			ID:      state.msgID,
+			Message: text,
+		})
+		if editErr == nil {
+			c.streamMu.Lock()
+			c.streamMsgs[mapKey] = streamMsgState{msgID: state.msgID, lastEditAt: now, lastText: text}
+			if isTerminalProgressText(text) {
+				delete(c.streamMsgs, mapKey)
+			}
+			c.streamMu.Unlock()
+			return nil
+		}
+		if rpcErr, ok := tgerr.As(editErr); ok && rpcErr.IsOneOf("MESSAGE_NOT_MODIFIED") {
+			return nil
+		}
+		// If the previous message was deleted or cannot be edited, fall through to send a fresh one.
+	}
+
+	builder := sender.To(peer)
+	if target.IsSelf {
+		builder = sender.Self()
+	}
+	updates, err := builder.Text(ctx, text)
+	if err != nil {
+		return ClassifyPublishError(err)
+	}
+	if msgID := extractSentMessageID(updates); msgID > 0 && !isTerminalProgressText(text) {
+		c.streamMu.Lock()
+		c.streamMsgs[mapKey] = streamMsgState{msgID: msgID, lastEditAt: now, lastText: text}
+		c.streamMu.Unlock()
+	}
+	return nil
+}
+
+func extractSentMessageID(updates tg.UpdatesClass) int {
+	switch u := updates.(type) {
+	case *tg.UpdateShortSentMessage:
+		return u.ID
+	case *tg.Updates:
+		for _, upd := range u.Updates {
+			switch m := upd.(type) {
+			case *tg.UpdateNewMessage:
+				if msg, ok := m.Message.(*tg.Message); ok {
+					return msg.ID
+				}
+			case *tg.UpdateNewChannelMessage:
+				if msg, ok := m.Message.(*tg.Message); ok {
+					return msg.ID
+				}
+			}
+		}
+	}
+	return 0
 }
 
 func (c *Client) uploadFile(ctx context.Context, api uploader.Client, path string) (tg.InputFileClass, error) {
@@ -268,7 +385,17 @@ func (c *Client) SendStandardMedia(ctx context.Context, target tasks.Target, pat
 	ext := strings.ToLower(filepath.Ext(path))
 	switch ext {
 	case ".mp4", ".mkv", ".mov", ".webm":
-		vb := message.Video(f)
+		doc := message.UploadedDocument(f).Filename(filepath.Base(path))
+		if ext == ".mp4" || ext == ".mov" {
+			doc = doc.MIME("video/mp4")
+		}
+		if thumbPath, thumbCleanup, thumbErr := c.extractVideoThumb(ctx, path); thumbErr == nil {
+			defer thumbCleanup()
+			if thumbInput, uploadErr := c.uploadFile(ctx, api, thumbPath); uploadErr == nil {
+				doc = doc.Thumb(thumbInput)
+			}
+		}
+		vb := doc.Video()
 		if w, h, dur, err := c.probeVideoInfo(path); err == nil {
 			vb = vb.Resolution(w, h).Duration(time.Duration(dur * float64(time.Second)))
 			log.Printf("[Video] %s: %dx%d, %.1fs", filepath.Base(path), w, h, dur)
@@ -333,7 +460,17 @@ func (c *Client) SendReplayMedia(ctx context.Context, target tasks.Target, path,
 	case ".jpg", ".jpeg", ".png", ".webp":
 		media = message.UploadedPhoto(f, captionOptions...)
 	case ".mp4", ".mkv", ".mov", ".webm":
-		video := message.Video(f, captionOptions...)
+		doc := message.UploadedDocument(f, captionOptions...).Filename(filepath.Base(path))
+		if ext == ".mp4" || ext == ".mov" {
+			doc = doc.MIME("video/mp4")
+		}
+		if thumbPath, thumbCleanup, thumbErr := c.extractVideoThumb(ctx, path); thumbErr == nil {
+			defer thumbCleanup()
+			if thumbInput, uploadErr := c.uploadFile(ctx, api, thumbPath); uploadErr == nil {
+				doc = doc.Thumb(thumbInput)
+			}
+		}
+		video := doc.Video()
 		if w, h, dur, probeErr := c.probeVideoInfo(path); probeErr == nil {
 			video = video.Resolution(w, h).Duration(time.Duration(dur * float64(time.Second)))
 		}
@@ -868,4 +1005,55 @@ func parseVideoProbeOutput(output []byte) (w, h int, duration float64, err error
 	}
 	duration, _ = strconv.ParseFloat(probe.Format.Duration, 64)
 	return w, h, duration, nil
+}
+
+// extractVideoThumb extracts a single JPEG preview frame so Telegram renders a
+// visible video cover instead of a black box with a download arrow on large clips.
+func (c *Client) extractVideoThumb(ctx context.Context, path string) (string, func(), error) {
+	ffmpegPath := strings.TrimSpace(c.cfg.FFmpegPath)
+	if ffmpegPath == "" {
+		ffmpegPath = "ffmpeg"
+	}
+	tmpDir, err := os.MkdirTemp("", "gotobot-thumb-*")
+	if err != nil {
+		return "", nil, err
+	}
+	cleanup := func() { _ = os.RemoveAll(tmpDir) }
+	outPath := filepath.Join(tmpDir, "thumb.jpg")
+	tctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	if _, err := processrun.RunWithOptions(tctx, processrun.Options{
+		MaxStdoutBytes: 4096,
+		MaxStderrBytes: 4096,
+	}, ffmpegPath,
+		"-y", "-hide_banner", "-loglevel", "error",
+		"-ss", "0.5",
+		"-i", path,
+		"-frames:v", "1",
+		"-vf", "scale=320:-2",
+		"-q:v", "5",
+		outPath,
+	); err != nil {
+		// Retry at frame 0 for ultra-short videos.
+		if _, err2 := processrun.RunWithOptions(tctx, processrun.Options{
+			MaxStdoutBytes: 4096,
+			MaxStderrBytes: 4096,
+		}, ffmpegPath,
+			"-y", "-hide_banner", "-loglevel", "error",
+			"-i", path,
+			"-frames:v", "1",
+			"-vf", "scale=320:-2",
+			"-q:v", "5",
+			outPath,
+		); err2 != nil {
+			cleanup()
+			return "", nil, err2
+		}
+	}
+	info, err := os.Stat(outPath)
+	if err != nil || info.Size() == 0 {
+		cleanup()
+		return "", nil, errors.New("empty video thumbnail")
+	}
+	return outPath, cleanup, nil
 }

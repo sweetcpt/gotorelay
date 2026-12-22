@@ -435,7 +435,7 @@ func (record Record) DeliveriesSettledForManagedCleanup() bool {
 // DefaultManagedArtifactRetention is the shared retention window for a
 // successfully delivered, bot-owned artifact, whether it came from a download,
 // a collector forward, an OpenList reconciliation or a crash recovery.
-const DefaultManagedArtifactRetention = 2 * time.Hour
+const DefaultManagedArtifactRetention = 5 * time.Minute
 
 // ScheduleManagedCleanup registers the shared retention window once the record
 // proves a settled, bot-owned delivery and has no deadline yet. A shared
