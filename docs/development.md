@@ -296,15 +296,18 @@ to exercise the Streamlink cross-process scenario. Release rehearsal also
 requires Go. Unknown changes or unavailable history run everything.
 The ci-gate job rejects a failed plan or a mismatch between planned and
 actual job results. Security checks run separately and must also pass.
-A `review/rc-*` push or manual CI dispatch runs all suites; only the manual
-full run on the exact `master` commit satisfies the release gate.
+A `review/rc-*` push or manual CI dispatch runs all suites. The release gate now
+credits an already completed CI run on the exact `master` commit — either the
+routine `push` run or a manual `workflow_dispatch` run — so a second full CI run
+is no longer forced after every merge.
 
-Before publishing, run **Actions → CI → Run workflow** on `master` and wait for
-all jobs to finish. **Build and release** requires that full CI run and passing
-Security checks for the exact same `master` commit, then builds and verifies the
-immutable archive. A normal push does not publish or deploy. If `master` moves,
-rerun full CI for the new commit. The Linux full job keeps the rehearsal artifact
-and its checksum; Docker retains its acceptance report.
+Before publishing, confirm a completed CI run (`push` or `workflow_dispatch`) on
+the target `master` commit whose `ci-gate` passed and whose required jobs are all
+`success` or a legitimate path-filtered `skipped`. **Build and release** requires
+that CI run plus passing Security checks for the exact same `master` commit, then
+builds and verifies the immutable archive. A normal push does not publish or
+deploy. If `master` moves, wait for CI on the new commit. The Linux full job keeps
+the rehearsal artifact and its checksum; Docker retains its acceptance report.
 
 All temporary artifacts and binaries are isolated under a per-run temp root and removed on exit (pass, fail, or abnormal exception). Sanitized summaries (`summary.json`, `summary.md` recording Git SHA, exit codes, executed items, and explicit skip reasons) and redacted failure logs (`failures/*.log`) are written outside the checkout (`$TEMP/gotorelay-acceptance-reports/...` by default or `--report-dir`). Unselected suites and gated sub-checks are recorded in `skipped_items` with explicit reasons, zero discovered tests fail closed, and missing prerequisites fail rather than silently skipping. `summary.json` also records per-step `test_counts` (`discovered`, `started`, `passed`, `failed`, `skipped`, `no_final_result`) and required `business_evidence` outcomes; `summary.md` renders those outcomes and names each fixture/mock/loopback boundary. Required business tests that are missing, skipped, failed, or lack a final result fail the step, while auxiliary optional-dependency skips remain allowed. These evidence rows verify local control-plane behavior and are not real platform success receipts. The `go-race` suite runs `-race` across `./...` in both `apps/gotobot` and `apps/mcp`, so new Go packages are covered automatically.
 

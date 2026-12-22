@@ -8,11 +8,19 @@ updates:
     directory: /apps/gotobot
     schedule:
       interval: weekly
+  - package-ecosystem: gomod
+    directory: /apps/mcp
+    schedule:
+      interval: weekly
   - package-ecosystem: pip
     directory: /services/monitor
     schedule:
       interval: weekly
   - package-ecosystem: pip
     directory: /services/showroom
+    schedule:
+      interval: weekly
+  - package-ecosystem: npm
+    directory: /integrations/chatgpt/oauth-gateway
     schedule:
       interval: weekly

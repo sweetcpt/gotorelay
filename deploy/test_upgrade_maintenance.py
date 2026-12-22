@@ -138,6 +138,49 @@ class MaintenanceTest(unittest.TestCase):
         with self.assertRaisesRegex(upgrade.UpgradeError, "active or unknown recording"):
             upgrade.sqlite_runtime_snapshot(db)
 
+    def test_runtime_historical_failed_pending_delivery_does_not_block(self):
+        # A terminal failed GET task (no lease, not active) can leave a historical
+        # pending delivery behind; it must be reported but not block the upgrade.
+        db = self.make_runtime_db()
+        with closing(sqlite3.connect(db)) as conn:
+            conn.executescript("""
+                INSERT INTO tasks(id,status,queue_state,queue_lease_until)
+                    VALUES ('1797903288542760113','failed','completed',0);
+                INSERT INTO task_deliveries VALUES ('rh','1797903288542760113','pending','');
+            """)
+            conn.commit()
+        snapshot = upgrade.sqlite_runtime_snapshot(db)
+        self.assertEqual(snapshot["historical_pending_deliveries"], 1)
+        self.assertEqual(snapshot["deliveries"].get("pending"), 1)
+        # The historical row itself is left untouched.
+        with closing(sqlite3.connect(db)) as conn:
+            self.assertEqual(conn.execute("SELECT status FROM task_deliveries WHERE id='rh'").fetchone()[0], "pending")
+
+    def test_runtime_live_pending_delivery_on_active_or_nonterminal_task_still_blocks(self):
+        db = self.make_runtime_db()
+        # pending receipt on a live (non-failed-terminal) task must still block.
+        with closing(sqlite3.connect(db)) as conn:
+            conn.executescript("""
+                INSERT INTO tasks(id,status,queue_state,queue_lease_until)
+                    VALUES ('live','delivered','completed',0);
+                INSERT INTO task_deliveries VALUES ('rl','live','pending','');
+            """)
+            conn.commit()
+        with self.assertRaisesRegex(upgrade.UpgradeError, "unsettled delivery"):
+            upgrade.sqlite_runtime_snapshot(db)
+        # A genuinely active task holding a queue lease is rejected.
+        with closing(sqlite3.connect(db)) as conn:
+            conn.execute("UPDATE tasks SET status='failed', queue_lease_until=1 WHERE id='live'")
+            conn.commit()
+        with self.assertRaisesRegex(upgrade.UpgradeError, "unsettled delivery|lease|blocked work"):
+            upgrade.sqlite_runtime_snapshot(db)
+        # A running task is rejected as unsettled queue work.
+        with closing(sqlite3.connect(db)) as conn:
+            conn.execute("UPDATE tasks SET status='failed', queue_lease_until=0, queue_state='running' WHERE id='live'")
+            conn.commit()
+        with self.assertRaisesRegex(upgrade.UpgradeError, "unsettled queue work"):
+            upgrade.sqlite_runtime_snapshot(db)
+
     def test_runtime_unproven_blocked_claim_and_migration_drift(self):
         db = self.make_runtime_db()
         with closing(sqlite3.connect(db)) as conn:
