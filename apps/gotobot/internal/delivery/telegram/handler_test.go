@@ -201,3 +201,39 @@ func TestTelegramInstagramPublicOptIn(t *testing.T) {
 		}
 	}
 }
+
+func TestEnqueueGetAllowsRedownloadAfterTaskDone(t *testing.T) {
+	ledger, err := tasks.NewLedger(filepath.Join(t.TempDir(), "task-ledger.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := queue.New(2)
+	h := &Handler{queue: q, recent: &memoryRecentStore{}, ledger: ledger}
+	target := tasks.Target{Kind: tasks.PeerChannel, ID: 8}
+
+	msg, err := h.enqueueGet(context.Background(), target, 3, "https://www.tiktok.com/@demo/video/123456")
+	if err != nil || msg != "⏳ 任务已入队" {
+		t.Fatalf("first enqueue = %q, %v", msg, err)
+	}
+	first := <-q.Pop()
+	if _, err := ledger.Update(first.ID, func(rec *tasks.Record) {
+		rec.Status = tasks.StatusDone
+		rec.Task.Status = tasks.StatusDone
+		rec.Queue.State = tasks.QueueCompleted
+		for i := range rec.Deliveries {
+			rec.Deliveries[i].Status = tasks.DeliverySuccess
+			rec.Deliveries[i].ExternalID = "msg-1"
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	msg, err = h.enqueueGet(context.Background(), target, 3, "https://www.tiktok.com/@demo/video/123456")
+	if err != nil || msg != "⏳ 任务已入队" {
+		t.Fatalf("redownload after done = %q, %v", msg, err)
+	}
+	second := <-q.Pop()
+	if second.ID == first.ID {
+		t.Fatalf("expected new task ID on redownload, got %q", second.ID)
+	}
+}

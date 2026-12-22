@@ -899,3 +899,94 @@ func TestSQLiteLedgerRecoverQuarantinesUncertainCompletedWithoutRebuildingArtifa
 		t.Fatal("restart recover mutated ledger")
 	}
 }
+
+func TestSQLiteManualTelegramAllowsRedownloadAfterTerminal(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, filepath.Join(t.TempDir(), "runtime.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	now := time.Now().UTC()
+	target := tasks.Target{Kind: tasks.PeerChannel, ID: 8}
+	makeRecord := func(id, entry, producer, externalKey string) tasks.Record {
+		rec := tasks.RecordForTask(tasks.Task{
+			ID:          id,
+			Kind:        tasks.KindGet,
+			ChatID:      target.ID,
+			Target:      target,
+			URL:         "https://www.tiktok.com/@demo/video/7712432273982868757",
+			ProducerID:  producer,
+			ExternalKey: externalKey,
+			Status:      tasks.StatusPending,
+			CreatedAt:   now,
+			UpdatedAt:   now,
+			Deliveries: []tasks.Delivery{{
+				TargetID: "telegram:8",
+				Platform: tasks.PlatformTelegram,
+				Target:   target,
+				Required: true,
+				Status:   tasks.DeliveryPending,
+			}},
+		}, entry, true)
+		return rec
+	}
+
+	first := makeRecord("tg-1", "telegram", "", "")
+	if _, existing, err := s.CreateOrGetRuntimeRecord(first); err != nil || existing {
+		t.Fatalf("first create = existing:%v err:%v", existing, err)
+	}
+	// While still pending/active, duplicate enqueue must be blocked.
+	dupActive := makeRecord("tg-dup-active", "telegram", "", "")
+	if got, existing, err := s.CreateOrGetRuntimeRecord(dupActive); err != nil || !existing || got.ID != first.ID {
+		t.Fatalf("active dup = id:%s existing:%v err:%v", got.ID, existing, err)
+	}
+
+	// Mark first record done and completed with succeeded delivery.
+	if _, err := s.UpdateRuntimeRecord(first.ID, func(r *tasks.Record) error {
+		r.Status = tasks.StatusDone
+		r.Task.Status = tasks.StatusDone
+		r.Queue.State = tasks.QueueCompleted
+		r.Deliveries[0].Status = tasks.DeliverySuccess
+		r.Deliveries[0].ExternalID = "msg-1"
+		r.Deliveries[0].ReceiptVerifiedAt = now
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// After terminal completion, manual telegram re-download is allowed.
+	second := makeRecord("tg-2", "telegram", "", "")
+	if got, existing, err := s.CreateOrGetRuntimeRecord(second); err != nil || existing || got.ID != second.ID {
+		t.Fatalf("redownload after done = id:%s existing:%v err:%v", got.ID, existing, err)
+	}
+
+	// Updating the retired first record later (e.g. janitor cleanup) must not hit UNIQUE conflict.
+	if _, err := s.UpdateRuntimeRecord(first.ID, func(r *tasks.Record) error {
+		r.Status = tasks.StatusCleaned
+		r.Task.Status = tasks.StatusCleaned
+		return nil
+	}); err != nil {
+		t.Fatalf("save retired first as cleaned failed: %v", err)
+	}
+
+	// Automated producer task must remain idempotent even after completion.
+	prod1 := makeRecord("prod-1", "showroom", "showroom", "room-1:file.mp4")
+	if _, existing, err := s.CreateOrGetRuntimeRecord(prod1); err != nil || existing {
+		t.Fatalf("prod1 create = existing:%v err:%v", existing, err)
+	}
+	if _, err := s.UpdateRuntimeRecord(prod1.ID, func(r *tasks.Record) error {
+		r.Status = tasks.StatusDone
+		r.Task.Status = tasks.StatusDone
+		r.Queue.State = tasks.QueueCompleted
+		r.Deliveries[0].Status = tasks.DeliverySuccess
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	prod2 := makeRecord("prod-2", "showroom", "showroom", "room-1:file.mp4")
+	if got, existing, err := s.CreateOrGetRuntimeRecord(prod2); err != nil || !existing || got.ID != prod1.ID {
+		t.Fatalf("prod dup after done = id:%s existing:%v err:%v", got.ID, existing, err)
+	}
+}

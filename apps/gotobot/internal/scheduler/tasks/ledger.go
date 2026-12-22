@@ -197,7 +197,7 @@ func (l *Ledger) findExistingLocked(record Record, now time.Time) (Record, bool,
 	}
 	if record.DedupeKey != "" {
 		for _, existing := range l.records {
-			if existing.DedupeKey == record.DedupeKey && blocksNewDedupe(existing, now) {
+			if existing.DedupeKey == record.DedupeKey && blocksNewDedupe(existing, now) && !AllowsManualRedownload(existing, record, now) {
 				if fingerprintsConflict(existing, record) {
 					return Record{}, false, ErrIdempotencyConflict
 				}
@@ -229,6 +229,26 @@ func blocksNewDedupe(record Record, now time.Time) bool {
 		return false
 	}
 	return true
+}
+
+// AllowsManualRedownload reports whether a fresh manual Telegram Bot request
+// may bypass dedupe against an existing record because that record is already
+// at rest (no active execution, no uncertain delivery, and no producer
+// idempotency key).
+func AllowsManualRedownload(existing, incoming Record, now time.Time) bool {
+	if strings.TrimSpace(incoming.Entry) != "telegram" || strings.TrimSpace(existing.Entry) != "telegram" {
+		return false
+	}
+	if strings.TrimSpace(incoming.Task.ProducerID) != "" && strings.TrimSpace(incoming.Task.ExternalKey) != "" {
+		return false
+	}
+	if strings.TrimSpace(existing.Task.ProducerID) != "" && strings.TrimSpace(existing.Task.ExternalKey) != "" {
+		return false
+	}
+	if existing.UncertainDeliveryCount() > 0 || existing.queueExecutionActive(now) {
+		return false
+	}
+	return existing.Terminal() || existing.FailedBeforeDelivery()
 }
 
 // CreateOrGetAndAccept persists a new record and invokes accept while the
