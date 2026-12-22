@@ -264,6 +264,8 @@ func AllowsManualRedownload(existing, incoming Record, now time.Time) bool {
 	switch existing.Status {
 	case StatusDone, StatusCleaned:
 		return existing.Terminal() && existing.FailedDeliveryCount() == 0
+	case StatusCleanupPending:
+		return existing.PendingDeliveryCount() == 0 && existing.FailedDeliveryCount() == 0
 	case StatusFailed:
 		return existing.FailedBeforeDelivery()
 	default:

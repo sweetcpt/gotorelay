@@ -2,11 +2,11 @@ package tasks
 
 import (
 	"bytes"
-	"fmt"
-	"strings"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -281,7 +281,6 @@ func TestPrepareRetryResetsOnlyFailedDeliveries(t *testing.T) {
 	}
 }
 
-
 func TestLedgerCompactMarshalAndLegacyIndentedLoadCompatibility(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "task-ledger.json")
 	legacyIndented := `[
@@ -495,6 +494,9 @@ func TestAllowsManualRedownloadBoundaries(t *testing.T) {
 	}{
 		{name: "done manual KindGet allowed", existing: base(StatusDone, KindGet, "", "", succeeded), incoming: incoming(KindGet, "", ""), want: true},
 		{name: "cleaned manual KindGet allowed", existing: base(StatusCleaned, KindGet, "", "", succeeded), incoming: incoming(KindGet, "", ""), want: true},
+		{name: "cleanup pending manual KindGet allowed", existing: base(StatusCleanupPending, KindGet, "", "", succeeded), incoming: incoming(KindGet, "", ""), want: true},
+		{name: "cleanup pending with pending delivery blocked", existing: base(StatusCleanupPending, KindGet, "", "", pending), incoming: incoming(KindGet, "", ""), want: false},
+		{name: "cleanup pending with failed delivery blocked", existing: base(StatusCleanupPending, KindGet, "", "", partialSuccessFailed), incoming: incoming(KindGet, "", ""), want: false},
 		{name: "failed before delivery allowed", existing: base(StatusFailed, KindGet, "", "", pending), incoming: incoming(KindGet, "", ""), want: true},
 		{name: "KindTag blocked even when done", existing: base(StatusDone, KindTag, "", "", succeeded), incoming: incoming(KindTag, "", ""), want: false},
 		{name: "existing only ProducerID blocked", existing: base(StatusDone, KindGet, "showroom", "", succeeded), incoming: incoming(KindGet, "", ""), want: false},
@@ -584,6 +586,45 @@ func TestJSONLedgerManualRedownloadConsistency(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
+	}
+
+	// A completed record entering janitor cleanup must not block later resends.
+	if _, err := ledger.Update("j-1", func(r *Record) {
+		r.Status = StatusCleanupPending
+		r.Task.Status = StatusCleanupPending
+		r.Queue.State = QueueCompleted
+	}); err != nil {
+		t.Fatal(err)
+	}
+	j4 := makeRec("j-4")
+	if got, existing, err := ledger.CreateOrGetAndAccept(j4, func(Task) error { return nil }); err != nil || existing || got.ID != "j-4" {
+		t.Fatalf("resend with cleanup_pending history = id:%s existing:%t err:%v", got.ID, existing, err)
+	}
+	if _, err := ledger.Update("j-4", func(r *Record) {
+		r.Status = StatusDone
+		r.Task.Status = StatusDone
+		r.Queue.State = QueueCompleted
+		r.Deliveries[0].Status = DeliverySuccess
+		r.Deliveries[0].ExternalID = "msg-j-4"
+		r.Deliveries[0].ReceiptVerifiedAt = now
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ledger.Update("j-1", func(r *Record) {
+		r.Status = StatusCleaned
+		r.Task.Status = StatusCleaned
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ledger.Update("j-2", func(r *Record) {
+		r.Status = StatusCleanupPending
+		r.Task.Status = StatusCleanupPending
+	}); err != nil {
+		t.Fatal(err)
+	}
+	j5 := makeRec("j-5")
+	if got, existing, err := ledger.CreateOrGetAndAccept(j5, func(Task) error { return nil }); err != nil || existing || got.ID != "j-5" {
+		t.Fatalf("resend with mixed cleanup history = id:%s existing:%t err:%v", got.ID, existing, err)
 	}
 
 	// Partial success failure must remain blocked in JSON ledger too (matching SQLite).

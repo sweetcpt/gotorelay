@@ -963,7 +963,30 @@ func TestSQLiteManualTelegramAllowsRedownloadAfterTerminal(t *testing.T) {
 		t.Fatalf("redownload after done = id:%s existing:%v err:%v", got.ID, existing, err)
 	}
 
-	// Updating the retired first record later (e.g. janitor cleanup) must not hit UNIQUE conflict.
+	// Updating the retired first record through janitor cleanup states must not
+	// hit a UNIQUE conflict or block later manual resends.
+	if _, err := s.UpdateRuntimeRecord(first.ID, func(r *tasks.Record) error {
+		r.Status = tasks.StatusCleanupPending
+		r.Task.Status = tasks.StatusCleanupPending
+		return nil
+	}); err != nil {
+		t.Fatalf("save retired first as cleanup_pending failed: %v", err)
+	}
+	if _, err := s.UpdateRuntimeRecord(second.ID, func(r *tasks.Record) error {
+		r.Status = tasks.StatusDone
+		r.Task.Status = tasks.StatusDone
+		r.Queue.State = tasks.QueueCompleted
+		r.Deliveries[0].Status = tasks.DeliverySuccess
+		r.Deliveries[0].ExternalID = "msg-2"
+		r.Deliveries[0].ReceiptVerifiedAt = now
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	third := makeRecord("tg-3", "telegram", "", "")
+	if got, existing, err := s.CreateOrGetRuntimeRecord(third); err != nil || existing || got.ID != third.ID {
+		t.Fatalf("redownload after retired cleanup_pending = id:%s existing:%v err:%v", got.ID, existing, err)
+	}
 	if _, err := s.UpdateRuntimeRecord(first.ID, func(r *tasks.Record) error {
 		r.Status = tasks.StatusCleaned
 		r.Task.Status = tasks.StatusCleaned
