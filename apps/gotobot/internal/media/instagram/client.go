@@ -133,8 +133,10 @@ func (c *Client) Resolve(ctx context.Context, rawURL string) (ResolveResult, err
 			return res, nil
 		}
 		if info.Kind == KindStoryFull && res.Status == "empty" {
-			storyEmptyConfirmed = true
-			continue
+			if res.VerifiedEmpty {
+				storyEmptyConfirmed = true
+				continue
+			}
 		}
 		if c.Balancer != nil {
 			c.Balancer.RecordFailure(source)
@@ -143,7 +145,7 @@ func (c *Client) Resolve(ctx context.Context, rawURL string) (ResolveResult, err
 	}
 
 	if info.Kind == KindStoryFull && storyEmptyConfirmed {
-		return ResolveResult{Status: "empty", Mode: "direct", Error: "no active public stories"}, nil
+		return ResolveResult{Status: "empty", Mode: "direct", VerifiedEmpty: true, Error: "no active public stories"}, nil
 	}
 	return ResolveResult{}, fmt.Errorf("all instagram sources failed: %s", strings.Join(errs, "; "))
 }

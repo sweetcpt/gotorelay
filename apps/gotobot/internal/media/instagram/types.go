@@ -41,14 +41,15 @@ type MediaItem struct {
 }
 
 type ResolveResult struct {
-	Source   string
-	Status   string // "ok", "empty", "error"
-	Mode     string // "direct", "proxy", "none"
-	Items    []MediaItem
-	Error    string
-	Username string
-	TakenAt  int64
-	Caption  string
+	Source        string
+	Status        string // "ok", "empty", "error"
+	Mode          string // "direct", "proxy", "none"
+	Items         []MediaItem
+	Error         string
+	Username      string
+	TakenAt       int64
+	Caption       string
+	VerifiedEmpty bool
 }
 
 type PostSummary struct {

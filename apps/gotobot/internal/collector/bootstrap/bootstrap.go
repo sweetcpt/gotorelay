@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -167,7 +168,7 @@ type sourceSchedule struct {
 
 func sourceScheduleFor(global config.Config, source config.CollectorSourceConfig) sourceSchedule {
 	platform := strings.ToLower(strings.TrimSpace(source.Platform))
-	isLINK := platform == "joylink" || platform == "melink"
+	isLINK := platform == "joylink" || platform == "melink" || platform == "lovelink"
 	interval := source.PollInterval
 	if interval <= 0 {
 		if platform == "youtube" && source.MonitorLive {
@@ -275,7 +276,7 @@ func buildSource(ctx context.Context, cfg Config, source config.CollectorSourceC
 	}
 	var collector core.Collector
 	switch platform {
-	case "melink", "joylink":
+	case "melink", "joylink", "lovelink":
 		collector, err = buildLINK(ctx, cfg, source, httpClient, platform)
 	case "youtube":
 		resolver := youtube.ChannelResolver(youtube.HTTPChannelResolver{HTTPClient: httpClient})
@@ -518,9 +519,11 @@ func buildLINKV2(ctx context.Context, cfg Config, source config.CollectorSourceC
 	if err != nil {
 		return nil, err
 	}
-	gatewayURL := strings.TrimSpace(source.APIBaseURL)
-	if gatewayURL == "" {
-		gatewayURL = strings.TrimSpace(source.BaseURL)
+	gatewayURL := melink.DefaultV2GatewayURL
+	if configured := strings.TrimSpace(source.APIBaseURL); configured != "" && !isLegacyLINKV1URL(configured) {
+		gatewayURL = configured
+	} else if configured := strings.TrimSpace(source.BaseURL); configured != "" && !isLegacyLINKV1URL(configured) {
+		gatewayURL = configured
 	}
 	v2Client, err := melink.NewV2Client(melink.V2ClientConfig{
 		TenantSlug:   tenant.Slug,
@@ -543,6 +546,16 @@ func buildLINKV2(ctx context.Context, cfg Config, source config.CollectorSourceC
 		RoomIDs:   source.RoomIDs,
 		PageSize:  source.FetchLimit,
 	})
+}
+
+func isLegacyLINKV1URL(raw string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(parsed.Hostname())
+	return (strings.HasPrefix(host, "v3.api.") && strings.HasSuffix(host, ".link.cosm.jp")) ||
+		host == "v3.api.link.cosm.jp"
 }
 
 func mergeCachedLINKTokens(accessToken, refreshToken string, cached melink.TokenPair, found bool) (string, string) {
@@ -606,7 +619,7 @@ func validateLINKSourceIsolation(cfg config.Config) error {
 				if current.key == previous.key {
 					return fmt.Errorf("duplicate LINK source %s", current.key)
 				}
-				if current.service != previous.service && current.sessionV2 != "" && current.sessionV2 == previous.sessionV2 {
+				if current.sessionV2 != "" && current.sessionV2 == previous.sessionV2 {
 					return fmt.Errorf("LINK sources must not share session_state_file")
 				}
 			}

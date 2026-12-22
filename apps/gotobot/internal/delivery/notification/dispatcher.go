@@ -173,7 +173,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, eventType, message string) er
 		return nil
 	}
 	var targets []ops.TelegramTarget
-	if isStageEvent(eventType) || eventType == "collector.link.failed" {
+	if isStageEvent(eventType) || eventType == "collector.link.failed" || eventType == "collector.link.recovered" {
 		management, ok := d.source.(ManagementAlertSource)
 		if !ok {
 			return errors.New("stage notification has no management target source")
@@ -336,6 +336,7 @@ func (d *Dispatcher) enqueueAlert(event string, target tasks.Target, source, fau
 	rec.LastFailureAt = now
 	if rec.InFlight || now.Before(rec.CooldownUntil) {
 		rec.SuppressedCount++
+		d.persistAlertsLocked()
 		return nil
 	}
 	message := queuedMessage{event: event, target: target, text: text, alert: &k, priority: priorityFirstAlert}

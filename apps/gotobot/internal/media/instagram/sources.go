@@ -315,8 +315,11 @@ func resolveInstavideodl(ctx context.Context, targetURL, proxy string) ResolveRe
 		}
 
 		if username != "" {
+			if payload.Stories == nil {
+				return ResolveResult{Source: SourceInstavideodl, Status: "empty", Mode: att.mode, Error: "stories API returned missing stories field"}
+			}
 			if len(payload.Stories) == 0 {
-				return ResolveResult{Source: SourceInstavideodl, Status: "empty", Mode: att.mode, Error: "stories API returned 0 items"}
+				return ResolveResult{Source: SourceInstavideodl, Status: "empty", Mode: att.mode, VerifiedEmpty: true, Error: "stories API returned 0 items"}
 			}
 			for i, r := range payload.Stories {
 				addRaw(i+1, r.DownloadURL, r.URL, r.Kind, r.Filename, r.ID, r.Width, r.Height, r.Duration, r.TakenAt)

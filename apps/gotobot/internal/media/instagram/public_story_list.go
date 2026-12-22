@@ -10,7 +10,22 @@ import (
 	"strings"
 )
 
-var publicStoryHandle = regexp.MustCompile(`^[a-zA-Z0-9_.]{1,30}$`)
+var (
+	publicStoryHandle         = regexp.MustCompile(`^[a-zA-Z0-9_.]{1,30}$`)
+	numericCompositeStoryIDRe = regexp.MustCompile(`^[0-9]+_[0-9]+$`)
+)
+
+// normalizeStoryID strips the trailing owner suffix only for pure numeric
+// composite Instagram media PKs (e.g. "1234567890_987654321"), preserving
+// opaque third-party IDs that legitimately contain underscores.
+func normalizeStoryID(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if numericCompositeStoryIDRe.MatchString(raw) {
+		id, _, _ := strings.Cut(raw, "_")
+		return id
+	}
+	return raw
+}
 
 // ListPublicStories asks the existing public Story resolvers only. It returns
 // canonical item links, not temporary download URLs or guessed identities.
@@ -30,6 +45,9 @@ func (c *Client) ListPublicStories(ctx context.Context, username string, limit i
 		}
 		return nil, errors.New("third-party public Instagram Story lookup failed")
 	}
+	if result.Status == "empty" && result.VerifiedEmpty {
+		return nil, nil
+	}
 	if result.Status != "ok" || len(result.Items) == 0 {
 		return nil, errors.New("third-party public Instagram Story lookup returned empty")
 	}
@@ -39,7 +57,7 @@ func (c *Client) ListPublicStories(ctx context.Context, username string, limit i
 	seen := make(map[string]bool, len(result.Items))
 	items := make([]PostSummary, 0, len(result.Items))
 	for _, item := range result.Items {
-		id, _, _ := strings.Cut(item.MediaPK, "_")
+		id := normalizeStoryID(item.MediaPK)
 		if !storyItemIDRe.MatchString(id) || item.TakenAt < 0 {
 			return nil, errors.New("third-party Instagram Story lacks a stable identity")
 		}
@@ -83,7 +101,7 @@ func (c *Client) DownloadPublicStoryTo(ctx context.Context, rawURL, destination 
 			continue
 		}
 		for _, item := range result.Items {
-			id, _, _ := strings.Cut(item.MediaPK, "_")
+			id := normalizeStoryID(item.MediaPK)
 			ext := ".jpg"
 			if item.Kind == "video" {
 				ext = ".mp4"
