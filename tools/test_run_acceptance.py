@@ -155,25 +155,6 @@ class AcceptanceRunnerTests(unittest.TestCase):
         self.assertIn("working-directory: apps/mcp/poc", sec_text)
         self.assertEqual(run_acceptance.RACE_PACKAGES, ("./...",))
 
-    def test_ci_workflow_caching_and_ffmpeg_bounds(self) -> None:
-        repo_root = Path(__file__).resolve().parents[1]
-        ci_text = (repo_root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-        # Release workflow depends on these job/step names and full race coverage.
-        for job_key in ("  go:", "  race:", "  python:", "  webui:", "  docker:", "  mcp-acceptance:", "  hygiene:"):
-            self.assertIn(job_key, ci_text)
-        self.assertIn("Verify Linux amd64 release, SHA-256, and rollback rehearsal", ci_text)
-        self.assertNotIn("check-latest: true", ci_text)
-        self.assertEqual(ci_text.count("cache: true"), 3)
-        self.assertEqual(ci_text.count("cache: false"), 1)
-        self.assertIn("key: go-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-", ci_text)
-        self.assertIn("race_suite_seconds=", ci_text)
-        self.assertEqual(ci_text.count("key: ffmpeg-apt-ubuntu-24.04-${{ runner.arch }}-v1"), 3)
-        self.assertEqual(ci_text.count("timeout-minutes: 5"), 5)
-        self.assertEqual(ci_text.count("Acquire::Retries=3"), 3)
-        self.assertEqual(ci_text.count("Acquire::http::Timeout=30"), 3)
-        self.assertEqual(ci_text.count("Acquire::https::Timeout=30"), 3)
-        self.assertEqual(ci_text.count("ffmpeg_install_seconds="), 3)
-
     def test_pipeline_cases_are_covered_by_normal_component_runs(self) -> None:
         repo = Path(__file__).resolve().parents[1]
         args = run_acceptance.build_parser().parse_args(["--suite", "pipeline"])

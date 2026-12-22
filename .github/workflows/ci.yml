@@ -30,23 +30,35 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Compute FFmpeg APT cache week
+        id: ffmpeg-cache-key
+        if: runner.os == 'Linux'
+        shell: bash
+        run: echo "bucket=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
       - name: Cache FFmpeg APT packages
+        id: ffmpeg-apt-cache
         if: runner.os == 'Linux'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/apt-ffmpeg-cache
-          key: ffmpeg-apt-ubuntu-24.04-${{ runner.arch }}-v1
+          path: |
+            ${{ runner.temp }}/apt-ffmpeg-cache/*.deb
+            !${{ runner.temp }}/apt-ffmpeg-cache/partial
+            !${{ runner.temp }}/apt-ffmpeg-cache/lock
+          key: ffmpeg-apt-ubuntu-24.04-${{ runner.arch }}-${{ steps.ffmpeg-cache-key.outputs.bucket }}
           restore-keys: |
             ffmpeg-apt-ubuntu-24.04-${{ runner.arch }}-
       - name: Install FFmpeg for media validation
         if: runner.os == 'Linux'
         timeout-minutes: 5
         shell: bash
+        env:
+          FFMPEG_CACHE_HIT: ${{ steps.ffmpeg-apt-cache.outputs.cache-hit }}
         run: |
           set -euo pipefail
           start_ts=$SECONDS
           apt_cache="$RUNNER_TEMP/apt-ffmpeg-cache"
-          mkdir -p "$apt_cache/partial"
+          install -d -m 0755 "$apt_cache"
+          sudo mkdir -p "$apt_cache/partial"
           if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
             apt_opts=(
               -o Acquire::Retries=3
@@ -59,9 +71,15 @@ jobs:
             sudo env DEBIAN_FRONTEND=noninteractive apt-get update -qq "${apt_opts[@]}"
             sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${apt_opts[@]}" ffmpeg
           fi
+          sudo rm -rf "$apt_cache/partial" "$apt_cache/lock"
+          deb_count="$(find "$apt_cache" -maxdepth 1 -type f -name '*.deb' | wc -l | tr -d ' ')"
+          if [ "$deb_count" -gt 0 ]; then
+            sudo find "$apt_cache" -maxdepth 1 -type f -name '*.deb' -exec chown "$(id -u):$(id -g)" {} + -exec chmod 0644 {} +
+          fi
+          deb_bytes="$(find "$apt_cache" -maxdepth 1 -type f -name '*.deb' -exec stat -c '%s' {} + | awk '{s+=$1} END {print s+0}')"
           ffmpeg -version | head -n 1
           ffprobe -version | head -n 1
-          echo "ffmpeg_install_seconds=$((SECONDS - start_ts))"
+          echo "ffmpeg_cache_hit=${FFMPEG_CACHE_HIT:-miss} ffmpeg_deb_count=$deb_count ffmpeg_deb_bytes=$deb_bytes ffmpeg_install_seconds=$((SECONDS - start_ts))"
       - name: Install FFmpeg for media validation on Windows
         if: runner.os == 'Windows'
         timeout-minutes: 5
@@ -141,23 +159,35 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Compute FFmpeg APT cache week
+        id: ffmpeg-cache-key
+        if: runner.os == 'Linux'
+        shell: bash
+        run: echo "bucket=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
       - name: Cache FFmpeg APT packages
+        id: ffmpeg-apt-cache
         if: runner.os == 'Linux'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/apt-ffmpeg-cache
-          key: ffmpeg-apt-ubuntu-24.04-${{ runner.arch }}-v1
+          path: |
+            ${{ runner.temp }}/apt-ffmpeg-cache/*.deb
+            !${{ runner.temp }}/apt-ffmpeg-cache/partial
+            !${{ runner.temp }}/apt-ffmpeg-cache/lock
+          key: ffmpeg-apt-ubuntu-24.04-${{ runner.arch }}-${{ steps.ffmpeg-cache-key.outputs.bucket }}
           restore-keys: |
             ffmpeg-apt-ubuntu-24.04-${{ runner.arch }}-
       - name: Install FFmpeg for media validation
         if: runner.os == 'Linux'
         timeout-minutes: 5
         shell: bash
+        env:
+          FFMPEG_CACHE_HIT: ${{ steps.ffmpeg-apt-cache.outputs.cache-hit }}
         run: |
           set -euo pipefail
           start_ts=$SECONDS
           apt_cache="$RUNNER_TEMP/apt-ffmpeg-cache"
-          mkdir -p "$apt_cache/partial"
+          install -d -m 0755 "$apt_cache"
+          sudo mkdir -p "$apt_cache/partial"
           if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
             apt_opts=(
               -o Acquire::Retries=3
@@ -170,9 +200,15 @@ jobs:
             sudo env DEBIAN_FRONTEND=noninteractive apt-get update -qq "${apt_opts[@]}"
             sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${apt_opts[@]}" ffmpeg
           fi
+          sudo rm -rf "$apt_cache/partial" "$apt_cache/lock"
+          deb_count="$(find "$apt_cache" -maxdepth 1 -type f -name '*.deb' | wc -l | tr -d ' ')"
+          if [ "$deb_count" -gt 0 ]; then
+            sudo find "$apt_cache" -maxdepth 1 -type f -name '*.deb' -exec chown "$(id -u):$(id -g)" {} + -exec chmod 0644 {} +
+          fi
+          deb_bytes="$(find "$apt_cache" -maxdepth 1 -type f -name '*.deb' -exec stat -c '%s' {} + | awk '{s+=$1} END {print s+0}')"
           ffmpeg -version | head -n 1
           ffprobe -version | head -n 1
-          echo "ffmpeg_install_seconds=$((SECONDS - start_ts))"
+          echo "ffmpeg_cache_hit=${FFMPEG_CACHE_HIT:-miss} ffmpeg_deb_count=$deb_count ffmpeg_deb_bytes=$deb_bytes ffmpeg_install_seconds=$((SECONDS - start_ts))"
       # Use an isolated cache key for -race so faster non-race Linux jobs cannot
       # save first and prevent race-instrumented GOCACHE objects from persisting.
       - id: setup-go
@@ -365,23 +401,35 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Compute FFmpeg APT cache week
+        id: ffmpeg-cache-key
+        if: runner.os == 'Linux'
+        shell: bash
+        run: echo "bucket=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
       - name: Cache FFmpeg APT packages
+        id: ffmpeg-apt-cache
         if: runner.os == 'Linux'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/apt-ffmpeg-cache
-          key: ffmpeg-apt-ubuntu-24.04-${{ runner.arch }}-v1
+          path: |
+            ${{ runner.temp }}/apt-ffmpeg-cache/*.deb
+            !${{ runner.temp }}/apt-ffmpeg-cache/partial
+            !${{ runner.temp }}/apt-ffmpeg-cache/lock
+          key: ffmpeg-apt-ubuntu-24.04-${{ runner.arch }}-${{ steps.ffmpeg-cache-key.outputs.bucket }}
           restore-keys: |
             ffmpeg-apt-ubuntu-24.04-${{ runner.arch }}-
       - name: Install FFmpeg for media validation
         if: runner.os == 'Linux'
         timeout-minutes: 5
         shell: bash
+        env:
+          FFMPEG_CACHE_HIT: ${{ steps.ffmpeg-apt-cache.outputs.cache-hit }}
         run: |
           set -euo pipefail
           start_ts=$SECONDS
           apt_cache="$RUNNER_TEMP/apt-ffmpeg-cache"
-          mkdir -p "$apt_cache/partial"
+          install -d -m 0755 "$apt_cache"
+          sudo mkdir -p "$apt_cache/partial"
           if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
             apt_opts=(
               -o Acquire::Retries=3
@@ -394,9 +442,15 @@ jobs:
             sudo env DEBIAN_FRONTEND=noninteractive apt-get update -qq "${apt_opts[@]}"
             sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${apt_opts[@]}" ffmpeg
           fi
+          sudo rm -rf "$apt_cache/partial" "$apt_cache/lock"
+          deb_count="$(find "$apt_cache" -maxdepth 1 -type f -name '*.deb' | wc -l | tr -d ' ')"
+          if [ "$deb_count" -gt 0 ]; then
+            sudo find "$apt_cache" -maxdepth 1 -type f -name '*.deb' -exec chown "$(id -u):$(id -g)" {} + -exec chmod 0644 {} +
+          fi
+          deb_bytes="$(find "$apt_cache" -maxdepth 1 -type f -name '*.deb' -exec stat -c '%s' {} + | awk '{s+=$1} END {print s+0}')"
           ffmpeg -version | head -n 1
           ffprobe -version | head -n 1
-          echo "ffmpeg_install_seconds=$((SECONDS - start_ts))"
+          echo "ffmpeg_cache_hit=${FFMPEG_CACHE_HIT:-miss} ffmpeg_deb_count=$deb_count ffmpeg_deb_bytes=$deb_bytes ffmpeg_install_seconds=$((SECONDS - start_ts))"
       - name: Install FFmpeg for media validation on Windows
         if: runner.os == 'Windows'
         timeout-minutes: 5
