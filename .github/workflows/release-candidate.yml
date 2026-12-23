@@ -103,10 +103,10 @@ jobs:
           # and this workflow rebuilds and verifies the exact binaries below, so both
           # success and skipped are acceptable here; failures still block.
           jq -e '
-            any(.jobs[] | select(.name == "go (linux, ubuntu-24.04)")
-                | (if .conclusion == "skipped" then true
-                   else any(.steps[]; .name == "Verify Linux amd64 release, SHA-256, and rollback rehearsal" and (.conclusion == "success" or .conclusion == "skipped"))
-                   end))
+            any(.jobs[] | select(.name == "go (linux, ubuntu-24.04)");
+                if .conclusion == "skipped" then true
+                else any(.steps[]; .name == "Verify Linux amd64 release, SHA-256, and rollback rehearsal" and (.conclusion == "success" or .conclusion == "skipped"))
+                end)
           ' "$RUNNER_TEMP/ci-jobs.json" >/dev/null
           # Scan only this checkout's own history so unrelated open PRs cannot block a release.
           go run github.com/zricethezav/gitleaks/v8@v8.30.1 git --config .gitleaks.toml --redact=100 --no-banner '--log-opts=HEAD --diff-merges=first-parent' .
