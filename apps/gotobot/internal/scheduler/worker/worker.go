@@ -358,6 +358,7 @@ func (w *Worker) ProcessForward(ctx context.Context, task *tasks.Task) error {
 // re-persisted (a later pass skips the done receipts and therefore does not
 // re-publish) rather than reported as success with an unpersisted deadline.
 func (w *Worker) completeForwardTask(task *tasks.Task, artifactPaths []string) error {
+	w.reactOrigin(*task, "👍")
 	if w.ledger == nil {
 		return nil
 	}
@@ -401,6 +402,29 @@ type xImagePostSender interface {
 	SendMediaGroupWithCaption(context.Context, tasks.Target, []string, string, bool) error
 	SendReplayMedia(context.Context, tasks.Target, string, string, bool) error
 	SendReplayDocument(context.Context, tasks.Target, string, string, bool) error
+}
+
+// reactionSender is an optional capability of the Telegram notifier. Missing
+// support simply disables reaction feedback; it never fails a task.
+type reactionSender interface {
+	SendReaction(ctx context.Context, target tasks.Target, msgID int, emoji string) error
+}
+
+// reactOrigin updates the 👀 reaction on the originating manual message to the
+// terminal 👍/😢. It is best-effort and never blocks or fails the task.
+func (w *Worker) reactOrigin(task tasks.Task, emoji string) {
+	if w == nil || w.notifier == nil || task.OriginReactionMsgID == 0 || task.OriginReactionTarget.Empty() {
+		return
+	}
+	sender, ok := w.notifier.(reactionSender)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := sender.SendReaction(ctx, task.OriginReactionTarget, task.OriginReactionMsgID, emoji); err != nil {
+		log.Printf("[reaction] task %s %s failed (ignored): %v", task.ID, emoji, err)
+	}
 }
 
 const replayCaptionUTF16Limit = 1024
@@ -462,6 +486,7 @@ func (w *Worker) DeliverReplay(ctx context.Context, target tasks.Target, text, m
 }
 
 func (w *Worker) completeManagedTask(task *tasks.Task, artifactPaths []string) {
+	w.reactOrigin(*task, "👍")
 	task.Status = tasks.StatusDone
 	task.Error = ""
 	task.UpdatedAt = time.Now().UTC()
@@ -496,6 +521,7 @@ func (w *Worker) completeManagedTask(task *tasks.Task, artifactPaths []string) {
 // shows it and because a record can be failed for non-delivery reasons, where
 // the artifact really is disposable staging.
 func (w *Worker) failManagedTask(task *tasks.Task, artifactPaths []string, failure error, warning string) {
+	w.reactOrigin(*task, "😢")
 	task.Status = tasks.StatusFailed
 	task.Error = failure.Error()
 	task.Warning = warning

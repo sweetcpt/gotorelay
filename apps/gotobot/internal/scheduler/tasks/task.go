@@ -149,22 +149,28 @@ type Task struct {
 	// cursor a retry restarts at item 1 and re-sends items that already
 	// reached every target. It is monotonically advanced by the worker and is
 	// never settable from an external payload.
-	TagNextIndex            int             `json:"tag_next_index,omitempty"`
-	MediaPaths              []string        `json:"media_paths,omitempty"`               // KindForward 专用：已下载的本地文件路径
-	Text                    string          `json:"text,omitempty"`                      // KindForward 专用：附带文本消息
-	Source                  RouteSource     `json:"source,omitempty"`                    // 通用来源站点、账号和内容 ID（路由规则使用）
-	TelegramPublicInstagram bool            `json:"telegram_public_instagram,omitempty"` // Set only by the authenticated Telegram /get public handler.
-	ProducerID              string          `json:"producer_id,omitempty"`               // 提交任务的外部生产者标识
-	ExternalKey             string          `json:"external_key,omitempty"`              // 生产者侧稳定幂等键
-	PayloadClass            PayloadClass    `json:"payload_class,omitempty"`             // url/text/media，参与幂等隔离
-	SourceOwnership         SourceOwnership `json:"source_ownership,omitempty"`          // tgbot/external，决定源文件处置语义
-	Deliveries              []Delivery      `json:"deliveries,omitempty"`                // 入队时冻结的交付目标快照
-	Status                  Status          `json:"status"`
-	Error                   string          `json:"error,omitempty"`
-	Warning                 string          `json:"warning,omitempty"`
-	RetryCount              int             `json:"retry_count,omitempty"` // 已重试次数
-	CreatedAt               time.Time       `json:"created_at"`
-	UpdatedAt               time.Time       `json:"updated_at"`
+	TagNextIndex            int         `json:"tag_next_index,omitempty"`
+	MediaPaths              []string    `json:"media_paths,omitempty"`               // KindForward 专用：已下载的本地文件路径
+	Text                    string      `json:"text,omitempty"`                      // KindForward 专用：附带文本消息
+	Source                  RouteSource `json:"source,omitempty"`                    // 通用来源站点、账号和内容 ID（路由规则使用）
+	TelegramPublicInstagram bool        `json:"telegram_public_instagram,omitempty"` // Set only by the authenticated Telegram /get public handler.
+	// OriginReactionTarget/ID let the worker update the 👀 receipt on the exact
+	// manual Telegram message that submitted this task (👍 on success, 😢 on
+	// failure). They are cosmetic and never block delivery. Empty/zero means the
+	// task was not submitted from a manual chat message.
+	OriginReactionTarget Target          `json:"origin_reaction_target,omitempty"`
+	OriginReactionMsgID  int             `json:"origin_reaction_msg_id,omitempty"`
+	ProducerID           string          `json:"producer_id,omitempty"`      // 提交任务的外部生产者标识
+	ExternalKey          string          `json:"external_key,omitempty"`     // 生产者侧稳定幂等键
+	PayloadClass         PayloadClass    `json:"payload_class,omitempty"`    // url/text/media，参与幂等隔离
+	SourceOwnership      SourceOwnership `json:"source_ownership,omitempty"` // tgbot/external，决定源文件处置语义
+	Deliveries           []Delivery      `json:"deliveries,omitempty"`       // 入队时冻结的交付目标快照
+	Status               Status          `json:"status"`
+	Error                string          `json:"error,omitempty"`
+	Warning              string          `json:"warning,omitempty"`
+	RetryCount           int             `json:"retry_count,omitempty"` // 已重试次数
+	CreatedAt            time.Time       `json:"created_at"`
+	UpdatedAt            time.Time       `json:"updated_at"`
 }
 
 // RoutingSource returns explicit source metadata when supplied, then fills a
