@@ -78,46 +78,58 @@ type DeliveryAbandon struct {
 	Reason string    `json:"reason,omitempty"`
 }
 
+// OpenListFileLink carries one archived file's public links for the Telegram
+// completion card. DirectURL is the signed /d/ deep link that 302-redirects
+// to the Worker without traversing the VPS.
+type OpenListFileLink struct {
+	RemotePath string `json:"remote_path"`
+	DirectURL  string `json:"direct_url"`
+}
+
 // Delivery is a target snapshot captured when a task is accepted. Later route
 // edits must never mutate this snapshot.
 type Delivery struct {
-	ManualDecision        string         `json:"manual_decision,omitempty"`
-	TargetID              string         `json:"target_id,omitempty"`
-	DisplayName           string         `json:"display_name,omitempty"`
-	Target                Target         `json:"target"`
-	Platform              Platform       `json:"platform,omitempty"`
-	AccountID             string         `json:"account_id,omitempty"`
-	Required              bool           `json:"required"`
-	Status                DeliveryStatus `json:"status"`
-	DependsOn             []string       `json:"depends_on,omitempty"`
-	Error                 string         `json:"error,omitempty"`
-	Attempts              int            `json:"attempts,omitempty"`
-	ExternalID            string         `json:"external_id,omitempty"`
-	ExternalURL           string         `json:"external_url,omitempty"`
-	RemotePaths           []string       `json:"remote_paths,omitempty"`
-	RemoteState           string         `json:"remote_state,omitempty"`
-	ReceiptVerifiedAt     time.Time      `json:"receipt_verified_at,omitempty"`
-	Partition             int            `json:"partition,omitempty"`
-	Copyright             int            `json:"copyright,omitempty"`
-	BilibiliDTime         int            `json:"bilibili_dtime,omitempty"`
-	BilibiliLine          string         `json:"bilibili_line,omitempty"`
-	BilibiliSubmit        string         `json:"bilibili_submit,omitempty"`
-	BilibiliDynamic       string         `json:"bilibili_dynamic,omitempty"`
-	BilibiliNoReprint     bool           `json:"bilibili_no_reprint,omitempty"`
-	TitleTemplate         string         `json:"title_template,omitempty"`
-	Description           string         `json:"description,omitempty"`
-	Tags                  []string       `json:"tags,omitempty"`
-	SourceURL             string         `json:"source_url,omitempty"`
-	SourceDisplayName     string         `json:"source_display_name,omitempty"`
-	RemoteDir             string         `json:"remote_dir,omitempty"`
-	SeasonID              string         `json:"season_id,omitempty"`
-	CollectionStatus      string         `json:"collection_status,omitempty"`
-	CollectionError       string         `json:"collection_error,omitempty"`
-	CollectionAttempts    int            `json:"collection_attempts,omitempty"`
-	CollectionNextRetryAt time.Time      `json:"collection_next_retry_at,omitempty"`
-	LeaseID               string         `json:"lease_id,omitempty"`
-	LeaseUntil            time.Time      `json:"lease_until,omitempty"`
-	UpdatedAt             time.Time      `json:"updated_at,omitempty"`
+	ManualDecision        string             `json:"manual_decision,omitempty"`
+	TargetID              string             `json:"target_id,omitempty"`
+	DisplayName           string             `json:"display_name,omitempty"`
+	Target                Target             `json:"target"`
+	Platform              Platform           `json:"platform,omitempty"`
+	AccountID             string             `json:"account_id,omitempty"`
+	Required              bool               `json:"required"`
+	Status                DeliveryStatus     `json:"status"`
+	DependsOn             []string           `json:"depends_on,omitempty"`
+	Error                 string             `json:"error,omitempty"`
+	Attempts              int                `json:"attempts,omitempty"`
+	ExternalID            string             `json:"external_id,omitempty"`
+	ExternalURL           string             `json:"external_url,omitempty"`
+	RemotePaths           []string           `json:"remote_paths,omitempty"`
+	RemoteState           string             `json:"remote_state,omitempty"`
+	OpenListWebURL        string             `json:"openlist_web_url,omitempty"`
+	OpenListFiles         []OpenListFileLink `json:"openlist_files,omitempty"`
+	ArchiveNotify         bool               `json:"archive_notify,omitempty"`
+	ArchiveNotified       bool               `json:"archive_notified,omitempty"`
+	ReceiptVerifiedAt     time.Time          `json:"receipt_verified_at,omitempty"`
+	Partition             int                `json:"partition,omitempty"`
+	Copyright             int                `json:"copyright,omitempty"`
+	BilibiliDTime         int                `json:"bilibili_dtime,omitempty"`
+	BilibiliLine          string             `json:"bilibili_line,omitempty"`
+	BilibiliSubmit        string             `json:"bilibili_submit,omitempty"`
+	BilibiliDynamic       string             `json:"bilibili_dynamic,omitempty"`
+	BilibiliNoReprint     bool               `json:"bilibili_no_reprint,omitempty"`
+	TitleTemplate         string             `json:"title_template,omitempty"`
+	Description           string             `json:"description,omitempty"`
+	Tags                  []string           `json:"tags,omitempty"`
+	SourceURL             string             `json:"source_url,omitempty"`
+	SourceDisplayName     string             `json:"source_display_name,omitempty"`
+	RemoteDir             string             `json:"remote_dir,omitempty"`
+	SeasonID              string             `json:"season_id,omitempty"`
+	CollectionStatus      string             `json:"collection_status,omitempty"`
+	CollectionError       string             `json:"collection_error,omitempty"`
+	CollectionAttempts    int                `json:"collection_attempts,omitempty"`
+	CollectionNextRetryAt time.Time          `json:"collection_next_retry_at,omitempty"`
+	LeaseID               string             `json:"lease_id,omitempty"`
+	LeaseUntil            time.Time          `json:"lease_until,omitempty"`
+	UpdatedAt             time.Time          `json:"updated_at,omitempty"`
 	// Abandon is set only by an explicit operator action. A bare "skipped"
 	// status never proves the dependency was intentionally released, so
 	// release and cleanup gates require this record before treating a
@@ -349,6 +361,8 @@ func cloneDeliveries(deliveries []Delivery) []Delivery {
 	for i := range cloned {
 		cloned[i].DependsOn = append([]string(nil), cloned[i].DependsOn...)
 		cloned[i].Tags = append([]string(nil), cloned[i].Tags...)
+		cloned[i].RemotePaths = append([]string(nil), cloned[i].RemotePaths...)
+		cloned[i].OpenListFiles = append([]OpenListFileLink(nil), cloned[i].OpenListFiles...)
 		if cloned[i].Abandon != nil {
 			abandon := *cloned[i].Abandon
 			cloned[i].Abandon = &abandon

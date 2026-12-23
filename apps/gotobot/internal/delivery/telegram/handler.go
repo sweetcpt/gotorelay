@@ -42,6 +42,14 @@ type Reactor interface {
 	SendReaction(ctx context.Context, chat tasks.Target, msgID int, emoji string) error
 }
 
+const (
+	// archiveOpenListTargetID is the dedicated OpenList destination created for
+	// /get gd and /get gd-only. It is deliberately separate from the existing
+	// openlist-tgdrive target so the 32 Showroom rules keep their own route.
+	archiveOpenListTargetID  = "openlist-gdrive"
+	archiveOpenListRemoteDir = "Archive"
+)
+
 type Handler struct {
 	cfg          config.Config
 	queue        *queue.Queue
@@ -132,7 +140,7 @@ func (h *Handler) handleCommand(ctx context.Context, msg IncomingMessage, text s
 
 	switch cmd {
 	case "/start", "/help":
-		return "/get <url>（Instagram 帖子/Reel/Story/Highlight 默认走第三方免 Cookie 解析）\n/tag <site> <tag> [count]\n/hlsdl status | cancel [id] | dest [remote:path]\n/allow @username | reply\n/deny @username | reply\n/list\n/config\n/recent", nil
+		return "/get <url>（Instagram 帖子/Reel/Story/Highlight 默认走第三方免 Cookie 解析）\n/get gd <url>（Telegram + 归档到 openlist-gdrive）\n/get gd-only <url>（仅归档，完成后回传链接卡片）\n/tag <site> <tag> [count]\n/hlsdl status | cancel [id] | dest [remote:path]\n/allow @username | reply\n/deny @username | reply\n/list\n/config\n/recent", nil
 	case "/hlsdl":
 		if !h.auth.IsAllowed(msg.From.ID) {
 			return fmt.Sprintf("你没有权限使用这个命令\n你的 user_id: %d", msg.From.ID), nil
@@ -141,6 +149,12 @@ func (h *Handler) handleCommand(ctx context.Context, msg IncomingMessage, text s
 	case "/get":
 		if !h.auth.IsAllowed(msg.From.ID) {
 			return fmt.Sprintf("你没有权限使用这个命令\n你的 user_id: %d", msg.From.ID), nil
+		}
+		if len(args) > 0 && (strings.EqualFold(args[0], "gd") || strings.EqualFold(args[0], "gd-only")) {
+			if len(args) != 2 {
+				return "用法: /get gd <url>（Telegram + 归档）或 /get gd-only <url>（仅归档）", nil
+			}
+			return h.enqueueGetWithArchive(ctx, msg.Chat, msg.From.ID, args[1], strings.EqualFold(args[0], "gd-only"))
 		}
 		if len(args) > 0 && strings.EqualFold(args[0], "public") {
 			if len(args) != 2 || instagram.ThirdPartyDownloadURL(args[1]) == "" {
@@ -226,6 +240,12 @@ func (h *Handler) enqueueGetWithMode(ctx context.Context, chat tasks.Target, use
 	task = planned
 	task.OriginReactionTarget = chat
 	task.OriginReactionMsgID = msgID
+	return h.submitGetTask(ctx, task)
+}
+
+// submitGetTask persists a frozen task through the same dedupe/ledger/queue
+// path for both plain /get and the explicit archive modes.
+func (h *Handler) submitGetTask(ctx context.Context, task tasks.Task) (string, error) {
 	if h.submitter != nil {
 		existingRecord, existing, err := h.submitter.Submit(ctx, tasks.RecordForTask(task, "telegram", true))
 		if err != nil {
@@ -259,6 +279,54 @@ func (h *Handler) enqueueGetWithMode(ctx context.Context, chat tasks.Target, use
 		return "", err
 	}
 	return initialTaskStatusMessage(task, "入队"), nil
+}
+
+// enqueueGetWithArchive builds an explicit delivery plan for /get gd and
+// /get gd-only. The plan deliberately bypasses ops.Manager.Plan so Showroom
+// route rules cannot redirect these manual archive tasks. Both modes upload
+// the full media to the dedicated openlist-gdrive target; only /get gd also
+// sends the media to the requesting Telegram chat.
+func (h *Handler) enqueueGetWithArchive(ctx context.Context, chat tasks.Target, userID int64, rawURL string, onlyArchive bool) (string, error) {
+	normalizedURL, err := site.NormalizeMediaURL(rawURL)
+	if err != nil {
+		return "仅支持 http/https 链接，请检查 URL", nil
+	}
+	if canonicalIG := instagram.ThirdPartyDownloadURL(normalizedURL); canonicalIG != "" {
+		normalizedURL = canonicalIG
+	}
+	task := tasks.Task{
+		ID:                      fmt.Sprintf("%d", time.Now().UnixNano()),
+		Kind:                    tasks.KindGet,
+		TelegramPublicInstagram: true,
+		ChatID:                  chat.ID,
+		Target:                  chat,
+		UserID:                  userID,
+		URL:                     normalizedURL,
+		Status:                  tasks.StatusPending,
+		CreatedAt:               time.Now().UTC(),
+		UpdatedAt:               time.Now().UTC(),
+	}
+	deliveries := make([]tasks.Delivery, 0, 2)
+	if !onlyArchive {
+		deliveries = append(deliveries, tasks.Delivery{
+			Target:   chat,
+			Platform: tasks.PlatformTelegram,
+			Required: true,
+			Status:   tasks.DeliveryPending,
+		})
+	}
+	deliveries = append(deliveries, tasks.Delivery{
+		TargetID:      "openlist:" + archiveOpenListTargetID,
+		DisplayName:   archiveOpenListTargetID,
+		Platform:      tasks.PlatformOpenList,
+		AccountID:     archiveOpenListTargetID,
+		Required:      true,
+		Status:        tasks.DeliveryPending,
+		RemoteDir:     archiveOpenListRemoteDir,
+		ArchiveNotify: true,
+	})
+	task.Deliveries = deliveries
+	return h.submitGetTask(ctx, task.FreezeDeliveries())
 }
 
 func (h *Handler) enqueueTag(ctx context.Context, chat tasks.Target, userID int64, args []string) (string, error) {

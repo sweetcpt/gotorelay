@@ -11,7 +11,7 @@ func sqliteStateFromAccountFile(data accountStoreFile) storepkg.OpsAccountState 
 		state.TelegramTargets = append(state.TelegramTargets, storepkg.OpsTelegramTargetRow{ID: v.ID, Platform: string(v.Platform), ChatID: v.ChatID, DisplayName: v.DisplayName, Enabled: v.Enabled, Verification: string(v.Verification), VerifiedAt: v.VerifiedAt, LastFailure: v.LastFailure, AdminAlert: v.AdminAlert, UpdatedAt: v.UpdatedAt})
 	}
 	for _, v := range data.OpenListTargets {
-		state.OpenListTargets = append(state.OpenListTargets, storepkg.OpsOpenListTargetRow{ID: v.ID, DisplayName: v.DisplayName, BaseURL: v.BaseURL, MountPath: v.MountPath, AccountID: v.AccountID, VerifyMode: v.VerifyMode, MaxConcurrency: v.MaxConcurrency, Enabled: v.Enabled, UpdatedAt: v.UpdatedAt})
+		state.OpenListTargets = append(state.OpenListTargets, storepkg.OpsOpenListTargetRow{ID: v.ID, DisplayName: v.DisplayName, BaseURL: v.BaseURL, PublicBaseURL: v.PublicBaseURL, MountPath: v.MountPath, AccountID: v.AccountID, VerifyMode: v.VerifyMode, MaxConcurrency: v.MaxConcurrency, Enabled: v.Enabled, UpdatedAt: v.UpdatedAt})
 	}
 	for _, v := range data.RoomRules {
 		state.RoomRules = append(state.RoomRules, storepkg.OpsRoomRuleRow{RoomKey: v.RoomKey, SourcePlatform: string(v.SourcePlatform), PersonID: v.PersonID, SourceDisplayName: v.SourceDisplayName, TelegramEnabled: v.TelegramEnabled, TelegramTargetIDs: append([]string(nil), v.TelegramTargetIDs...), BilibiliEnabled: v.BilibiliEnabled, BilibiliAccountID: v.BilibiliAccountID, BilibiliSeasonID: v.BilibiliSeasonID, BilibiliPartition: v.BilibiliPartition, BilibiliCopyright: v.BilibiliCopyright, BilibiliDTime: v.BilibiliDTime, BilibiliLine: v.BilibiliLine, BilibiliSubmit: v.BilibiliSubmit, BilibiliDynamic: v.BilibiliDynamic, BilibiliNoReprint: v.BilibiliNoReprint, AcfunEnabled: v.AcfunEnabled, AcfunAccountID: v.AcfunAccountID, OpenListEnabled: v.OpenListEnabled, OpenListTargetIDs: append([]string(nil), v.OpenListTargetIDs...), OpenListRemoteDir: v.OpenListRemoteDir, TitleTemplate: v.TitleTemplate, Description: v.Description, Tags: append([]string(nil), v.Tags...), Version: v.Version, UpdatedAt: v.UpdatedAt})
@@ -37,7 +37,7 @@ func accountFileFromSQLiteState(state storepkg.OpsAccountState) accountStoreFile
 		data.TelegramTargets[v.ID] = TelegramTarget{ID: v.ID, Platform: AccountPlatform(v.Platform), ChatID: v.ChatID, DisplayName: v.DisplayName, Enabled: v.Enabled, Verification: TargetVerification(v.Verification), VerifiedAt: v.VerifiedAt, LastFailure: v.LastFailure, AdminAlert: v.AdminAlert, UpdatedAt: v.UpdatedAt}
 	}
 	for _, v := range state.OpenListTargets {
-		data.OpenListTargets[v.ID] = OpenListTarget{ID: v.ID, DisplayName: v.DisplayName, BaseURL: v.BaseURL, MountPath: v.MountPath, AccountID: v.AccountID, VerifyMode: v.VerifyMode, MaxConcurrency: v.MaxConcurrency, Enabled: v.Enabled, UpdatedAt: v.UpdatedAt}
+		data.OpenListTargets[v.ID] = OpenListTarget{ID: v.ID, DisplayName: v.DisplayName, BaseURL: v.BaseURL, PublicBaseURL: v.PublicBaseURL, MountPath: v.MountPath, AccountID: v.AccountID, VerifyMode: v.VerifyMode, MaxConcurrency: v.MaxConcurrency, Enabled: v.Enabled, UpdatedAt: v.UpdatedAt}
 	}
 	for _, v := range state.RoomRules {
 		key := deliveryRuleStorageKey(AccountPlatform(v.SourcePlatform), v.RoomKey)

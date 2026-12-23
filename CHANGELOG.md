@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.3.2 (2026-12-23)
+
+- **HLS 直链（`.m3u8`）直投 Telegram**（[PR #37](https://github.com/sweetcpt/gotorelay/pull/37)）：
+  - 新增 `hlsdl` 直链载荷解析与下载链路：粘贴 `.m3u8` 直链即可通过 `yt-dlp` 下载并经 `rclone`/本地链路交付到 Telegram，新增 `/hlsdl status | cancel [id] | dest [remote:path]` 管理命令。
+  - 下载后统一 `remux` 为 `faststart` MP4 再上传，保证移动端边下边播；通知配文保留原有 hashtag 下划线不被转义。
+
+- **社交配文统一、Instagram 快拍稳定性与 Telegram 体验增强**（[PR #38](https://github.com/sweetcpt/gotorelay/pull/38)）：
+  - 以 `services/monitor` 配文模板为唯一基准，抽出共享包 `socialcaption`，统一「手动 + 轮询」两端四段式富文本排版（顶部主体+平台标 → JST 时间+原链接 → 正文 → 检索标签），Go 与 Python 两端输出完全一致；多图 album 合并为单条配文去重，上传文件名带账号名。
+  - 修复 `download.instagram` 固定作用域存在两个 Cookie 会话时硬失败的问题（多 Cookie 时确定默认选择），公开可解析链接在无共享池时走免 Cookie 原生源；补齐 Instagram 视频快拍元信息与 `ins-downloader 0.7.0` 快拍回退解析。
+  - Telegram 体验增强：单图/单视频/媒体组配文默认置顶（`show_caption_above_media`），纯文档/zip 保持原样不置顶；收到链接即对原消息贴 👀，任务终态更新为 👍 / 😢，反应失败静默降级、绝不阻断任务。
+
+- **OpenList 公开归档链接与 `/get gd` 手动归档模式**（[PR #39](https://github.com/sweetcpt/gotorelay/pull/39)）：
+  - 新增 `/get gd <url>`（Telegram + 归档）与 `/get gd-only <url>`（仅归档，完成后回传链接卡片）两个手动归档模式，归档到独立 `openlist-gdrive` 目标（`Archive` 目录），不占用 Showroom 既有路由。
+  - 归档完成后生成公开归档链接卡片（基于可配置的 OpenList public base URL），并附 `copy_text` 按钮便于一键复制，便于跨端分享历史媒体。
+
 ## v0.3.1 (2026-12-23)
 
 - **Instagram `ins-downloader 0.7.0` 接入与快拍稳定性修复**（[PR #36](https://github.com/sweetcpt/gotorelay/pull/36)）：

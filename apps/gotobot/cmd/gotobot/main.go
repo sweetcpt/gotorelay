@@ -843,7 +843,8 @@ func (s openListTargetSyncer) Refresh() {
 		active[target.ID] = true
 		s.uploader.SetTarget(deliveryruntime.OpenListTargetConfig{
 			ID: target.ID, DisplayName: target.DisplayName, BaseURL: target.BaseURL,
-			MountPath: target.MountPath, AccountID: target.AccountID,
+			PublicBaseURL: target.PublicBaseURL,
+			MountPath:     target.MountPath, AccountID: target.AccountID,
 			VerifyMode: target.VerifyMode, MaxConcurrency: target.MaxConcurrency,
 		})
 	}

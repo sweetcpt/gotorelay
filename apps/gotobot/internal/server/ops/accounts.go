@@ -198,6 +198,7 @@ type OpenListTarget struct {
 	ID             string    `json:"id"`
 	DisplayName    string    `json:"display_name"`
 	BaseURL        string    `json:"base_url"`
+	PublicBaseURL  string    `json:"public_base_url,omitempty"`
 	MountPath      string    `json:"mount_path"`
 	AccountID      string    `json:"account_id,omitempty"`
 	VerifyMode     string    `json:"verify_mode,omitempty"`
@@ -778,6 +779,7 @@ func (s *AccountStore) UpsertOpenListTarget(target OpenListTarget) error {
 	target.ID = strings.TrimSpace(target.ID)
 	target.DisplayName = strings.TrimSpace(target.DisplayName)
 	target.BaseURL = strings.TrimRight(strings.TrimSpace(target.BaseURL), "/")
+	target.PublicBaseURL = strings.TrimRight(strings.TrimSpace(target.PublicBaseURL), "/")
 	target.MountPath = strings.TrimSpace(target.MountPath)
 	target.AccountID = strings.TrimSpace(target.AccountID)
 	target.VerifyMode = strings.TrimSpace(target.VerifyMode)

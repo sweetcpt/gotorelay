@@ -100,6 +100,10 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		{"task_deliveries", "abandoned_at", `INTEGER NOT NULL DEFAULT 0`},
 		{"task_deliveries", "abandoned_by", `TEXT NOT NULL DEFAULT ''`},
 		{"task_deliveries", "abandon_reason", `TEXT NOT NULL DEFAULT ''`},
+		{"task_deliveries", "openlist_web_url", `TEXT NOT NULL DEFAULT ''`},
+		{"task_deliveries", "openlist_files_json", `TEXT NOT NULL DEFAULT ''`},
+		{"task_deliveries", "archive_notify", `INTEGER NOT NULL DEFAULT 0 CHECK(archive_notify IN (0,1))`},
+		{"task_deliveries", "archive_notified", `INTEGER NOT NULL DEFAULT 0 CHECK(archive_notified IN (0,1))`},
 		{"recording_sessions", "original_path", `TEXT NOT NULL DEFAULT ''`},
 		{"recording_sessions", "original_size", `INTEGER NOT NULL DEFAULT 0`},
 		{"recording_sessions", "original_sha256", `TEXT NOT NULL DEFAULT ''`},
@@ -132,6 +136,7 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		{"platform_session_accounts", "last_used_at", `INTEGER NOT NULL DEFAULT 0`},
 		{"collector_replay_messages", "record_json", `TEXT NOT NULL DEFAULT '{}'`},
 		{"collector_replay_runs", "record_json", `TEXT NOT NULL DEFAULT '{}'`},
+		{"ops_openlist_targets", "public_base_url", `TEXT NOT NULL DEFAULT ''`},
 	} {
 		var exists bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pragma_table_info('`+migration.table+`') WHERE name=?)`, migration.column).Scan(&exists); err != nil {

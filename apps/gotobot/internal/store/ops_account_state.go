@@ -51,6 +51,7 @@ type OpsOpenListTargetRow struct {
 	ID             string    `json:"id"`
 	DisplayName    string    `json:"display_name"`
 	BaseURL        string    `json:"base_url"`
+	PublicBaseURL  string    `json:"public_base_url,omitempty"`
 	MountPath      string    `json:"mount_path"`
 	AccountID      string    `json:"account_id,omitempty"`
 	VerifyMode     string    `json:"verify_mode,omitempty"`
@@ -159,7 +160,7 @@ func (s *Store) LoadOpsAccountState() (OpsAccountState, error) {
 	if err := closeRows(rows); err != nil {
 		return state, err
 	}
-	rows, err = s.read.QueryContext(ctx, `SELECT target_id,display_name,base_url,mount_path,account_id,verify_mode,max_concurrency,enabled,updated_at FROM ops_openlist_targets ORDER BY target_id`)
+	rows, err = s.read.QueryContext(ctx, `SELECT target_id,display_name,base_url,public_base_url,mount_path,account_id,verify_mode,max_concurrency,enabled,updated_at FROM ops_openlist_targets ORDER BY target_id`)
 	if err != nil {
 		return state, err
 	}
@@ -167,7 +168,7 @@ func (s *Store) LoadOpsAccountState() (OpsAccountState, error) {
 		var v OpsOpenListTargetRow
 		var enabled int
 		var updated int64
-		if err := rows.Scan(&v.ID, &v.DisplayName, &v.BaseURL, &v.MountPath, &v.AccountID, &v.VerifyMode, &v.MaxConcurrency, &enabled, &updated); err != nil {
+		if err := rows.Scan(&v.ID, &v.DisplayName, &v.BaseURL, &v.PublicBaseURL, &v.MountPath, &v.AccountID, &v.VerifyMode, &v.MaxConcurrency, &enabled, &updated); err != nil {
 			_ = rows.Close()
 			return state, err
 		}
@@ -306,7 +307,7 @@ func replaceOpsAccountStateTx(ctx context.Context, tx *sql.Tx, state OpsAccountS
 		}
 	}
 	for _, v := range state.OpenListTargets {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO ops_openlist_targets(target_id,display_name,base_url,mount_path,account_id,verify_mode,max_concurrency,enabled,updated_at) VALUES(?,?,?,?,?,?,?,?,?)`, v.ID, v.DisplayName, v.BaseURL, v.MountPath, v.AccountID, v.VerifyMode, v.MaxConcurrency, boolInt(v.Enabled), unixNanoOrZero(v.UpdatedAt)); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO ops_openlist_targets(target_id,display_name,base_url,public_base_url,mount_path,account_id,verify_mode,max_concurrency,enabled,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, v.ID, v.DisplayName, v.BaseURL, v.PublicBaseURL, v.MountPath, v.AccountID, v.VerifyMode, v.MaxConcurrency, boolInt(v.Enabled), unixNanoOrZero(v.UpdatedAt)); err != nil {
 			return err
 		}
 	}
