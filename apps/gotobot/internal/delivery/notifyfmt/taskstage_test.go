@@ -24,6 +24,15 @@ func TestTaskStageNormalizesWWWPlatformAndUsesCodeTaskRef(t *testing.T) {
 	}
 }
 
+func TestTaskStageSanitizesHashtagForTelegram(t *testing.T) {
+	at := time.Date(2026, 12, 23, 8, 0, 0, 0, time.UTC)
+	message := TaskStage("tgbot", "hlsdl-tg", "开始下载", "hlsdl-abc123", at)
+	lines := strings.Split(message, "\n")
+	if len(lines) != 3 || lines[0] != "#tgbot #hlsdl_tg" {
+		t.Fatalf("header = %q, want #tgbot #hlsdl_tg", message)
+	}
+}
+
 func TestPlatformNameNormalizesCommonHosts(t *testing.T) {
 	for input, want := range map[string]string{
 		"www.tiktok.com":    "TikTok",

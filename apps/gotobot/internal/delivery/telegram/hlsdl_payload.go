@@ -662,6 +662,10 @@ func (h *Handler) postUploadOpenList(ctx context.Context, taskID, remoteDest str
 	return buildOpenListPlaybackURL(publicURL, openListDir, filepath.Base(files[0]))
 }
 
+func hlsdlTitleCode(title string) string {
+	return "<code>" + title + "</code>"
+}
+
 func (h *Handler) notifyHLSDL(chat tasks.Target, taskID, action, detail string) {
 	if h.notifier == nil || chat.ID == 0 {
 		return
@@ -846,7 +850,7 @@ func (h *Handler) handleHLSDLPayload(_ context.Context, chat tasks.Target, userI
 		return "⚠️ 无法识别 HLSDL 载荷：" + err.Error(), nil
 	}
 	mgr := h.hlsdlMgr()
-	taskID := fmt.Sprintf("hlsdl-%d", time.Now().UnixNano())
+	taskID := fmt.Sprintf("hlsdl-%s", strconv.FormatInt(time.Now().UnixNano(), 36))
 	remoteDest := mgr.resolveRemoteDest(payload.SiteBucket)
 
 	baseCtx := h.lifecycleCtx
@@ -884,7 +888,7 @@ func (h *Handler) handleHLSDLPayload(_ context.Context, chat tasks.Target, userI
 		status = fmt.Sprintf("入队等待前一任务完成（%s → %s）", mode, remoteDest)
 	}
 	ack := notifyfmt.TaskStage("tgbot", "hlsdl-tg", status, taskID, time.Now())
-	return fmt.Sprintf("%s\n🎬 %s", ack, payload.Title), nil
+	return fmt.Sprintf("%s\n🎬 %s", ack, hlsdlTitleCode(payload.Title)), nil
 }
 
 func (h *Handler) runHLSDLJob(jobCtx context.Context, cancel context.CancelFunc, taskID string, chat tasks.Target, _ int64, p HLSDLParsedPayload, remoteDest string, waited bool) {
@@ -898,12 +902,12 @@ func (h *Handler) runHLSDLJob(jobCtx context.Context, cancel context.CancelFunc,
 		defer func() { <-mgr.sem }()
 	case <-jobCtx.Done():
 		log.Printf("[hlsdl %s] 排队阶段已取消", taskID)
-		h.notifyHLSDL(chat, taskID, "任务已取消", "🎬 "+p.Title)
+		h.notifyHLSDL(chat, taskID, "任务已取消", "🎬 "+hlsdlTitleCode(p.Title))
 		return
 	}
 
 	if mgr.isCanceled(taskID) || jobCtx.Err() != nil {
-		h.notifyHLSDL(chat, taskID, "任务已取消", "🎬 "+p.Title)
+		h.notifyHLSDL(chat, taskID, "任务已取消", "🎬 "+hlsdlTitleCode(p.Title))
 		return
 	}
 
@@ -916,7 +920,7 @@ func (h *Handler) runHLSDLJob(jobCtx context.Context, cancel context.CancelFunc,
 
 	if err := validateHLSDLResolvedIPs(jobCtx, p.URL); err != nil {
 		log.Printf("[hlsdl %s] SSRF 拦截: %v", taskID, err)
-		h.notifyHLSDL(chat, taskID, "任务失败：安全校验未通过", fmt.Sprintf("🎬 %s\n%s", p.Title, err.Error()))
+		h.notifyHLSDL(chat, taskID, "任务失败：安全校验未通过", fmt.Sprintf("🎬 %s\n%s", hlsdlTitleCode(p.Title), err.Error()))
 		return
 	}
 
@@ -937,13 +941,13 @@ func (h *Handler) runHLSDLJob(jobCtx context.Context, cancel context.CancelFunc,
 	if free := hlsdlFreeDiskBytes(tmpDir); free >= 0 && free < minFree {
 		msg := fmt.Sprintf("可用空间 %s 低于准入线 %s，已跳过下载", formatHLSDLSize(free), formatHLSDLSize(minFree))
 		log.Printf("[hlsdl %s] %s", taskID, msg)
-		h.notifyHLSDL(chat, taskID, "任务失败：磁盘剩余空间不足", fmt.Sprintf("🎬 %s\n%s", p.Title, msg))
+		h.notifyHLSDL(chat, taskID, "任务失败：磁盘剩余空间不足", fmt.Sprintf("🎬 %s\n%s", hlsdlTitleCode(p.Title), msg))
 		return
 	}
 
 	mgr.updateJob(taskID, "下载中", "")
 	if waited {
-		h.notifyHLSDL(chat, taskID, "开始下载（yt-dlp）", "🎬 "+p.Title)
+		h.notifyHLSDL(chat, taskID, "开始下载（yt-dlp）", "🎬 "+hlsdlTitleCode(p.Title))
 	}
 
 	outTmpl := filepath.Join(tmpDir, escapeYTDLPTemplate(p.Title)+".%(ext)s")
@@ -972,12 +976,12 @@ func (h *Handler) runHLSDLJob(jobCtx context.Context, cancel context.CancelFunc,
 	if err != nil {
 		if mgr.isCanceled(taskID) || errors.Is(jobCtx.Err(), context.Canceled) {
 			log.Printf("[hlsdl %s] 下载已取消 (%s)", taskID, dlElapsed)
-			h.notifyHLSDL(chat, taskID, "任务已取消", fmt.Sprintf("🎬 %s（下载阶段中止，耗时 %s）", p.Title, dlElapsed))
+			h.notifyHLSDL(chat, taskID, "任务已取消", fmt.Sprintf("🎬 %s（下载阶段中止，耗时 %s）", hlsdlTitleCode(p.Title), dlElapsed))
 			return
 		}
 		tail := hlsdlErrorTail(ytRes.Combined, 600)
 		log.Printf("[hlsdl %s] yt-dlp 失败 (%s): %v | output=%s", taskID, dlElapsed, err, tail)
-		detail := fmt.Sprintf("🎬 %s\n耗时：%s\n%s", p.Title, dlElapsed, err.Error())
+		detail := fmt.Sprintf("🎬 %s\n耗时：%s\n%s", hlsdlTitleCode(p.Title), dlElapsed, err.Error())
 		if tail != "" {
 			detail += "\n" + tail
 		}
@@ -988,7 +992,7 @@ func (h *Handler) runHLSDLJob(jobCtx context.Context, cancel context.CancelFunc,
 	files, totalBytes, err := collectHLSDLUploadFiles(tmpDir)
 	if err != nil || len(files) == 0 {
 		log.Printf("[hlsdl %s] 未找到有效输出文件: err=%v count=%d", taskID, err, len(files))
-		h.notifyHLSDL(chat, taskID, "下载失败：未找到有效输出文件", "🎬 "+p.Title)
+		h.notifyHLSDL(chat, taskID, "下载失败：未找到有效输出文件", "🎬 "+hlsdlTitleCode(p.Title))
 		return
 	}
 
@@ -1018,12 +1022,12 @@ func (h *Handler) runHLSDLJob(jobCtx context.Context, cancel context.CancelFunc,
 		if err != nil {
 			if mgr.isCanceled(taskID) || errors.Is(jobCtx.Err(), context.Canceled) {
 				log.Printf("[hlsdl %s] 上传已取消", taskID)
-				h.notifyHLSDL(chat, taskID, "任务已取消", fmt.Sprintf("🎬 %s（上传阶段中止）", p.Title))
+				h.notifyHLSDL(chat, taskID, "任务已取消", fmt.Sprintf("🎬 %s（上传阶段中止）", hlsdlTitleCode(p.Title)))
 				return
 			}
 			tail := hlsdlErrorTail(rcRes.Combined, 600)
 			log.Printf("[hlsdl %s] rclone move 失败: %v | output=%s", taskID, err, tail)
-			detail := fmt.Sprintf("🎬 %s\n目标：%s\n%s", p.Title, remoteDest, err.Error())
+			detail := fmt.Sprintf("🎬 %s\n目标：%s\n%s", hlsdlTitleCode(p.Title), remoteDest, err.Error())
 			if tail != "" {
 				detail += "\n" + tail
 			}
@@ -1041,7 +1045,7 @@ func (h *Handler) runHLSDLJob(jobCtx context.Context, cancel context.CancelFunc,
 	for _, f := range files {
 		names = append(names, filepath.Base(f))
 	}
-	detail := fmt.Sprintf("🎬 %s\n大小：%s（下载 %s / 上传 %s / 总计 %s）\n目标：%s/%s", p.Title, formatHLSDLSize(totalBytes), dlElapsed, upElapsed, totalElapsed, strings.TrimRight(remoteDest, "/"), strings.Join(names, ", "))
+	detail := fmt.Sprintf("🎬 %s\n大小：%s（下载 %s / 上传 %s / 总计 %s）\n目标：%s/<code>%s</code>", hlsdlTitleCode(p.Title), formatHLSDLSize(totalBytes), dlElapsed, upElapsed, totalElapsed, strings.TrimRight(remoteDest, "/"), strings.Join(names, ", "))
 	if playURL != "" {
 		detail += "\n▶️ 播放：" + playURL
 	}

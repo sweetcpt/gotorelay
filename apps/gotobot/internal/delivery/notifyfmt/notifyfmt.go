@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 )
 
 var jstZone = time.FixedZone("JST", 9*60*60)
@@ -85,8 +86,8 @@ func stageHeader(person, site string) string {
 	if tag := hashtag(person); tag != "" {
 		tags = append(tags, "#"+tag)
 	}
-	if tag := hashtag(site); tag != "" {
-		tags = append(tags, "#"+platformBadge(tag))
+	if tag := hashtag(platformBadge(strings.TrimPrefix(strings.TrimSpace(site), "#"))); tag != "" {
+		tags = append(tags, "#"+tag)
 	}
 	if len(tags) == 0 {
 		tags = append(tags, "#任务")
@@ -167,6 +168,22 @@ func hashtag(value string) string {
 	}
 	value = strings.TrimPrefix(value, "#")
 	value = strings.ReplaceAll(value, " ", "")
+	if value == "" {
+		return "任务"
+	}
+	var b strings.Builder
+	lastUnderscore := false
+	for _, r := range value {
+		switch {
+		case unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_':
+			b.WriteRune(r)
+			lastUnderscore = false
+		case !lastUnderscore:
+			b.WriteByte('_')
+			lastUnderscore = true
+		}
+	}
+	value = strings.Trim(b.String(), "_")
 	if value == "" {
 		return "任务"
 	}
