@@ -40,7 +40,7 @@ func TestStreamableHTTPEndToEnd(t *testing.T) {
 	defer session.Close()
 
 	list, err := session.ListTools(context.Background(), nil)
-	if err != nil || len(list.Tools) != 6 {
+	if err != nil || len(list.Tools) != 7 {
 		t.Fatalf("HTTP tools/list: err=%v count=%d", err, len(list.Tools))
 	}
 
@@ -128,7 +128,7 @@ func TestStatelessGatewayHTTP(t *testing.T) {
 			t.Fatalf("tools/list (%s): %d %v", auth[0], res.StatusCode, out)
 		}
 		tools, ok := out["result"].(map[string]any)["tools"].([]any)
-		if !ok || len(tools) != 6 {
+		if !ok || len(tools) != 7 {
 			t.Fatalf("registry mismatch (%s): got %d tools", auth[0], len(tools))
 		}
 	}

@@ -1,14 +1,16 @@
-# GotoRelay Agent Plugin (MCP v2 — Phase 1)
+# GotoRelay Agent Plugin (MCP v2 — Phase 2: Core + VPS Ops)
 
-默认提供 **6 个收敛后的本地只读业务工具**（`relay_overview`、`relay_tasks`、`relay_monitor`、`relay_recording`、`relay_config`、`relay_logs`）与四个可发现 Skills；显式启用 `GOTORELAY_MCP_ENABLE_ACTION_TOOLS=true` 且具备写权限后，开放第 7 个统一业务写工具 `relay_mutate`（覆盖原有 24 项受控业务动作）。Phase 1 保持**零 VPS 运维接口暴露**，默认 manifest 不注入写入或 owner 凭据。
+在 Phase 1 核心业务工具（6 读 + 1 写）基础上，Phase 2 独立扩展 **4 个受控 VPS 运维工具**：
+- 默认只读（7 工具）：Phase 1 6 个业务查询工具 + `vps_monitor`（系统/磁盘/服务健康只读监控）
+- 启用写权限后（11 工具）：`relay_mutate` + `vps_config`（白名单配置读写与敏感字段脱敏）、`vps_service`（受控服务状态/启停）、`vps_exec_safe`（受控只读/安全命令白名单执行）
 
 - 本地 stdio / HTTP Bearer 直连配置：见 `config/LOCAL-STDIO.md`
 - 读契约与工作流：`workflows/contracts.json`、`workflows/diagnostic-contract.json`、`workflows/diagnostic-runbook.md`
-- 写动作矩阵与确认门禁：`workflows/operation-matrix.md`、`workflows/action-contract.json`（个人直通模式 `mcp_owner_direct_mode` 下日常写操作一步直通，仅 `redeliver_target` 与 `cancel_task` 保留 `confirm: true` 门禁）
-- 远程 OAuth 入口：见 [OAuth gateway](oauth-gateway/README.md)（正式配置锁定 Access Token 1 小时 / Refresh Token 60 天自动续签，兼容 `@cloudflare/workers-oauth-provider@1.3.0` 上一枚刷新令牌 1 步重试宽限窗口、401/403 `WWW-Authenticate` 过期重连及 ChatGPT/Gemini 客户端）
-- 验收与门禁：`tests/acceptance.py` 与 `tests/validate_plugin.py` 在隔离数据与离线外部边界下验收 stdio / HTTP 传输，并强制门禁四项真实跨进程 E2E（`TestRealBusinessE2E`、`TestRealDiagnosticE2E`、`TestRealActionE2E`、`TestRealPythonOwnerE2E`）。
+- 写动作矩阵与确认门禁：`workflows/operation-matrix.md`、`workflows/action-contract.json`
+- 远程 OAuth 入口：见 [OAuth gateway](oauth-gateway/README.md)（7 读 / 11 全量权限白名单，Access Token 1 小时 / Refresh Token 60 天自动续签，`@cloudflare/workers-oauth-provider@1.3.0` 上一枚刷新令牌 1 步宽限窗口）
+- 验收与门禁：`tests/acceptance.py` 在完整保留 Phase 1 验收（`mcpapi`/`mcpaction`/`mcpquery/taskread` 与四项真实跨进程 E2E 门禁）基础上叠加 `./internal/server/vpsops` 验收。
 
-## 升级与回滚说明（v1 → v2 Phase 1）
+## 升级与回滚说明（Phase 1 → Phase 2）
 
-- **兼容性变化**：v1 的 56 个细粒度工具名（如 `get_task`、`prepare_operation`、`execute_operation`）已收敛为 v2 的 6 读 + 1 写工具；旧版客户端/网关需同步升级至插件 `2.0.0` 与新版 OAuth Gateway。
-- **独立回滚**：Phase 1 未触及数据库 Schema 与 VPS 运维接口，如遇异常可直接回滚 `apps/mcp` 与 OAuth Gateway Worker 版本，不影响 GotoBot 主进程与现有任务账本。
+- **兼容性变化**：在 Phase 1 6/7 工具基础上增量开放 `vps_monitor`（默认只读）与 `vps_config`/`vps_service`/`vps_exec_safe`（写权限）；未影响既有业务工具签名与任务账本。
+- **独立回滚**：Phase 2 可独立回滚至 Phase 1（关闭 VPS 路由与工具注册并恢复 6/7 OAuth 白名单），无需回退 Phase 1 核心业务工具与 OAuth 续签配置。

@@ -116,6 +116,16 @@
           "cursor": { "type": "string" }
         }
       }
+    },
+    {
+      "name": "vps_monitor",
+      "description": "Read-only VPS host health snapshot: disk usage (df -h), bounded /opt & /var directory sizes (--max-depth=2), memory/uptime, and runtime stats.",
+      "annotations": { "title": "vps_monitor", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      }
     }
   ]
 }

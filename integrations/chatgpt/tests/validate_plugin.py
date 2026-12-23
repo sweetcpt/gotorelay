@@ -147,15 +147,15 @@ def check_workflow_contracts() -> None:
     actual = load_json("workflows/tools-list.json")
     tools = {t["name"]: t for t in actual["tools"]}
     check(set(tools) == set(c["tools"]) == FROZEN_TOOLS, "actual tools/list and contract agree")
-    check(len(tools) == 6, "6 consolidated read-only v2 business tools")
+    check(len(tools) == 7, "7 consolidated read-only v2 tools (6 business + vps_monitor)")
     for name, tool in tools.items():
         info = c["tools"][name]
         check(tool["annotations"].get("readOnlyHint") is True and tool["annotations"].get("destructiveHint") is False, name + ": read-only annotations")
         check(tool["inputSchema"].get("additionalProperties") is False, name + ": strict input schema")
         check(info["upstream"].startswith("GET /api/mcp/v1/") and info["scope"].startswith("read:"), name + ": dedicated GET and scope")
     action_contract = load_json("workflows/action-contract.json")
-    check(action_contract.get("total_tools") == 7 and action_contract.get("read_tools") == 6 and action_contract.get("write_tools") == 1,
-          "action-contract 声明 Phase 1 7 工具架构 (6 读 + 1 写)")
+    check(action_contract.get("total_tools") == 11 and action_contract.get("read_tools") == 7 and action_contract.get("write_tools") == 4,
+          "action-contract 声明 11 工具架构 (7 读 + 4 写)")
     check(set(action_contract.get("confirm_required_actions", [])) == {"redeliver_target", "cancel_task"},
           "高危确认门禁覆盖 redeliver_target 与 cancel_task")
 

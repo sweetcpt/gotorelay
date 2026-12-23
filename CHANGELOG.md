@@ -6,6 +6,10 @@
 
 ## Unreleased
 
+- **MCP v2 Phase 2（独立 VPS 运维工具扩展：7 读 / 11 全量）**：
+  - **4 个受控 VPS 运维工具**：在 Phase 1 6 读 / 7 写核心业务工具之上，新增默认只读健康与磁盘/服务监控工具 `vps_monitor`，以及需写权限的受控运维工具 `vps_config`（白名单配置读写与敏感字段脱敏）、`vps_service`（受控服务状态查询与启停）、`vps_exec_safe`（只读/受控安全命令白名单执行），全量开放时合计 11 工具（7 读 + 4 写）。
+  - **独立契约、OAuth 隔离与验收叠加**：同步扩展 `workflows/` 契约、Agent Skills、OAuth Gateway 7/11 权限白名单与单测；`integrations/chatgpt/tests/acceptance.py` 在完整保留 Phase 1（`mcpapi`/`mcpaction`/`mcpquery/taskread` 与四项真实跨进程 E2E 门禁）基础上叠加 `./internal/server/vpsops` 验收。
+
 - **MCP v2 Phase 1（核心业务工具聚合、OAuth 长续签与插件 2.0.0）**：
   - **OAuth 续签与本地直连鉴权**：Cloudflare OAuth Gateway 正式配置与默认策略确定为 **Access Token 1 小时（3600s）+ Refresh Token 60 天（5184000s）自动续签**，补齐 401/403 `WWW-Authenticate` 重连提示与客户端兼容（ChatGPT / Gemini）；`apps/mcp` HTTP 鉴权同时兼容 `X-MCP-Client-Token` 与 `Authorization: Bearer <token>`，新增 Codex / Claude Code / Gemini CLI 接入配置模板。
   - **个人直通模式与 56 → 7 业务工具收敛**：新增 `mcp_owner_direct_mode` 配置，日常写操作一步直通、仅 `redeliver_target` 与 `cancel_task` 强制保留 `confirm: true` 门禁，非凭据业务字段放宽可读性、真实凭据/Cookie/Token/密码严格脱敏；原有 56 个细粒度业务工具收敛为 6 个默认只读查询工具（`relay_overview`/`relay_tasks`/`relay_monitor`/`relay_recording`/`relay_config`/`relay_logs`）+ 1 个 opt-in 统一业务写工具（`relay_mutate`）。

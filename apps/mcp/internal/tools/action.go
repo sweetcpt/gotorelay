@@ -51,6 +51,7 @@ func NewConfiguredServer(ctx context.Context, c *gotobotclient.Client) (*mcp.Ser
 		return nil, errors.New("write capability unavailable or unauthorized")
 	}
 	registerMutateTool(s, c)
+	registerVPSWriteTools(s, c)
 	return s, nil
 }
 

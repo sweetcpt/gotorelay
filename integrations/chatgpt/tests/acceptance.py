@@ -117,7 +117,7 @@ def main():
         run(["go","build","-mod=readonly","-o",binary,"./cmd/gotorelay-mcp"],adapter,env)
         env.update(MCP_FIXTURE_PYTHON=sys.executable,MCP_PYTHON_OWNER_FIXTURE=str(ROOT/"services/monitor/mcp_e2e_python_owner.py"),MCP_FIXTURE_EXE=str(fixture),MCP_ADAPTER_EXE=str(binary),MCP_SCHEMA_OUT=str(capture),MCP_ACTION_SCHEMA_OUT=str(action_capture),MCP_DIAGNOSTIC_SCHEMA_OUT=str(diagnostic_capture))
         # Targeted GotoBot MCP packages only (full GotoBot build/test is owned by the main go CI job).
-        run(["go","test","-mod=readonly","./internal/server/mcpapi","./internal/server/mcpaction","./internal/server/mcpquery/taskread","-count=1"],bot,env)
+        run(["go","test","-mod=readonly","./internal/server/mcpapi","./internal/server/mcpaction","./internal/server/mcpquery/taskread","./internal/server/vpsops","-count=1"],bot,env)
         run_adapter_tests_with_mandatory_e2e(adapter, env)
         run(["go","vet","-mod=readonly","./..."],adapter,env)
         run([sys.executable,"-c","from pathlib import Path; compile(Path('integrations/chatgpt/owner_approval.py').read_text(encoding='utf-8'),'owner_approval.py','exec')"],env=env)
@@ -129,7 +129,7 @@ def main():
                 run([validator,"-c","import sys; from pathlib import Path; from skills_ref import validate; errors=validate(Path(sys.argv[1])); print(errors); sys.exit(bool(errors))",skill],env=env)
         run([sys.executable,ROOT/"integrations/chatgpt/oauth-gateway/package_remote.py","--fixture","--endpoint","https://mcp.example.com/mcp","--output",tmp/"gotorelay-v2-fixture.zip"],env=env)
         run([sys.executable,HERE/"stdio_contract_probe.py"],env=env)
-    print("ACCEPTANCE PASS: streamlined MCP v2 phase 1 integration, auth/plugin/skill checks; temp artifacts cleaned",flush=True)
+    print("ACCEPTANCE PASS: streamlined MCP v2 integration, auth/VPS/plugin/skill checks; temp artifacts cleaned",flush=True)
 
 if __name__=="__main__":
     main()

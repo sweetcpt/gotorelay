@@ -64,7 +64,7 @@ def main():
             got=send("tools/list",{})["result"]["tools"]
             expected_names={t["name"] for t in json.loads((Path(__file__).resolve().parents[1]/"workflows/tools-list.json").read_text(encoding="utf-8"))["tools"]}
             got_names={t["name"] for t in got}
-            assert got_names==expected_names and len(got)==6, f"actual stdio tool set mismatch: {sorted(got_names)}"
+            assert got_names==expected_names and len(got)==7, f"actual stdio tool set mismatch: {sorted(got_names)}"
             for name,args,expect_err in [
                 ("relay_overview",{"view":"health"},False),
                 ("relay_tasks",{"view":"detail","task_id":"fixture-001"},False),

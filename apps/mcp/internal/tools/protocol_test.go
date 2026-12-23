@@ -55,8 +55,8 @@ func TestToolsListApprovedReadOnlyTools(t *testing.T) {
 	if err != nil {
 		t.Fatalf("tools/list failed: %v", err)
 	}
-	if len(res.Tools) != 6 {
-		t.Fatalf("expected 6 consolidated read-only tools, got %d", len(res.Tools))
+	if len(res.Tools) != 7 {
+		t.Fatalf("expected 7 consolidated read-only tools (6 business + vps_monitor), got %d", len(res.Tools))
 	}
 	want := map[string]bool{
 		"relay_overview":  false,
@@ -65,6 +65,7 @@ func TestToolsListApprovedReadOnlyTools(t *testing.T) {
 		"relay_recording": false,
 		"relay_config":    false,
 		"relay_logs":      false,
+		"vps_monitor":     false,
 	}
 	for _, tool := range res.Tools {
 		if _, ok := want[tool.Name]; !ok {

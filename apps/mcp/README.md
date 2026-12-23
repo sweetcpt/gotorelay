@@ -2,9 +2,9 @@
 
 基于官方 Go MCP SDK 构建的 GotoRelay MCP v2 适配器。上游仅连接本机 loopback 专用 `/api/mcp/v1/*` 机器 API，不回退旧管理 API 或 WebUI 会话。
 
-## 7 工具聚合架构（Phase 1）
+## 11 工具聚合架构
 
-原有 56 个细粒度业务工具已收敛为 **7 个高内聚业务工具**（默认只读模式注册 6 项；启用写权限后注册全部 7 项）：
+原有 56 个细粒度工具已收敛为 **11 个高内聚工具**（默认只读模式注册 7 项；启用写权限后注册全部 11 项）：
 
 | 类别 | 工具名 | 说明 |
 |---|---|---|
@@ -14,7 +14,11 @@
 | | `relay_recording` | SHOWROOM/Streamlink 录制器总览、房间、历史、交付状态与集成配置 |
 | | `relay_config` | 上传优先级、账号、目标、规则、路由、路由预览、通知、集成、QQ LINK、P3 录制上传配置 |
 | | `relay_logs` | 结构化诊断日志、日志源、错误汇总、最近事件、管理审计摘要与操作诊断 |
+| VPS 只读（1） | `vps_monitor` | 磁盘（`df -h`）、受限深度 `du -h --max-depth=2 /opt /var`、内存/负载与运行时统计 |
 | 统一业务写（1） | `relay_mutate` | 覆盖全部 26 个业务写动作；开启 `mcp_owner_direct_mode` 后日常动作一步直通，`redeliver_target` / `cancel_task` 强制要求 `confirm: true` |
+| VPS 运维写（3） | `vps_config` | 5 组白名单 `config.yaml` 参数查询/修改/回滚，写前校验、保留注释、自动 `.bak` 备份，严禁读写凭据字段 |
+| | `vps_service` | 白名单 systemd 服务的 `status`、`logs`（自动脱敏）与 `restart` |
+| | `vps_exec_safe` | 需显式开启 `mcp_vps_exec_safe_enabled`，无 Shell 直调白名单只读诊断命令（`sqlite3` 强制 `-readonly`） |
 
 ## 鉴权与接入
 
@@ -24,5 +28,5 @@
 
 ## 验证与验收
 
-- 本地轻量快检：`go -C apps/mcp vet -mod=readonly ./...`、`go -C apps/mcp test -mod=readonly ./internal/httpserve ./internal/tools -run "TestProtocol|TestStreamable|TestStateless|TestConsolidated|TestMutate" -count=1`、`python -B integrations/chatgpt/tests/validate_plugin.py`。
+- 本地轻量快检：`go -C apps/mcp vet -mod=readonly ./...`、`go -C apps/mcp test -mod=readonly ./internal/httpserve ./internal/tools -run "TestAll11|TestProtocol|TestStreamable|TestStateless|TestConsolidated" -count=1`、`python -B integrations/chatgpt/tests/validate_plugin.py`。
 - 完整跨进程集成与 CI 验收：`python -B integrations/chatgpt/tests/acceptance.py`（交由 GitHub 托管 Runner 执行）。
