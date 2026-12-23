@@ -34,3 +34,16 @@ func TestIndownCanonicalURLDeduplicatesVideoAndSkipsThumbnail(t *testing.T) {
 		t.Fatalf("video count = %d items=%+v", videoCount, items)
 	}
 }
+
+func TestIndownRecoversVideoPosterMediaPK(t *testing.T) {
+	const video = "https://scontent.cdninstagram.com/v/t51.2885-15/story.mp4"
+	const poster = "https://scontent.cdninstagram.com/v/t51.2885-15/4057751697969371542_n.jpg?ig_cache_key=opaque"
+	markup := "<div id=\"result\"><video poster=\"" + poster + "\"><source src=\"" + video + "\"></video></div>"
+	items := ParseIndownHTML(markup)
+	if len(items) != 1 || items[0].Kind != "video" {
+		t.Fatalf("unexpected items: %+v", items)
+	}
+	if items[0].MediaPK != "4057751697969371542" {
+		t.Fatalf("poster media_pk not recovered: %q", items[0].MediaPK)
+	}
+}

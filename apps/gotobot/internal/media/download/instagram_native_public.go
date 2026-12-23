@@ -12,8 +12,20 @@ import (
 	"gotobot/internal/scheduler/tasks"
 )
 
+// isCookieFreePublicInstagram reports whether a task carries a publicly,
+// cookie-free resolvable Instagram URL that the native resolver can handle
+// without any session (and without an MCP scope or producer).
+func isCookieFreePublicInstagram(task tasks.Task, rawURL string) bool {
+	return task.Kind == tasks.KindGet && !task.MCPScoped && task.ProducerID != site.MCPMediaProducer && instagrammedia.ThirdPartyDownloadURL(rawURL) != ""
+}
+
+// useNativePublicInstagram reports whether the authenticated manual Telegram
+// /get public Instagram download must use the cookie-free native resolver.
+// Non-manual tasks with a publicly resolvable URL are also routed to the native
+// resolver by downloadURL, but only when no shared pool manifest is configured
+// (fixed single-cookie mode), so the shared pool keeps owning pooled downloads.
 func useNativePublicInstagram(task tasks.Task, rawURL string) bool {
-	return task.TelegramPublicInstagram && task.Kind == tasks.KindGet && !task.MCPScoped && task.ProducerID != site.MCPMediaProducer && instagrammedia.ThirdPartyDownloadURL(rawURL) != ""
+	return task.TelegramPublicInstagram && isCookieFreePublicInstagram(task, rawURL)
 }
 
 func (d *Downloader) runNativePublicInstagram(ctx context.Context, rawURL string, task tasks.Task) (Result, error) {

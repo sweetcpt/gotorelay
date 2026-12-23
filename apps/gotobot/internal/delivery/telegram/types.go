@@ -7,6 +7,7 @@ type UserRef struct {
 }
 
 type IncomingMessage struct {
+	ID    int
 	Text  string
 	Chat  tasks.Target
 	From  tasks.Target

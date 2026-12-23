@@ -181,6 +181,7 @@ func main() {
 	mtprotoClient := telegram.NewClientWithPeerCache(cfg, commandHandler, runtimeStore)
 	commandHandler.SetResolver(mtprotoClient)
 	commandHandler.SetNotifier(mtprotoClient)
+	commandHandler.SetReactor(mtprotoClient)
 	taskWorker := worker.New(taskQueue, downloader, mtprotoClient, recentStore, taskLedger, cfg.ProtectContent, cfg.FFmpegPath, cfg.MaxUploadSizeMB, cfg.MaxDownloadRetries, cfg.RetryDelay)
 	taskWorker.SetUploadPriority(priorities.Upload)
 	var notificationPeople *ops.SourcesTargetsStore

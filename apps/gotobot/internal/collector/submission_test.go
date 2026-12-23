@@ -102,7 +102,8 @@ func TestSocialSubmitterFormatsInstagramStoryAndXCaption(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantIG := "#天野香乃愛\n2026-12-13 22:58:20 JST\n\n#ins快拍"
+	wantIG := "#天野香乃愛 #INS · <a href=\"https://www.instagram.com/stories/amano_konoa__/DhK7r_2mfBt-1/\">原链接</a>\n" +
+		"2026-12-13 22:58:20 JST\n\n#tgbot #ins快拍"
 	if rec.Task.Text != wantIG {
 		t.Fatalf("IG story text = %q, want %q", rec.Task.Text, wantIG)
 	}
@@ -116,7 +117,8 @@ func TestSocialSubmitterFormatsInstagramStoryAndXCaption(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantX := "#天野香乃愛\n2026-12-13 22:58:20 JST\n\nありがとうございました！\n\n#X"
+	wantX := "#天野香乃愛 #X · <a href=\"https://x.com/amano_konoa/status/999\">原链接</a>\n" +
+		"2026-12-13 22:58:20 JST\n\n<blockquote expandable>ありがとうございました！</blockquote>\n\n#tgbot #x动态"
 	if recX.Task.Text != wantX {
 		t.Fatalf("X text = %q, want %q", recX.Task.Text, wantX)
 	}

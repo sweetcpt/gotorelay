@@ -21,6 +21,8 @@ import (
 	gotdtelegram "github.com/gotd/td/telegram"
 	"github.com/gotd/td/telegram/dcs"
 	"github.com/gotd/td/telegram/message"
+	"github.com/gotd/td/telegram/message/entity"
+	gotdhtml "github.com/gotd/td/telegram/message/html"
 	"github.com/gotd/td/telegram/message/styling"
 	"github.com/gotd/td/telegram/uploader"
 	"github.com/gotd/td/tg"
@@ -492,8 +494,103 @@ func prepareReplayMedia(ctx context.Context, ffmpegPath, path string) (string, f
 	return mediaPath, cleanup, mediaPath != path, nil
 }
 
+// looksLikeHTMLCaption reports whether a caption carries the shared social HTML
+// markup (an inline link or an expandable blockquote). Plain status/progress
+// captions never contain these and keep the plain styling path.
+func looksLikeHTMLCaption(caption string) bool {
+	return strings.Contains(caption, "<blockquote") || strings.Contains(caption, "<a href=")
+}
+
+// captionTextOptions renders a social HTML caption into Telegram entities via
+// gotd's Bot-API HTML parser, or falls back to plain text for ordinary captions.
+func captionTextOptions(caption string) []styling.StyledTextOption {
+	if strings.TrimSpace(caption) == "" {
+		return nil
+	}
+	if looksLikeHTMLCaption(caption) {
+		return []styling.StyledTextOption{styling.Custom(func(eb *entity.Builder) error {
+			return gotdhtml.HTML(strings.NewReader(caption), eb, gotdhtml.Options{})
+		})}
+	}
+	return []styling.StyledTextOption{styling.Plain(caption)}
+}
+
+// styledCaptionContent renders a caption string (HTML or plain) into a plain
+// message body and Telegram entities for low-level send requests.
+func styledCaptionContent(caption string) (string, []tg.MessageEntityClass, error) {
+	opts := captionTextOptions(caption)
+	if len(opts) == 0 {
+		return "", nil, nil
+	}
+	tb := entity.Builder{}
+	if err := styling.Perform(&tb, opts...); err != nil {
+		return "", nil, err
+	}
+	plain, entities := tb.Complete()
+	return plain, entities, nil
+}
+
+// SendReaction adds or replaces this account's reaction on a message. Callers
+// treat failures as non-fatal (cosmetic progress feedback only).
+func (c *Client) SendReaction(ctx context.Context, target tasks.Target, msgID int, emoji string) error {
+	peer, err := c.resolvePeer(ctx, target)
+	if err != nil {
+		return err
+	}
+	api := c.currentAPI()
+	if api == nil {
+		return ErrSenderNotReady
+	}
+	_, err = api.MessagesSendReaction(ctx, &tg.MessagesSendReactionRequest{
+		Peer:     peer,
+		MsgID:    msgID,
+		Reaction: []tg.ReactionClass{&tg.ReactionEmoji{Emoticon: emoji}},
+	})
+	return ClassifyPublishError(err)
+}
+
+// newSingleMediaRequest builds a photo/video send request with the caption shown
+// above the media (InvertMedia / show_caption_above_media).
+func newSingleMediaRequest(peer tg.InputPeerClass, media tg.InputMediaClass, caption string, protectContent bool) (*tg.MessagesSendMediaRequest, error) {
+	plain, entities, err := styledCaptionContent(caption)
+	if err != nil {
+		return nil, err
+	}
+	request := &tg.MessagesSendMediaRequest{
+		Peer:     peer,
+		Media:    media,
+		Message:  plain,
+		Entities: entities,
+		RandomID: time.Now().UnixNano(),
+	}
+	request.InvertMedia = true
+	if protectContent {
+		request.Noforwards = true
+	}
+	return request, nil
+}
+
+// sendMediaWithCaption sends one uploaded photo/video with the caption shown
+// above the media; documents and archives never use this path.
+func (c *Client) sendMediaWithCaption(ctx context.Context, target tasks.Target, peer tg.InputPeerClass, media tg.InputMediaClass, caption string, protectContent bool) error {
+	request, err := newSingleMediaRequest(peer, media, caption, protectContent)
+	if err != nil {
+		return err
+	}
+	if err := c.paceTarget(ctx, target); err != nil {
+		return err
+	}
+	api := c.currentAPI()
+	if api == nil {
+		return ErrSenderNotReady
+	}
+	_, err = api.MessagesSendMedia(ctx, request)
+	return ClassifyPublishError(err)
+}
+
 // SendReplayMedia keeps supported images and videos as Telegram media so the
-// client can render a preview, while still attaching the replay caption.
+// client can render a preview, while still attaching the replay caption. Photo
+// and video captions are shown above the media (InvertMedia) by default.
 func (c *Client) SendReplayMedia(ctx context.Context, target tasks.Target, path, caption string, protectContent bool) error {
 	c.mu.RLock()
 	sender := c.sender
@@ -519,31 +616,37 @@ func (c *Client) SendReplayMedia(ctx context.Context, target tasks.Target, path,
 	if err != nil {
 		return err
 	}
-	captionOptions := []styling.StyledTextOption{}
-	if caption != "" {
-		captionOptions = append(captionOptions, styling.Plain(caption))
-	}
 
-	var media message.MediaOption
-	switch ext := strings.ToLower(filepath.Ext(mediaPath)); ext {
+	ext := strings.ToLower(filepath.Ext(mediaPath))
+	switch ext {
 	case ".jpg", ".jpeg", ".png", ".webp":
-		media = message.UploadedPhoto(f, captionOptions...)
+		return c.sendMediaWithCaption(ctx, target, peer, &tg.InputMediaUploadedPhoto{File: f}, caption, protectContent)
 	case ".mp4", ".mkv", ".mov", ".webm":
-		doc := message.UploadedDocument(f, captionOptions...).Filename(filepath.Base(path))
-		if ext == ".mp4" || ext == ".mov" {
-			doc = doc.MIME("video/mp4")
+		media := &tg.InputMediaUploadedDocument{
+			File:     f,
+			MimeType: "video/mp4",
+			Attributes: []tg.DocumentAttributeClass{
+				&tg.DocumentAttributeFilename{FileName: filepath.Base(path)},
+			},
 		}
+		videoAttr := &tg.DocumentAttributeVideo{SupportsStreaming: true}
+		if w, h, dur, probeErr := c.probeVideoInfo(path); probeErr == nil {
+			videoAttr.W, videoAttr.H, videoAttr.Duration = w, h, dur
+		}
+		media.Attributes = append(media.Attributes, videoAttr)
 		if thumbPath, thumbCleanup, thumbErr := c.extractVideoThumb(ctx, path); thumbErr == nil {
 			defer thumbCleanup()
 			if thumbInput, uploadErr := c.uploadFile(ctx, api, thumbPath); uploadErr == nil {
-				doc = doc.Thumb(thumbInput)
+				media.Thumb = thumbInput
 			}
 		}
-		video := doc.Video()
-		if w, h, dur, probeErr := c.probeVideoInfo(path); probeErr == nil {
-			video = video.Resolution(w, h).Duration(time.Duration(dur * float64(time.Second)))
-		}
-		media = video.SupportsStreaming()
+		return c.sendMediaWithCaption(ctx, target, peer, media, caption, protectContent)
+	}
+
+	// Non photo/video media keeps the previewable builder path (no inversion).
+	captionOptions := captionTextOptions(caption)
+	var media message.MediaOption
+	switch ext {
 	case ".mp3", ".m4a", ".ogg", ".wav":
 		media = message.Audio(f, captionOptions...)
 	case ".gif":
@@ -551,7 +654,6 @@ func (c *Client) SendReplayMedia(ctx context.Context, target tasks.Target, path,
 	default:
 		media = message.File(f, captionOptions...).Filename(filepath.Base(path))
 	}
-
 	if err := c.paceTarget(ctx, target); err != nil {
 		return err
 	}
@@ -594,8 +696,8 @@ func (c *Client) sendDocument(ctx context.Context, target tasks.Target, path, ca
 	}
 
 	var m = message.File(f)
-	if caption != "" {
-		m = message.File(f, styling.Plain(caption))
+	if opts := captionTextOptions(caption); len(opts) > 0 {
+		m = message.File(f, opts...)
 	}
 	if err := c.paceTarget(ctx, target); err != nil {
 		return err
@@ -622,63 +724,88 @@ func (c *Client) SendMediaGroupWithCaption(ctx context.Context, target tasks.Tar
 
 func (c *Client) sendMediaGroup(ctx context.Context, target tasks.Target, paths []string, caption string, protectContent bool) error {
 	c.mu.RLock()
-	sender := c.sender
 	api := c.api
 	c.mu.RUnlock()
 
-	if sender == nil || api == nil {
+	if api == nil {
 		return errors.New("telegram sender is not ready")
 	}
 	peer, err := c.resolvePeer(ctx, target)
 	if err != nil {
 		return err
 	}
-
-	var multi []message.MultiMediaOption
-	for index, p := range paths {
+	medias := make([]tg.InputMediaClass, 0, len(paths))
+	for _, p := range paths {
 		f, err := c.uploadFile(ctx, api, p)
 		if err != nil {
 			return fmt.Errorf("upload %s: %w", p, err)
 		}
-
-		ext := strings.ToLower(filepath.Ext(p))
-		var captionOptions []styling.StyledTextOption
-		if index == 0 && strings.TrimSpace(caption) != "" {
-			captionOptions = append(captionOptions, styling.Plain(caption))
-		}
-		switch ext {
-		case ".mp4", ".mkv", ".mov", ".webm":
-			vb := message.Video(f, captionOptions...)
-			if w, h, dur, err := c.probeVideoInfo(p); err == nil {
-				vb = vb.Resolution(w, h).Duration(time.Duration(dur * float64(time.Second)))
-			}
-			multi = append(multi, vb.SupportsStreaming())
-		case ".jpg", ".jpeg", ".png", ".webp":
-			multi = append(multi, message.UploadedPhoto(f, captionOptions...))
-		case ".mp3", ".m4a", ".ogg", ".wav":
-			multi = append(multi, message.Audio(f, captionOptions...))
-		default:
-			multi = append(multi, message.Video(f, captionOptions...)) // Fallback to Video for unknown types in albums
-		}
+		medias = append(medias, buildAlbumInputMedia(f, p))
 	}
-
-	if len(multi) == 0 {
+	request, err := buildAlbumRequest(peer, medias, caption, protectContent, time.Now().UnixNano())
+	if err != nil {
+		return err
+	}
+	if len(request.MultiMedia) == 0 {
 		return nil
 	}
-
 	if err := c.paceTarget(ctx, target); err != nil {
 		return err
 	}
-	rb := sender.To(peer)
-	if protectContent {
-		_, err = rb.NoForwards().Album(ctx, multi[0], multi[1:]...)
-	} else {
-		_, err = rb.Album(ctx, multi[0], multi[1:]...)
-	}
+	_, err = api.MessagesSendMultiMedia(ctx, request)
 	if err != nil && isAlbumCompatibilityError(err) {
 		return NewRecoverableAlbumError(err)
 	}
 	return ClassifyPublishError(err)
+}
+
+// buildAlbumRequest builds a multi-media (album) request whose group caption is
+// shown above the album (InvertMedia/show_caption_above_media) on the first item.
+func buildAlbumRequest(peer tg.InputPeerClass, medias []tg.InputMediaClass, caption string, protectContent bool, baseID int64) (*tg.MessagesSendMultiMediaRequest, error) {
+	plain, entities, err := styledCaptionContent(caption)
+	if err != nil {
+		return nil, err
+	}
+	multi := make([]tg.InputSingleMedia, 0, len(medias))
+	for index, media := range medias {
+		item := tg.InputSingleMedia{Media: media, RandomID: baseID + int64(index)}
+		if index == 0 {
+			item.Message = plain
+			item.Entities = entities
+		}
+		multi = append(multi, item)
+	}
+	request := &tg.MessagesSendMultiMediaRequest{Peer: peer, MultiMedia: multi}
+	request.InvertMedia = true
+	if protectContent {
+		request.Noforwards = true
+	}
+	return request, nil
+}
+
+// buildAlbumInputMedia builds the low-level album item for a path. Photo and
+// video stay inline media so the group caption inverts above the album.
+func buildAlbumInputMedia(f tg.InputFileClass, path string) tg.InputMediaClass {
+	ext := strings.ToLower(filepath.Ext(path))
+	switch ext {
+	case ".jpg", ".jpeg", ".png", ".webp":
+		return &tg.InputMediaUploadedPhoto{File: f}
+	case ".mp4", ".mkv", ".mov", ".webm":
+		return &tg.InputMediaUploadedDocument{
+			File:     f,
+			MimeType: "video/mp4",
+			Attributes: []tg.DocumentAttributeClass{
+				&tg.DocumentAttributeFilename{FileName: filepath.Base(path)},
+				&tg.DocumentAttributeVideo{SupportsStreaming: true},
+			},
+		}
+	default:
+		return &tg.InputMediaUploadedDocument{
+			File:       f,
+			ForceFile:  true,
+			Attributes: []tg.DocumentAttributeClass{&tg.DocumentAttributeFilename{FileName: filepath.Base(path)}},
+		}
+	}
 }
 
 // RecoverableAlbumError marks an error from the final Telegram album RPC for
@@ -732,6 +859,7 @@ func (c *Client) handleNewMessage(ctx context.Context, entities tg.Entities, upd
 
 	from := targetFromMessageSender(entities, msg)
 	incoming := IncomingMessage{
+		ID:   msg.ID,
 		Text: strings.TrimSpace(msg.Message),
 		Chat: targetFromPeer(entities, msg.PeerID),
 		From: from,
@@ -785,7 +913,11 @@ func (c *Client) SendMTProtoText(ctx context.Context, target tasks.Target, text 
 	if target.IsSelf {
 		builder = sender.Self()
 	}
-	_, err = builder.StyledText(ctx, styledTextOptions(text)...)
+	opts := styledTextOptions(text)
+	if looksLikeHTMLCaption(text) {
+		opts = captionTextOptions(text)
+	}
+	_, err = builder.StyledText(ctx, opts...)
 	return ClassifyPublishError(err)
 }
 

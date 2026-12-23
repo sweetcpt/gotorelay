@@ -405,13 +405,21 @@ class MonitorSafetyTests(unittest.TestCase):
     def test_social_caption_template(self):
         item = {"kind": "story", "description": "内容", "published_at": "2026-11-20T08:47:47+00:00"}
         self.assertEqual(monitor.instagram_caption("示例成员13", item),
-                         "#示例成员13\n2026-11-20 17:47:47 JST\n\n内容\n\n#ins快拍")
+                         "#示例成员13 #INS\n2026-11-20 17:47:47 JST\n\n"
+                         "<blockquote expandable>内容</blockquote>\n\n#tgbot #ins快拍")
         self.assertEqual(monitor.social_caption("示例成员13", "", "内容", "X"),
-                         "#示例成员13\n发布时间未知\n\n内容\n\n#X")
+                         "#示例成员13 #X\n\n<blockquote expandable>内容</blockquote>\n\n#tgbot #x动态")
         tweet_id = str((int(datetime(2026, 11, 20, 8, 47, 47, tzinfo=timezone.utc).timestamp() * 1000) - 1288834974657) << 22)
         self.assertEqual(monitor.social_caption("示例成员13", monitor.x_published_at(tweet_id), "内容", "X"),
-                         "#示例成员13\n2026-11-20 17:47:47 JST\n\n内容\n\n#X")
+                         "#示例成员13 #X\n2026-11-20 17:47:47 JST\n\n"
+                         "<blockquote expandable>内容</blockquote>\n\n#tgbot #x动态")
         self.assertEqual(monitor.x_published_at("20"), "")
+
+    def test_story_active_window_guard(self):
+        now = datetime(2026, 12, 23, 1, 0, 0, tzinfo=timezone.utc)
+        self.assertTrue(monitor._story_published_at_ok(""))
+        self.assertTrue(monitor._story_published_at_ok("2026-12-23T00:00:00+00:00", now=now))
+        self.assertFalse(monitor._story_published_at_ok("2026-12-01T00:00:00+00:00", now=now))
 
     def test_instagram_gallery_parser_keeps_full_carousel_and_dedupes_reel(self):
         raw = json.dumps([

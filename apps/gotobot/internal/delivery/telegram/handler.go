@@ -36,6 +36,12 @@ type UsernameResolver interface {
 	ResolveUsername(ctx context.Context, username string) (tasks.Target, error)
 }
 
+// Reactor updates the 👀/👍/😢 reaction on the originating chat message.
+// Optional and best-effort: a nil reactor disables reaction feedback.
+type Reactor interface {
+	SendReaction(ctx context.Context, chat tasks.Target, msgID int, emoji string) error
+}
+
 type Handler struct {
 	cfg          config.Config
 	queue        *queue.Queue
@@ -47,6 +53,7 @@ type Handler struct {
 	resolver     UsernameResolver
 	planner      tasks.Planner
 	submitter    taskqueue.Submitter
+	reactor      Reactor
 	notifier     Notifier
 	lifecycleCtx context.Context
 	hlsdlOnce    sync.Once
@@ -69,6 +76,22 @@ func (h *Handler) SetNotifier(notifier Notifier) {
 
 func (h *Handler) SetLifecycleContext(ctx context.Context) {
 	h.lifecycleCtx = ctx
+}
+
+// SetReactor installs the best-effort message-reaction transport.
+func (h *Handler) SetReactor(reactor Reactor) {
+	h.reactor = reactor
+}
+
+// react applies a reaction to the originating message; any failure is logged and
+// ignored so it can never block task submission.
+func (h *Handler) react(ctx context.Context, chat tasks.Target, msgID int, emoji string) {
+	if h.reactor == nil || msgID == 0 || chat.Empty() {
+		return
+	}
+	if err := h.reactor.SendReaction(ctx, chat, msgID, emoji); err != nil {
+		log.Printf("[reaction] %s on message %d skipped (ignored): %v", emoji, msgID, err)
+	}
 }
 
 func NewHandler(cfg config.Config, q *queue.Queue, authz *security.Service, whitelist WhitelistWriter, recent RecentLister, ledger *tasks.Ledger, runtimeCfg *state.RuntimeConfigStore, resolver UsernameResolver) *Handler {
@@ -98,7 +121,7 @@ func (h *Handler) HandleMessage(ctx context.Context, msg IncomingMessage) (strin
 	if isHLSDLPastedPayload(text) {
 		return h.handleHLSDLPayload(ctx, msg.Chat, msg.From.ID, text)
 	}
-	return h.enqueueGet(ctx, msg.Chat, msg.From.ID, text)
+	return h.enqueueGet(ctx, msg.Chat, msg.From.ID, text, msg.ID)
 }
 
 func (h *Handler) handleCommand(ctx context.Context, msg IncomingMessage, text string) (string, error) {
@@ -123,12 +146,12 @@ func (h *Handler) handleCommand(ctx context.Context, msg IncomingMessage, text s
 			if len(args) != 2 || instagram.ThirdPartyDownloadURL(args[1]) == "" {
 				return "用法: /get <Instagram 帖子/Reel/Story/Highlight 链接>（已默认走第三方解析）", nil
 			}
-			return h.enqueueGetWithMode(ctx, msg.Chat, msg.From.ID, instagram.ThirdPartyDownloadURL(args[1]), true)
+			return h.enqueueGetWithMode(ctx, msg.Chat, msg.From.ID, instagram.ThirdPartyDownloadURL(args[1]), true, msg.ID)
 		}
 		if len(args) == 0 {
 			return "用法: /get <url>", nil
 		}
-		return h.enqueueGet(ctx, msg.Chat, msg.From.ID, strings.Join(args, " "))
+		return h.enqueueGet(ctx, msg.Chat, msg.From.ID, strings.Join(args, " "), msg.ID)
 	case "/tag":
 		if !h.auth.IsAllowed(msg.From.ID) {
 			return fmt.Sprintf("你没有权限使用这个命令\n你的 user_id: %d", msg.From.ID), nil
@@ -164,15 +187,22 @@ func (h *Handler) handleCommand(ctx context.Context, msg IncomingMessage, text s
 	}
 }
 
-func (h *Handler) enqueueGet(ctx context.Context, chat tasks.Target, userID int64, rawURL string) (string, error) {
-	return h.enqueueGetWithMode(ctx, chat, userID, rawURL, false)
+func (h *Handler) enqueueGet(ctx context.Context, chat tasks.Target, userID int64, rawURL string, msgID ...int) (string, error) {
+	id := 0
+	if len(msgID) > 0 {
+		id = msgID[0]
+	}
+	return h.enqueueGetWithMode(ctx, chat, userID, rawURL, false, id)
 }
 
-func (h *Handler) enqueueGetWithMode(ctx context.Context, chat tasks.Target, userID int64, rawURL string, publicInstagram bool) (string, error) {
+func (h *Handler) enqueueGetWithMode(ctx context.Context, chat tasks.Target, userID int64, rawURL string, publicInstagram bool, msgID int) (string, error) {
 	normalizedURL, err := site.NormalizeMediaURL(rawURL)
 	if err != nil {
 		return "仅支持 http/https 链接，请检查 URL", nil
 	}
+	// Acknowledge the manual link message immediately; the worker later updates
+	// this same reaction to 👍 on success or 😢 on failure.
+	h.react(ctx, chat, msgID, "👀")
 	if canonicalIG := instagram.ThirdPartyDownloadURL(normalizedURL); canonicalIG != "" {
 		normalizedURL = canonicalIG
 		publicInstagram = true
@@ -194,6 +224,8 @@ func (h *Handler) enqueueGetWithMode(ctx context.Context, chat tasks.Target, use
 		return "", err
 	}
 	task = planned
+	task.OriginReactionTarget = chat
+	task.OriginReactionMsgID = msgID
 	if h.submitter != nil {
 		existingRecord, existing, err := h.submitter.Submit(ctx, tasks.RecordForTask(task, "telegram", true))
 		if err != nil {
