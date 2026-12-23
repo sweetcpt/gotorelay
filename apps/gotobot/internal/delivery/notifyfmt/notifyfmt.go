@@ -183,8 +183,8 @@ func hashtag(value string) string {
 			lastUnderscore = true
 		}
 	}
-	value = strings.Trim(b.String(), "_")
-	if value == "" {
+	value = b.String()
+	if strings.Trim(value, "_") == "" {
 		return "任务"
 	}
 	return value
