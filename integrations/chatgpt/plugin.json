@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "gotorelay",
-  "version": "1.1.0",
-  "description": "GotoRelay 本地 AI 集成：默认 42 项独立鉴权只读查询，四个 Skills；可另行启用受控本地操作。未注册远程 Host。",
+  "version": "2.0.0",
+  "description": "GotoRelay MCP v2 集成：聚合 7 项核心业务工具（6 项只读查询 + 1 项统一写操作 relay_mutate），适配 SQLite 运行时与个人直通模式，含四个 Agent Skills。",
   "author": {
     "name": "GotoRelay"
   },
@@ -17,8 +17,8 @@
     "com.openai": {
       "interface": {
         "displayName": "GotoRelay",
-        "shortDescription": "查询 GotoRelay 任务、监控、录制与配置",
-        "longDescription": "受控 MCP 查询任务、媒体、交付证据、人物、采集、录制、配置和运行状态。默认只读；可独立启用本地批准操作，不开放通用写入或生产凭据。Host 安装尚未验证。",
+        "shortDescription": "查询与操作 GotoRelay 任务、监控、录制与配置",
+        "longDescription": "GotoRelay MCP v2：聚合 6 项业务只读查询与 1 项统一写操作（relay_mutate，高危动作 redeliver_target/cancel_task 强制 confirm: true 门禁）。适配 SQLite 运行时与脱敏边界，不暴露原始凭据或 Cookie。",
         "developerName": "GotoRelay",
         "category": "Productivity",
         "capabilities": [

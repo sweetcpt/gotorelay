@@ -3,9 +3,9 @@ import baseline from "../workflows/tools-list.json";
 import diagnostic from "../workflows/diagnostic-contract.json";
 
 const READ = "mcp:read", WRITE = "mcp:write";
-const READ_TOOLS = new Set([...baseline.tools.map(t => t.name), ...Object.keys(diagnostic.tools),
-  "list_action_capabilities", "preview_operation", "get_operation", "list_operations"]);
-const WRITE_TOOLS = new Set(["prepare_operation", "execute_operation"]);
+const READ_TOOLS = new Set([...baseline.tools.map(t => t.name), ...(diagnostic.tools ? Object.keys(diagnostic.tools) : []),
+  "relay_overview", "relay_tasks", "relay_monitor", "relay_recording", "relay_config", "relay_logs"]);
+const WRITE_TOOLS = new Set(["relay_mutate"]);
 const METHODS = new Set(["initialize", "notifications/initialized", "server/discover", "ping", "tools/list", "tools/call"]);
 const LIMIT = 1024 * 1024;
 const text = (message, status = 400) => new Response(message, {status, headers: {"Cache-Control":"no-store", "Content-Type":"text/plain; charset=utf-8"}});
@@ -58,9 +58,23 @@ function validate(env) {
     throw new Error("invalid ChatGPT callback");
   if (!["false","true"].includes(env.REMOTE_WRITE_ENABLED)) throw new Error("explicit write mode required");
   if (env.GEMINI_OAUTH_ENABLED !== undefined && !["false", "true"].includes(env.GEMINI_OAUTH_ENABLED)) throw new Error("invalid Gemini mode");
-  const accessTokenTTL = parseTTL(env.ACCESS_TOKEN_TTL, 900, 60, 86400);
-  const refreshTokenTTL = parseTTL(env.REFRESH_TOKEN_TTL, 86400, 300, 2592000);
+  const accessTokenTTL = parseTTL(env.ACCESS_TOKEN_TTL, 3600, 60, 2592000);
+  const refreshTokenTTL = parseTTL(env.REFRESH_TOKEN_TTL, 5184000, 300, 5184000);
   return { publicUrl, accessTokenTTL, refreshTokenTTL };
+}
+function resourceMetadataURL(publicMcpUrl) {
+  return new URL("/.well-known/oauth-protected-resource/mcp", publicMcpUrl).href;
+}
+function authErrorResponse(status, wwwAuth, message, id = null) {
+  return Response.json({
+    jsonrpc: "2.0",
+    id,
+    error: { code: status === 401 ? -32001 : -32003, message },
+    _meta: { "mcp/www_authenticate": [wwwAuth] }
+  }, {
+    status,
+    headers: { "Cache-Control": "no-store", "WWW-Authenticate": wwwAuth }
+  });
 }
 function requestPolicy(req, env) {
   return req.resource === env.PUBLIC_MCP_URL && isAllowedRedirectUri(req.redirectUri, env) &&
@@ -178,7 +192,8 @@ const apiHandler = {
       const name = msg.params?.name;
       if (!READ_TOOLS.has(name) && !WRITE_TOOLS.has(name)) return text("Unknown tool",403);
       if (WRITE_TOOLS.has(name) && (!writeEnabled(env) || !scopes.includes(WRITE))) {
-        return new Response("Insufficient scope",{status:403,headers:{"Cache-Control":"no-store","WWW-Authenticate":'Bearer error="insufficient_scope", scope="mcp:read mcp:write", resource_metadata="'+new URL("/.well-known/oauth-protected-resource/mcp",env.PUBLIC_MCP_URL).href+'"'}});
+        const wwwAuth = 'Bearer error="insufficient_scope", scope="mcp:read mcp:write", resource_metadata="' + resourceMetadataURL(env.PUBLIC_MCP_URL) + '"';
+        return authErrorResponse(403, wwwAuth, "Insufficient scope; reconnect with write permission.", msg.id ?? null);
       }
     }
     // Rebuild headers; never pass OAuth, user-controlled upstream identity, cookies or session IDs.
@@ -222,6 +237,16 @@ export default {
       clientRegistrationCallback:({clientMetadata:m}) => Array.isArray(m.redirect_uris) && m.redirect_uris.length >= 1 && m.redirect_uris.length <= 10 && m.redirect_uris.every(u => typeof u === "string" && isAllowedRedirectUri(u, env)) ? undefined : {description:"Unapproved callback"},
       tokenExchangeCallback:({userId,scope}) => { if (!allowed(env,userId) || (!writeEnabled(env)&&scope.includes(WRITE))) throw new OAuthError("invalid_grant"); }
     });
-    return provider.fetch(req,env,ctx);
+    const res = await provider.fetch(req,env,ctx);
+    if (new URL(req.url).pathname === "/mcp" && res.status === 401) {
+      const resourceMeta = resourceMetadataURL(url);
+      const scopeStr = writeEnabled(env) ? `${READ} ${WRITE}` : READ;
+      let wwwAuth = res.headers.get("WWW-Authenticate") || `Bearer error="invalid_token", scope="${scopeStr}", resource_metadata="${resourceMeta}"`;
+      if (!wwwAuth.includes("resource_metadata=")) {
+        wwwAuth += `, resource_metadata="${resourceMeta}"`;
+      }
+      return authErrorResponse(401, wwwAuth, "Authentication required; reconnect OAuth.");
+    }
+    return res;
   }
 };

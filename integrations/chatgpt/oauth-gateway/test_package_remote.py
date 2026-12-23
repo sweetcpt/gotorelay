@@ -26,7 +26,7 @@ class PackageTest(unittest.TestCase):
                 self.assertIsNone(z.testzip())
                 self.assertEqual(len(z.namelist()), len(set(z.namelist())))
                 plugin, mcp = (json.loads(z.read(n)) for n in ("plugin.json", "mcp.json"))
-                self.assertEqual(plugin["version"], "1.1.0")
+                self.assertEqual(plugin["version"], "2.0.0")
                 self.assertEqual(set(mcp["mcpServers"]), {"gotorelay"})
                 server = mcp["mcpServers"]["gotorelay"]
                 self.assertEqual(server.pop("extensions"), {"com.openai": {"auth": {

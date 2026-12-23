@@ -141,8 +141,8 @@ func TestRealPythonOwnerE2E(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			if len(list.Tools) != 51 {
-				t.Fatalf("registry length=%d", len(list.Tools))
+			if len(list.Tools) != 7 {
+				t.Fatalf("registry length=%d want=7", len(list.Tools))
 			}
 			for _, tool := range list.Tools {
 				if strings.Contains(tool.Name, "approve") || strings.Contains(tool.Name, "shell") {
@@ -184,7 +184,7 @@ func TestRealPythonOwnerE2E(t *testing.T) {
 				return d
 			}
 
-			caps := call("list_action_capabilities", nil, false)
+			caps := call("relay_mutate", map[string]any{"mode": "capabilities"}, false)
 			actions := make(map[string]bool)
 			for _, entry := range caps["actions"].([]any) {
 				actions[entry.(map[string]any)["action"].(string)] = true
@@ -192,7 +192,7 @@ func TestRealPythonOwnerE2E(t *testing.T) {
 			if len(actions) != 26 || !actions["run_collector"] {
 				t.Fatalf("unexpected action capabilities: count=%d", len(actions))
 			}
-			sourcePage := call("list_sources", nil, false)
+			sourcePage := call("relay_monitor", map[string]any{"view": "sources"}, false)
 			aliases := map[string]string{}
 			for _, x := range sourcePage["items"].([]any) {
 				row := x.(map[string]any)
@@ -211,23 +211,25 @@ func TestRealPythonOwnerE2E(t *testing.T) {
 				{"Python YT", "youtube", "UCabcdefghijklmno1234567", "abcdefghijk", ""},
 			}
 			for i, v := range specs {
-				req := map[string]any{"action": "run_collector", "object": aliases[v.name]}
+				previewArgs := map[string]any{"mode": "preview", "action": "run_collector", "object": aliases[v.name]}
+				prepArgs := map[string]any{"mode": "prepare", "action": "run_collector", "object": aliases[v.name], "idempotency_key": fmt.Sprintf("python-e2e-%d", i)}
 				if v.stream != "" {
-					req["related"] = v.stream
+					previewArgs["related"] = v.stream
+					prepArgs["related"] = v.stream
 				}
-				p := call("preview_operation", req, false)
+				p := call("relay_mutate", previewArgs, false)
 				if !strings.Contains(fmt.Sprint(p["effect"]), "Python monitor") {
 					t.Fatalf("not Python owner: %v", p)
 				}
-				in := map[string]any{"request": req, "idempotency_key": fmt.Sprintf("python-e2e-%d", i)}
-				op := call("prepare_operation", in, false)
+				op := call("relay_mutate", prepArgs, false)
 				id, digest := op["operation_id"], op["plan_digest"]
-				args := map[string]any{"operation_id": id, "plan_digest": digest}
-				direct("POST", "owner/approve", "X-MCP-Owner-Approval-Token", actionApprovalToken, args, 200)
-				call("execute_operation", args, false)
+				approveArgs := map[string]any{"operation_id": id, "plan_digest": digest}
+				execArgs := map[string]any{"mode": "execute", "operation_id": id, "plan_digest": digest}
+				direct("POST", "owner/approve", "X-MCP-Owner-Approval-Token", actionApprovalToken, approveArgs, 200)
+				call("relay_mutate", execArgs, false)
 				var result map[string]any
 				for end := time.Now().Add(12 * time.Second); time.Now().Before(end); {
-					result = call("get_operation", map[string]any{"operation_id": id}, false)
+					result = call("relay_mutate", map[string]any{"mode": "get_operation", "operation_id": id}, false)
 					if st := result["state"]; st != "running" && st != "queued" {
 						break
 					}
@@ -255,14 +257,14 @@ func TestRealPythonOwnerE2E(t *testing.T) {
 				}
 				complete := false
 				for end := time.Now().Add(12 * time.Second); time.Now().Before(end); {
-					res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "get_task", Arguments: map[string]any{"task_id": taskID}})
+					res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "relay_tasks", Arguments: map[string]any{"view": "detail", "task_id": taskID}})
 					if err == nil && !res.IsError {
 						b, _ := json.Marshal(res.StructuredContent)
 						var out map[string]any
 						if json.Unmarshal(b, &out) == nil {
 							// Delivery receipt can precede the final worker ledger write. Do
 							// not end the fixture before the queue has durably settled.
-							if task, ok := out["task"].(map[string]any); ok && task["required_deliveries_complete"] == true && task["queue_state"] == "completed" {
+							if task, ok := out["data"].(map[string]any); ok && task["required_deliveries_complete"] == true && task["queue_state"] == "completed" {
 								complete = true
 								break
 							}
@@ -274,14 +276,14 @@ func TestRealPythonOwnerE2E(t *testing.T) {
 					t.Fatalf("Python signed forward did not produce verified durable task %s", taskID)
 				}
 				before := command("counts")
-				call("execute_operation", args, false)
+				call("relay_mutate", execArgs, false)
 				if command("counts") != before {
 					t.Fatal("replayed Python operation changed boundaries")
 				}
 				t.Logf("verified %s/%s signed owner + durable delivery %s", v.platform, v.stream, taskID)
 			}
-			call("preview_operation", map[string]any{"action": "run_collector", "object": aliases["Python IG"]}, true)
-			call("preview_operation", map[string]any{"action": "run_collector", "object": aliases["Python X"], "related": "stories"}, true)
+			call("relay_mutate", map[string]any{"mode": "preview", "action": "run_collector", "object": aliases["Python IG"]}, true)
+			call("relay_mutate", map[string]any{"mode": "preview", "action": "run_collector", "object": aliases["Python X"], "related": "stories"}, true)
 			var downloads, sends, polls, checks int
 			if _, err := fmt.Sscan(command("counts"), &downloads, &sends, &polls, &checks); err != nil {
 				t.Fatal(err)

@@ -95,12 +95,14 @@ type ActionCapability struct {
 	Objects          []string `json:"objects"`
 	Related          []string `json:"related"`
 	RequiresApproval bool     `json:"requires_approval"`
+	RequiresConfirm  bool     `json:"requires_confirm,omitempty"`
 }
 
 type ActionCapabilities struct {
-	Actions        []ActionCapability `json:"actions"`
-	PolicyVersion  string             `json:"policy_version"`
-	ReadOperations bool               `json:"read_operations"`
+	Actions         []ActionCapability `json:"actions"`
+	PolicyVersion   string             `json:"policy_version"`
+	ReadOperations  bool               `json:"read_operations"`
+	OwnerDirectMode bool               `json:"owner_direct_mode,omitempty"`
 }
 
 type Operation struct {

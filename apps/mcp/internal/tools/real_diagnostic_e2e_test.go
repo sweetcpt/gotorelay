@@ -178,7 +178,7 @@ func TestRealDiagnosticE2E(t *testing.T) {
 	// Create one durable operation without executing it. This makes
 	// diagnose_operation exercise actual operation-ledger evidence while keeping
 	// the fixture fully offline and side-effect-free outside its temp directory.
-	capOut := data(t, call(t, stdio, "list_action_capabilities", nil, false))
+	capOut := data(t, call(t, stdio, "relay_mutate", map[string]any{"mode": "capabilities"}, false))
 	var operationObject string
 	for _, raw := range capOut["actions"].([]any) {
 		m := raw.(map[string]any)
@@ -190,14 +190,14 @@ func TestRealDiagnosticE2E(t *testing.T) {
 	if operationObject == "" {
 		t.Fatal("rename_person capability missing from fixture")
 	}
-	prepared := data(t, call(t, stdio, "prepare_operation", map[string]any{"request": map[string]any{"action": "rename_person", "object": operationObject, "name": "Fixture Diagnostic Person"}, "idempotency_key": "diagnostic-op-fixture-0001"}, false))
+	prepared := data(t, call(t, stdio, "relay_mutate", map[string]any{"mode": "prepare", "action": "rename_person", "object": operationObject, "name": "Fixture Diagnostic Person", "idempotency_key": "diagnostic-op-fixture-0001"}, false))
 	opID, _ := prepared["operation_id"].(string)
 	if opID == "" {
 		t.Fatalf("prepared operation missing id: %v", prepared)
 	}
 	beforeReads := command("snapshot")
 
-	optional := map[string]bool{"list_log_sources": false, "query_logs": false, "get_error_summary": false, "diagnose_task": false, "diagnose_source": false, "diagnose_operation": false, "get_component_versions": false, "get_release_status": false}
+	diagTools := map[string]bool{"relay_overview": false, "relay_tasks": false, "relay_monitor": false, "relay_logs": false}
 	var sourceAlias string
 	for _, mode := range []struct {
 		name string
@@ -209,10 +209,10 @@ func TestRealDiagnosticE2E(t *testing.T) {
 				t.Fatal(e)
 			}
 			for _, tool := range listed.Tools {
-				if _, ok := optional[tool.Name]; ok {
-					optional[tool.Name] = true
+				if _, ok := diagTools[tool.Name]; ok {
+					diagTools[tool.Name] = true
 					if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
-						t.Fatalf("optional tool %s missing readOnly annotation", tool.Name)
+						t.Fatalf("consolidated diagnostic tool %s missing readOnly annotation", tool.Name)
 					}
 				}
 			}
@@ -226,58 +226,58 @@ func TestRealDiagnosticE2E(t *testing.T) {
 				}
 			}
 
-			sources := call(t, mode.s, "list_log_sources", nil, false)
+			sources := call(t, mode.s, "relay_logs", map[string]any{"view": "sources"}, false)
 			b, _ := json.Marshal(sources)
 			if !strings.Contains(string(b), "python_monitor_status") || !strings.Contains(string(b), "signed_python_heartbeat") {
 				t.Fatalf("signed Python heartbeat source missing: %s", b)
 			}
-			logs := data(t, call(t, mode.s, "query_logs", map[string]any{"source": "python_monitor_status", "time_range": "1h", "limit": 1}, false))
+			logs := data(t, call(t, mode.s, "relay_logs", map[string]any{"view": "logs", "source": "python_monitor_status", "time_range": "1h", "limit": 1}, false))
 			logItems := items(t, logs)
 			lb, _ := json.Marshal(logItems[0])
 			if !strings.Contains(string(lb), "signed Python monitor heartbeat") || !strings.Contains(string(lb), "sources=1 running=1") {
 				t.Fatalf("unexpected Python heartbeat diagnostic: %s", lb)
 			}
-			allLogs := data(t, call(t, mode.s, "query_logs", map[string]any{"time_range": "7d", "limit": 1}, false))
+			allLogs := data(t, call(t, mode.s, "relay_logs", map[string]any{"view": "logs", "time_range": "7d", "limit": 1}, false))
 			cursor, _ := allLogs["next_cursor"].(string)
 			if cursor == "" {
 				t.Fatalf("missing signed diagnostic cursor: %v", allLogs)
 			}
-			call(t, mode.s, "query_logs", map[string]any{"time_range": "7d", "limit": 1, "cursor": "x" + cursor}, true)
-			next := data(t, call(t, mode.s, "query_logs", map[string]any{"time_range": "7d", "limit": 1, "cursor": cursor}, false))
+			call(t, mode.s, "relay_logs", map[string]any{"view": "logs", "time_range": "7d", "limit": 1, "cursor": "x" + cursor}, true)
+			next := data(t, call(t, mode.s, "relay_logs", map[string]any{"view": "logs", "time_range": "7d", "limit": 1, "cursor": cursor}, false))
 			if items(t, next)[0].(map[string]any)["event_id"] == items(t, allLogs)[0].(map[string]any)["event_id"] {
 				t.Fatal("signed diagnostic pagination duplicated event")
 			}
-			call(t, mode.s, "query_logs", map[string]any{"time_range": "7d", "source": "ops_events", "limit": 1, "cursor": cursor}, true)
-			opLogs := data(t, call(t, mode.s, "query_logs", map[string]any{"source": "operation_ledger", "operation_id": opID, "time_range": "7d"}, false))
+			call(t, mode.s, "relay_logs", map[string]any{"view": "logs", "time_range": "7d", "source": "ops_events", "limit": 1, "cursor": cursor}, true)
+			opLogs := data(t, call(t, mode.s, "relay_logs", map[string]any{"view": "logs", "source": "operation_ledger", "operation_id": opID, "time_range": "7d"}, false))
 			opItems := items(t, opLogs)
 			if len(opItems) != 1 || opItems[0].(map[string]any)["operation_id"] != opID || opLogs["truncated"] != false {
 				t.Fatalf("operation log filter mismatch: %v", opLogs)
 			}
-			if len(items(t, data(t, call(t, mode.s, "get_error_summary", map[string]any{"time_range": "7d"}, false)))) == 0 {
+			if len(items(t, data(t, call(t, mode.s, "relay_logs", map[string]any{"view": "errors", "time_range": "7d"}, false)))) == 0 {
 				t.Fatal("error summary empty")
 			}
-			taskDiag := data(t, call(t, mode.s, "diagnose_task", map[string]any{"task_id": "fixture-001"}, false))
+			taskDiag := data(t, call(t, mode.s, "relay_tasks", map[string]any{"view": "diagnose", "task_id": "fixture-001"}, false))
 			if taskDiag["kind"] != "task" || taskDiag["subject"] != "fixture-001" {
 				t.Fatalf("task diagnosis mismatch: %v", taskDiag)
 			}
 			if sourceAlias == "" {
-				sourceOut := data(t, call(t, mode.s, "list_sources", nil, false))
+				sourceOut := data(t, call(t, mode.s, "relay_monitor", map[string]any{"view": "sources"}, false))
 				sourceAlias, _ = sourceOut["items"].([]any)[0].(map[string]any)["source_alias"].(string)
 			}
-			sourceDiag := data(t, call(t, mode.s, "diagnose_source", map[string]any{"source_alias": sourceAlias}, false))
+			sourceDiag := data(t, call(t, mode.s, "relay_monitor", map[string]any{"view": "diagnose", "source_alias": sourceAlias}, false))
 			if sourceDiag["kind"] != "source" {
 				t.Fatalf("source diagnosis mismatch: %v", sourceDiag)
 			}
-			opDiag := data(t, call(t, mode.s, "diagnose_operation", map[string]any{"operation_id": opID}, false))
+			opDiag := data(t, call(t, mode.s, "relay_logs", map[string]any{"view": "diagnose_operation", "operation_id": opID}, false))
 			if opDiag["kind"] != "operation" || opDiag["subject"] != opID {
 				t.Fatalf("operation diagnosis mismatch: %v", opDiag)
 			}
-			versions := call(t, mode.s, "get_component_versions", nil, false)
+			versions := call(t, mode.s, "relay_overview", map[string]any{"view": "versions"}, false)
 			vb, _ := json.Marshal(versions)
 			if !strings.Contains(string(vb), "gotobot") || !strings.Contains(string(vb), "go_build_info") {
 				t.Fatalf("component version evidence missing: %s", vb)
 			}
-			release := data(t, call(t, mode.s, "get_release_status", nil, false))
+			release := data(t, call(t, mode.s, "relay_overview", map[string]any{"view": "release"}, false))
 			if release["state"] != "partial" && release["state"] != "verified" {
 				t.Fatalf("release state=%v", release)
 			}
@@ -286,9 +286,9 @@ func TestRealDiagnosticE2E(t *testing.T) {
 			}
 		})
 	}
-	for name, found := range optional {
+	for name, found := range diagTools {
 		if !found {
-			t.Fatalf("optional diagnostic/release tool missing: %s", name)
+			t.Fatalf("consolidated diagnostic/release tool missing: %s", name)
 		}
 	}
 	if afterReads := command("snapshot"); afterReads != beforeReads {
@@ -309,12 +309,14 @@ func TestRealDiagnosticE2E(t *testing.T) {
 	if submitCapability == nil {
 		t.Fatal("submit_media capability missing")
 	}
-	request := map[string]any{
-		"action": "submit_media", "object": submitCapability["objects"].([]any)[0],
-		"url":     "https://www.tiktok.com/@demo/video/987654321",
-		"targets": submitCapability["related"],
-	}
-	op := data(t, call(t, stdio, "prepare_operation", map[string]any{"request": request, "idempotency_key": "diagnostic-cancel-download-0001"}, false))
+	op := data(t, call(t, stdio, "relay_mutate", map[string]any{
+		"mode":            "prepare",
+		"action":          "submit_media",
+		"object":          submitCapability["objects"].([]any)[0],
+		"url":             "https://www.tiktok.com/@demo/video/987654321",
+		"targets":         submitCapability["related"],
+		"idempotency_key": "diagnostic-cancel-download-0001",
+	}, false))
 	execArgs := map[string]any{"operation_id": op["operation_id"], "plan_digest": op["plan_digest"]}
 	body, err := json.Marshal(execArgs)
 	if err != nil {
@@ -342,13 +344,13 @@ func TestRealDiagnosticE2E(t *testing.T) {
 	if _, e := fmt.Sscan(command("fault-counts"), &initialDownloads, &initialMediaSends); e != nil {
 		t.Fatal(e)
 	}
-	call(t, stdio, "execute_operation", execArgs, false)
+	call(t, stdio, "relay_mutate", map[string]any{"mode": "execute", "operation_id": op["operation_id"], "plan_digest": op["plan_digest"]}, false)
 	taskID := "mcp-media-" + op["operation_id"].(string)
 	var diag, task map[string]any
 	deadline := time.Now().Add(8 * time.Second)
 	for time.Now().Before(deadline) {
 		// The operation and durable queue are asynchronous.
-		v, e := stdio.CallTool(ctx, &mcp.CallToolParams{Name: "get_task", Arguments: map[string]any{"task_id": taskID}})
+		v, e := stdio.CallTool(ctx, &mcp.CallToolParams{Name: "relay_tasks", Arguments: map[string]any{"view": "detail", "task_id": taskID}})
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -358,7 +360,7 @@ func TestRealDiagnosticE2E(t *testing.T) {
 			if e = json.Unmarshal(b, &result); e != nil {
 				t.Fatal(e)
 			}
-			task, _ = result["task"].(map[string]any)
+			task, _ = result["data"].(map[string]any)
 			if task != nil && task["status"] == "failed" && task["queue_state"] == "completed" {
 				break
 			}
@@ -368,8 +370,8 @@ func TestRealDiagnosticE2E(t *testing.T) {
 	if task == nil {
 		t.Fatal("fault task not found in durable ledger")
 	}
-	diag = data(t, call(t, stdio, "diagnose_task", map[string]any{"task_id": taskID}, false))
-	logs := data(t, call(t, stdio, "query_logs", map[string]any{"task_id": taskID, "time_range": "1h"}, false))
+	diag = data(t, call(t, stdio, "relay_tasks", map[string]any{"view": "diagnose", "task_id": taskID}, false))
+	logs := data(t, call(t, stdio, "relay_logs", map[string]any{"view": "logs", "task_id": taskID, "time_range": "1h"}, false))
 	t.Logf("isolated cancellation fault: task=%v diagnosis=%v logs=%v", task, diag, logs)
 	if task["status"] != "failed" || task["queue_state"] != "completed" || task["required_deliveries_complete"] != false {
 		t.Fatalf("upstream cancellation stranded task or falsely claimed delivery: status=%v queue=%v required=%v", task["status"], task["queue_state"], task["required_deliveries_complete"])
@@ -384,12 +386,12 @@ func TestRealDiagnosticE2E(t *testing.T) {
 	if diag["status"] != "failed" || !foundInterrupted || task["retry_count"] != float64(0) {
 		t.Fatal("MCP failed to report durable download fault")
 	}
-	observed := data(t, call(t, stdio, "get_operation", map[string]any{"operation_id": op["operation_id"]}, false))
+	observed := data(t, call(t, stdio, "relay_mutate", map[string]any{"mode": "get_operation", "operation_id": op["operation_id"]}, false))
 	outcome, _ := observed["outcome"].(map[string]any)
 	if observed["state"] != "failed" || outcome["queue_state"] != "completed" || outcome["required_deliveries_complete"] != false {
 		t.Fatalf("incorrect operation reconciliation: %v", observed)
 	}
-	call(t, stdio, "execute_operation", execArgs, false)
+	call(t, stdio, "relay_mutate", map[string]any{"mode": "execute", "operation_id": op["operation_id"], "plan_digest": op["plan_digest"]}, false)
 	var downloads, mediaSends int
 	if _, e := fmt.Sscan(command("fault-counts"), &downloads, &mediaSends); e != nil {
 		t.Fatal(e)
@@ -398,7 +400,7 @@ func TestRealDiagnosticE2E(t *testing.T) {
 		t.Fatalf("interruption retried or published: downloads=%d media=%d", downloads-initialDownloads, mediaSends-initialMediaSends)
 	}
 	// The exact same settled business evidence must be visible over HTTP.
-	httpDiag := data(t, call(t, httpSession, "diagnose_task", map[string]any{"task_id": taskID}, false))
+	httpDiag := data(t, call(t, httpSession, "relay_tasks", map[string]any{"view": "diagnose", "task_id": taskID}, false))
 	if httpDiag["status"] != "failed" || httpDiag["correlation_id"] != diag["correlation_id"] {
 		t.Fatalf("HTTP diagnosis differs from stdio: %v", httpDiag)
 	}

@@ -29,7 +29,11 @@ test("real OAuth provider + mocked GitHub and isolated upstream", async () => {
         assert.equal(req.headers.get("cf-access-client-id"),bindings.CF_ACCESS_CLIENT_ID);
         assert.equal(req.headers.get("authorization"),null);assert.equal(req.headers.get("cookie"),null);
         last=await req.json();
-        if(last.method==="tools/list")return Response.json({jsonrpc:"2.0",id:last.id,result:{tools:[{name:"get_task"},{name:"prepare_operation"},{name:"unknown_future_tool"}]}});
+        if(last.method==="tools/list")return Response.json({jsonrpc:"2.0",id:last.id,result:{tools:[
+          {name:"relay_overview"},{name:"relay_tasks"},{name:"relay_monitor"},
+          {name:"relay_recording"},{name:"relay_config"},{name:"relay_logs"},
+          {name:"relay_mutate"},{name:"vps_monitor"},{name:"vps_config"},{name:"unknown_future_tool"}
+        ]}});
         return Response.json({jsonrpc:"2.0",id:last.id,result:{content:[{type:"text",text:"fixture"}]}});
       }
       throw new Error("Unexpected outbound request: "+url.origin);
@@ -95,30 +99,38 @@ test("real OAuth provider + mocked GitHub and isolated upstream", async () => {
     const staleRefresh=await post("/token",refreshBody);assert.ok(staleRefresh.status>=400);
     const badToken=await rpc("invalid",{method:"tools/list"});assert.equal(badToken.status,401);
     const list=await rpc(read,{method:"tools/list"});assert.equal(list.status,200,await list.clone().text());
-    const tools=(await list.json()).result.tools;assert.deepEqual(tools.map(t=>t.name),["get_task","prepare_operation"]);
-    assert.deepEqual(tools[0].securitySchemes[0].scopes,["mcp:read"]);
-    assert.deepEqual(tools[1].securitySchemes[0].scopes,["mcp:read","mcp:write"]);
+    const tools=(await list.json()).result.tools;
+    const expectedPhase1Read=["relay_overview","relay_tasks","relay_monitor","relay_recording","relay_config","relay_logs"];
+    assert.deepEqual(tools.map(t=>t.name),[...expectedPhase1Read,"relay_mutate"]);
+    for(const t of tools.slice(0,6)) assert.deepEqual(t.securitySchemes[0].scopes,["mcp:read"]);
+    assert.deepEqual(tools[6].securitySchemes[0].scopes,["mcp:read","mcp:write"]);
     const count=forwarded;
     const foreignOrigin=await rpc(read,{method:"tools/list"},{Origin:"https://evil.example"});assert.equal(foreignOrigin.status,403);assert.equal(forwarded,count);
-    const deny=await rpc(read,{method:"tools/call",params:{name:"prepare_operation"}});assert.equal(deny.status,403);assert.equal(forwarded,count);
+    const deny=await rpc(read,{method:"tools/call",params:{name:"relay_mutate",arguments:{action:"retry_task"}}});assert.equal(deny.status,403);assert.equal(forwarded,count);
+    const denyVpsRead=await rpc(read,{method:"tools/call",params:{name:"vps_monitor",arguments:{}}});assert.equal(denyVpsRead.status,403);assert.equal(forwarded,count);
+    const denyVpsWrite=await rpc(read,{method:"tools/call",params:{name:"vps_config",arguments:{}}});assert.equal(denyVpsWrite.status,403);assert.equal(forwarded,count);
     const unknown=await rpc(read,{method:"tools/call",params:{name:"unknown_future_tool"}});assert.equal(unknown.status,403);assert.equal(forwarded,count);
-    const ambiguous=await rpc(read,{method:"tools/call",params:{name:"get_task",Name:"execute_operation"}});assert.equal(ambiguous.status,400);assert.equal(forwarded,count);
+    const ambiguous=await rpc(read,{method:"tools/call",params:{name:"relay_tasks",Name:"relay_mutate"}});assert.equal(ambiguous.status,400);assert.equal(forwarded,count);
     const session=await rpc(read,{method:"tools/list"},{"Mcp-Session-Id":"stolen"});assert.equal(session.status,400);
-    const query=await rpc(read,{method:"tools/call",params:{name:"get_task",arguments:{id:"fixture"}}},{Cookie:"untrusted=1","X-MCP-Client-Token":"evil"});
-    assert.equal(query.status,200);assert.equal(last.params.name,"get_task");
+    const query=await rpc(read,{method:"tools/call",params:{name:"relay_tasks",arguments:{view:"detail",task_id:"fixture"}}},{Cookie:"untrusted=1","X-MCP-Client-Token":"evil"});
+    assert.equal(query.status,200);assert.equal(last.params.name,"relay_tasks");
     const replay=await post("/token",lastTokenBody);assert.ok(replay.status>=400);
     assert.equal((await rpc(read,{method:"tools/list"})).status,401);
     const writeTokens=await authorize("mcp:read mcp:write");
     const write=writeTokens.access_token;
-    const prep=await rpc(write,{method:"tools/call",params:{name:"prepare_operation",arguments:{fixture:true}}});
-    assert.equal(prep.status,200);assert.equal(last.params.name,"prepare_operation");
-    const forgedScope=await rpc("not-a-token",{method:"tools/call",params:{name:"execute_operation"}});assert.equal(forgedScope.status,401);
+    const mutateCall=await rpc(write,{method:"tools/call",params:{name:"relay_mutate",arguments:{action:"retry_task",task_id:"fixture"}}});
+    assert.equal(mutateCall.status,200);assert.equal(last.params.name,"relay_mutate");
+    const writeDenyVps=await rpc(write,{method:"tools/call",params:{name:"vps_service",arguments:{action:"status"}}});
+    assert.equal(writeDenyVps.status,403);
+    const forgedScope=await rpc("not-a-token",{method:"tools/call",params:{name:"relay_mutate"}});assert.equal(forgedScope.status,401);
   } finally { await mf.dispose(); }
 });
 
 test("remote writing is unavailable when the configured default is read-only", async () => {
   const sample=await readFile(new URL("./wrangler.example.jsonc",import.meta.url),"utf8");
   assert.match(sample,/"REMOTE_WRITE_ENABLED"\s*:\s*"false"/);
+  assert.match(sample,/"ACCESS_TOKEN_TTL"\s*:\s*"3600"/);
+  assert.match(sample,/"REFRESH_TOKEN_TTL"\s*:\s*"5184000"/);
   let outbound=0;
   const mf=new Miniflare({modules:true,scriptPath:"dist/worker.js",compatibilityDate:"2026-07-30",
     kvNamespaces:["OAUTH_KV"],bindings:{...bindings,REMOTE_WRITE_ENABLED:"false"},
@@ -193,7 +205,11 @@ test("Gemini OAuth mode allows Google redirect prefixes and preserves ChatGPT co
         assert.equal(req.headers.get("authorization"), null);
         assert.equal(req.headers.get("cookie"), null);
         last = await req.json();
-        if (last.method === "tools/list") return Response.json({jsonrpc:"2.0",id:last.id,result:{tools:[{name:"get_task"}]}});
+        if (last.method === "tools/list") return Response.json({jsonrpc:"2.0",id:last.id,result:{tools:[
+          {name:"relay_overview"},{name:"relay_tasks"},{name:"relay_monitor"},
+          {name:"relay_recording"},{name:"relay_config"},{name:"relay_logs"},
+          {name:"relay_mutate"},{name:"vps_monitor"}
+        ]}});
         return Response.json({jsonrpc:"2.0",id:last.id,result:{content:[{type:"text",text:"fixture"}]}});
       }
       throw new Error("Unexpected outbound request: " + url.origin);
@@ -246,7 +262,9 @@ test("Gemini OAuth mode allows Google redirect prefixes and preserves ChatGPT co
     const accessToken = await authorize(clientId, googleRedirect);
     const geminiCall = await mcpCall(accessToken, "https://gemini.google.com");
     assert.equal(geminiCall.status,200,await geminiCall.clone().text());
-    assert.deepEqual((await geminiCall.json()).result.tools.map(t=>t.name),["get_task"]);
+    assert.deepEqual((await geminiCall.json()).result.tools.map(t=>t.name),[
+      "relay_overview","relay_tasks","relay_monitor","relay_recording","relay_config","relay_logs","relay_mutate"
+    ]);
 
     for (const bad of invalidRedirects) {
       const rejected = await registerRequest(mf, [bad]);
@@ -259,6 +277,138 @@ test("Gemini OAuth mode allows Google redirect prefixes and preserves ChatGPT co
     const chatgptToken = await authorize(chatgptClient, callback);
     const chatgptCall = await mcpCall(chatgptToken, "https://chatgpt.com");
     assert.equal(chatgptCall.status,200,await chatgptCall.clone().text());
-    assert.deepEqual((await chatgptCall.json()).result.tools.map(t=>t.name),["get_task"]);
+    assert.deepEqual((await chatgptCall.json()).result.tools.map(t=>t.name),[
+      "relay_overview","relay_tasks","relay_monitor","relay_recording","relay_config","relay_logs","relay_mutate"
+    ]);
   } finally { await mf.dispose(); }
+});
+
+test("OAuth 1h access / 60d refresh auto-renewal, TTL bounds, and 401/403 reconnect metadata", async () => {
+  const prodTTL = { ...bindings, ACCESS_TOKEN_TTL: "3600", REFRESH_TOKEN_TTL: "5184000" };
+  const mf = new Miniflare({
+    modules: true, scriptPath: "dist/worker.js", compatibilityDate: "2026-07-30",
+    kvNamespaces: ["OAUTH_KV"], bindings: prodTTL,
+    outboundService: async req => {
+      const url = new URL(req.url);
+      if (url.href === "https://github.com/login/oauth/access_token") {
+        return Response.json({ access_token: "fixture-github-identity", token_type: "bearer" });
+      }
+      if (url.href === "https://api.github.com/user") {
+        return Response.json({ id: 12345 });
+      }
+      if (url.href === bindings.UPSTREAM_MCP_URL) {
+        const msg = await req.json();
+        return Response.json({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: "ok" }] } });
+      }
+      throw new Error("Unexpected outbound request: " + url.origin);
+    }
+  });
+  const get = (path, init = {}) => mf.dispatchFetch(origin + path, { redirect: "manual", ...init });
+  const post = (path, body, headers = {}) => get(path, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", ...headers }, body: new URLSearchParams(body) });
+  const cookies = new Map();
+  function remember(r) { for (const c of r.headers.getSetCookie()) { const [kv] = c.split(";"); const i = kv.indexOf("="); cookies.set(kv.slice(0, i), kv.slice(i + 1)); } }
+  const cookie = () => [...cookies].map(([k, v]) => k + "=" + v).join("; ");
+  try {
+    // 401 without token includes WWW-Authenticate + JSON _meta["mcp/www_authenticate"] without leaking secrets
+    const unauth = await get("/mcp", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) });
+    assert.equal(unauth.status, 401);
+    const unauthHeader = unauth.headers.get("www-authenticate") || "";
+    assert.match(unauthHeader, /resource_metadata="https:\/\/mcp\.example\.com\/\.well-known\/oauth-protected-resource\/mcp"/);
+    const unauthBody = await unauth.json();
+    assert.deepEqual(unauthBody._meta?.["mcp/www_authenticate"], [unauthHeader]);
+    assert.doesNotMatch(JSON.stringify(unauthBody), /fixture-service-secret|fixture-not-a-secret|UPSTREAM_CLIENT_TOKEN/i);
+
+    // 401 with expired/invalid bearer token also returns reconnect metadata
+    const badBearer = await get("/mcp", { method: "POST", headers: { Authorization: "Bearer expired-or-revoked", "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }) });
+    assert.equal(badBearer.status, 401);
+    const badHeader = badBearer.headers.get("www-authenticate") || "";
+    assert.match(badHeader, /resource_metadata=/);
+    const badBody = await badBearer.json();
+    assert.deepEqual(badBody._meta?.["mcp/www_authenticate"], [badHeader]);
+
+    // Complete OAuth flow and verify 1h access token TTL + 60d refresh token auto-renewal
+    const reg = await get("/register", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ client_name: "TTL Fixture", redirect_uris: [callback], token_endpoint_auth_method: "none", grant_types: ["authorization_code", "refresh_token"], response_types: ["code"] })
+    });
+    assert.ok(reg.status === 200 || reg.status === 201, await reg.clone().text());
+    const clientId = (await reg.json()).client_id;
+    const consent = await get("/authorize?" + new URLSearchParams({
+      client_id: clientId, redirect_uri: callback, response_type: "code", resource,
+      scope: "mcp:read", state: "ttl-state", code_challenge: challenge, code_challenge_method: "S256"
+    }));
+    assert.equal(consent.status, 200);
+    remember(consent);
+    const handle = (await consent.text()).match(/name="handle" value="([^"]+)"/)[1];
+    const approved = await post("/authorize", { handle, decision: "approve" }, { Origin: origin, Cookie: cookie() });
+    assert.equal(approved.status, 302);
+    remember(approved);
+    const gh = new URL(approved.headers.get("location"));
+    const finish = await get("/github/callback?" + new URLSearchParams({ code: "fixture-code", state: gh.searchParams.get("state") }), { headers: { Cookie: cookie() } });
+    assert.equal(finish.status, 302);
+    const code = new URL(finish.headers.get("location")).searchParams.get("code");
+    const exchanged = await post("/token", { grant_type: "authorization_code", client_id: clientId, code, redirect_uri: callback, resource, code_verifier: verifier });
+    assert.equal(exchanged.status, 200, await exchanged.clone().text());
+    const tokens = await exchanged.json();
+    assert.equal(tokens.expires_in, 3600);
+    assert.ok(tokens.refresh_token);
+
+    // Automatic refresh under 1h/60d profile (@cloudflare/workers-oauth-provider 1.3.0):
+    // Each refresh rotates refresh_token and retains only the immediately preceding refresh token
+    // for 1-step retry tolerance; once rotated a second time (T0 -> T1 -> T2), T0 is evicted.
+    const renewed1 = await post("/token", { grant_type: "refresh_token", client_id: clientId, refresh_token: tokens.refresh_token, resource });
+    assert.equal(renewed1.status, 200, await renewed1.clone().text());
+    const renewedTokens1 = await renewed1.json();
+    assert.equal(renewedTokens1.expires_in, 3600);
+    assert.ok(renewedTokens1.access_token && renewedTokens1.refresh_token);
+    assert.notEqual(renewedTokens1.refresh_token, tokens.refresh_token);
+
+    const renewed2 = await post("/token", { grant_type: "refresh_token", client_id: clientId, refresh_token: renewedTokens1.refresh_token, resource });
+    assert.equal(renewed2.status, 200, await renewed2.clone().text());
+    const renewedTokens2 = await renewed2.json();
+    assert.equal(renewedTokens2.expires_in, 3600);
+    assert.ok(renewedTokens2.access_token && renewedTokens2.refresh_token);
+    assert.notEqual(renewedTokens2.refresh_token, renewedTokens1.refresh_token);
+
+    // After 2nd rotation, the evicted initial refresh token (T0) must be rejected
+    const staleRenew = await post("/token", { grant_type: "refresh_token", client_id: clientId, refresh_token: tokens.refresh_token, resource });
+    assert.ok(staleRenew.status >= 400);
+
+    // Refreshed access token succeeds on /mcp read call
+    const okRead = await get("/mcp", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + renewedTokens2.access_token, "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "relay_overview", arguments: {} } })
+    });
+    assert.equal(okRead.status, 200, await okRead.clone().text());
+
+    // 403 insufficient scope on relay_mutate returns WWW-Authenticate + _meta["mcp/www_authenticate"]
+    const denied = await get("/mcp", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + renewedTokens2.access_token, "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "relay_mutate", arguments: {} } })
+    });
+    assert.equal(denied.status, 403);
+    const denyHeader = denied.headers.get("www-authenticate") || "";
+    assert.match(denyHeader, /insufficient_scope/);
+    const denyBody = await denied.json();
+    assert.equal(denyBody.id, 9);
+    assert.deepEqual(denyBody._meta?.["mcp/www_authenticate"], [denyHeader]);
+  } finally { await mf.dispose(); }
+
+  // 1h/60d and upper-bound TTLs are accepted, while >60d (5184001) or >30d access (2592001) fails closed with 503
+  for (const [envPatch, wantStatus] of [
+    [{ ACCESS_TOKEN_TTL: "3600", REFRESH_TOKEN_TTL: "5184000" }, 200],
+    [{ ACCESS_TOKEN_TTL: "2592001", REFRESH_TOKEN_TTL: "5184000" }, 503],
+    [{ ACCESS_TOKEN_TTL: "3600", REFRESH_TOKEN_TTL: "5184001" }, 503],
+  ]) {
+    const checkMf = new Miniflare({
+      modules: true, scriptPath: "dist/worker.js", compatibilityDate: "2026-07-30",
+      kvNamespaces: ["OAUTH_KV"], bindings: { ...bindings, ...envPatch }
+    });
+    try {
+      const res = await checkMf.dispatchFetch(origin + "/.well-known/oauth-authorization-server");
+      assert.equal(res.status, wantStatus, `unexpected status for ${JSON.stringify(envPatch)}`);
+    } finally { await checkMf.dispose(); }
+  }
 });

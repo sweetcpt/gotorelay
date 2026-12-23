@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -38,10 +39,11 @@ var (
 // entry point must inject a stable secret and the authenticated service/node
 // identity. This package never authenticates callers itself.
 type SecurityConfig struct {
-	Secret    []byte        // HMAC key for cursors and aliases; >= 16 bytes
-	ServiceID string        // authenticated internal service identity
-	NodeID    string        // server-side node id, never caller-supplied
-	TTL       time.Duration // cursor lifetime; default 10m, capped at 30m
+	Secret          []byte        // HMAC key for cursors and aliases; >= 16 bytes
+	ServiceID       string        // authenticated internal service identity
+	NodeID          string        // server-side node id, never caller-supplied
+	TTL             time.Duration // cursor lifetime; default 10m, capped at 30m
+	OwnerDirectMode bool          // relax non-credential readability while still redacting secrets
 }
 
 // cursorPayload is signed verbatim. It binds identity, query and freshness.
@@ -237,4 +239,40 @@ func safeDisplay(raw string, maxLen int) string {
 		return ""
 	}
 	return raw
+}
+
+var (
+	ownerAuthSchemeRe = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+`)
+	ownerSecretKVRe   = regexp.MustCompile(`(?i)\b(token|cookie|sessionid|session_id|password|passwd|secret|api[_-]?key|authorization|x-mcp-[a-z-]*token|x-auth-token|cf-access-client-secret|access_token|refresh_token|auth_token|ct0|sessdata|bili_jct)\s*([=:])\s*([^\s;,"'&]+)`)
+	ownerURLCredsRe   = regexp.MustCompile(`(?i)(https?://)([^/\s:@]+):([^/\s@]+)@`)
+)
+
+// sanitizeOwnerText keeps diagnostic and non-credential business strings
+// readable for owner direct mode while strictly redacting credentials, tokens,
+// cookies, passwords, and embedded URL secrets.
+func sanitizeOwnerText(raw string, maxLen int) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	s = strings.Map(func(r rune) rune {
+		if r == '\r' || r == '\n' || r == '\t' {
+			return ' '
+		}
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s)
+	s = ownerURLCredsRe.ReplaceAllString(s, `${1}<REDACTED>@`)
+	s = ownerAuthSchemeRe.ReplaceAllString(s, `${1} <REDACTED>`)
+	s = ownerSecretKVRe.ReplaceAllString(s, `${1}${2}<REDACTED>`)
+	s = strings.TrimSpace(s)
+	if maxLen > 0 {
+		runes := []rune(s)
+		if len(runes) > maxLen {
+			s = string(runes[:maxLen])
+		}
+	}
+	return s
 }

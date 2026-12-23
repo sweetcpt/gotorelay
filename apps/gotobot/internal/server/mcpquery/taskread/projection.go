@@ -144,6 +144,9 @@ type TaskSummary struct {
 	Site          string            `json:"site,omitempty"` // validated public site only
 	AccountAlias  string            `json:"account_alias,omitempty"`
 	TargetDisplay string            `json:"target_display,omitempty"`
+	SourceAccount string            `json:"source_account,omitempty"`
+	RawError      string            `json:"raw_error,omitempty"`
+	RawWarning    string            `json:"raw_warning,omitempty"`
 }
 
 // TaskDetail: frozen shallow detail. Receipts and media are NOT embedded; use
@@ -186,6 +189,8 @@ type SourceAlias struct {
 	Site         string `json:"site,omitempty"`
 	AccountAlias string `json:"account_alias,omitempty"`
 	ContentAlias string `json:"content_alias,omitempty"`
+	Account      string `json:"account,omitempty"`
+	ContentID    string `json:"content_id,omitempty"`
 }
 
 // DeliveryReceipt is one target's normalized projection. Error text is never
@@ -206,6 +211,7 @@ type DeliveryReceipt struct {
 	UpdatedAt         time.Time  `json:"updated_at,omitempty"`
 	SafetyCode        SafetyCode `json:"safety_code"`
 	SafetyDetail      string     `json:"safety_detail"`
+	RawError          string     `json:"raw_error,omitempty"`
 }
 
 // MediaArtifact is the path-free projection of one artifact reference, with
@@ -224,6 +230,7 @@ type MediaArtifact struct {
 	RetainUntil        time.Time    `json:"retain_until,omitempty"`
 	DeletePolicy       string       `json:"delete_policy,omitempty"`
 	Presence           string       `json:"presence"` // "ledger_recorded" | "not_observed" | "deleted"
+	Path               string       `json:"path,omitempty"`
 }
 
 type MediaDetails struct {

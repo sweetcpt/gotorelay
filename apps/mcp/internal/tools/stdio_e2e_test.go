@@ -10,10 +10,6 @@ import (
 	"testing"
 )
 
-// TestStdioEndToEnd launches the real gotorelay-mcp binary as a child process,
-// drives a real MCP initialize/tools/list/tools/call exchange over stdin/stdout
-// using newline-delimited JSON-RPC, against a loopback mock upstream. It proves
-// the stdio transport works end to end without any production connection.
 func TestStdioEndToEnd(t *testing.T) {
 	srv := httptest.NewServer(mockUpstream())
 	defer srv.Close()
@@ -68,7 +64,7 @@ func TestStdioEndToEnd(t *testing.T) {
 		"params": map[string]any{
 			"protocolVersion": "2026-07-28",
 			"capabilities":    map[string]any{},
-			"clientInfo":      map[string]any{"name": "stdio-e2e", "version": "1.0"},
+			"clientInfo":      map[string]any{"name": "stdio-e2e", "version": "2.0"},
 		},
 	})
 	init := recv()
@@ -76,28 +72,27 @@ func TestStdioEndToEnd(t *testing.T) {
 	if res == nil || res["protocolVersion"] == nil {
 		t.Fatalf("initialize failed: %+v (stderr=%s)", init, stderr.String())
 	}
-	t.Logf("stdio negotiated protocolVersion=%v", res["protocolVersion"])
 
 	// 2) initialized notification
 	send(map[string]any{
 		"jsonrpc": "2.0", "method": "notifications/initialized", "params": map[string]any{},
 	})
 
-	// 3) tools/list -> must be exactly six
+	// 3) tools/list -> 6 consolidated read-only tools
 	send(map[string]any{"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": map[string]any{}})
 	list := recv()
 	lres, _ := list["result"].(map[string]any)
 	toolList, _ := lres["tools"].([]any)
-	if len(toolList) != 42 {
-		t.Fatalf("stdio tools/list expected approved tool set, got %d", len(toolList))
+	if len(toolList) != 6 {
+		t.Fatalf("stdio tools/list expected 6 consolidated tools, got %d", len(toolList))
 	}
 
-	// 4) tools/call get_task (frozen envelope) -> typed structuredContent
+	// 4) tools/call relay_tasks(view=detail) -> typed structuredContent
 	send(map[string]any{
 		"jsonrpc": "2.0", "id": 3, "method": "tools/call",
 		"params": map[string]any{
-			"name":      "get_task",
-			"arguments": map[string]any{"task_id": "task-001"},
+			"name":      "relay_tasks",
+			"arguments": map[string]any{"view": "detail", "task_id": "task-001"},
 		},
 	})
 	call := recv()

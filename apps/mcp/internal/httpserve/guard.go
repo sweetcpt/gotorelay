@@ -1,8 +1,8 @@
 // Package httpserve wraps the SDK's Streamable HTTP handler with the adapter's
 // own security boundary. The MCP HTTP transport is OFF by default and, when
 // explicitly enabled, enforces:
-//   - a dedicated client credential (X-MCP-Client-Token), never the upstream
-//     X-MCP-Token, compared in constant time;
+//   - a dedicated client credential (X-MCP-Client-Token or Authorization:
+//     Bearer <token>), never the upstream X-MCP-Token, compared in constant time;
 //   - a strict loopback listener (validated before ListenAndServe is called);
 //   - an Origin allow-list (DNS-rebinding / cross-site POST defense);
 //   - bounded request bodies, bounded concurrency, and HTTP timeouts.
@@ -58,8 +58,9 @@ func (g *Guard) Wrap(next http.Handler) http.Handler {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		// 4. Dedicated client credential, constant-time compare.
-		if !g.tokenOK(r.Header.Get("X-MCP-Client-Token")) {
+		// 4. Dedicated client credential (X-MCP-Client-Token or Authorization: Bearer), constant-time compare.
+		token, ok := extractClientToken(r)
+		if !ok || !g.tokenOK(token) {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
@@ -80,6 +81,20 @@ func (g *Guard) Wrap(next http.Handler) http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		next.ServeHTTP(w, r)
 	})
+}
+
+func extractClientToken(r *http.Request) (string, bool) {
+	if tok := r.Header.Get("X-MCP-Client-Token"); tok != "" {
+		return tok, true
+	}
+	auth := r.Header.Get("Authorization")
+	if len(auth) > len("Bearer ") && strings.EqualFold(auth[:len("Bearer ")], "Bearer ") {
+		tok := strings.TrimSpace(auth[len("Bearer "):])
+		if tok != "" {
+			return tok, true
+		}
+	}
+	return "", false
 }
 
 func (g *Guard) tokenOK(provided string) bool {

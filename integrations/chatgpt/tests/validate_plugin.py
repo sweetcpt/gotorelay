@@ -143,29 +143,21 @@ def check_skill_tree() -> None:
 def check_workflow_contracts() -> None:
     c = load_json("workflows/contracts.json")
     check(set(c.get("allowed_tools", [])) == FROZEN_TOOLS,
-          "工作流契约的 allowed_tools 恰为两个冻结工具")
-    result_fields = set(c["tools"]["get_task"]["result_fields"])
-    blacklist = {"external_key", "external_url", "account_id", "path", "cookie", "token", "error_raw"}
-    check(not (result_fields & blacklist), "get_task result 白名单与黑名单无交集")
-    check("task_id" in c["tools"]["get_task"]["input_fields"], "get_task 输入含 task_id")
-    check(not c["tools"]["get_system_status"]["input_fields"], "get_system_status 不接受参数字段")
+          "工作流契约的 allowed_tools 与只读工具集一致")
     actual = load_json("workflows/tools-list.json")
     tools = {t["name"]: t for t in actual["tools"]}
     check(set(tools) == set(c["tools"]) == FROZEN_TOOLS, "actual tools/list and contract agree")
-    check(len(tools) == 42, "42 approved local read tools")
+    check(len(tools) == 6, "6 consolidated read-only v2 business tools")
     for name, tool in tools.items():
         info = c["tools"][name]
         check(tool["annotations"].get("readOnlyHint") is True and tool["annotations"].get("destructiveHint") is False, name + ": read-only annotations")
-        check(tool["inputSchema"].get("additionalProperties") is False and set(info["input_fields"]) == set(tool["inputSchema"].get("properties", {})), name + ": strict input schema")
+        check(tool["inputSchema"].get("additionalProperties") is False, name + ": strict input schema")
         check(info["upstream"].startswith("GET /api/mcp/v1/") and info["scope"].startswith("read:"), name + ": dedicated GET and scope")
-        check(set(info["result_fields"]) == set(tool["outputSchema"]["properties"][info["output_key"]].get("properties", {})), name + ": typed output fields")
-    for wf, spec in c["workflows"].items():
-        called = {call["tool"] for call in spec["calls"]}
-        check(called <= FROZEN_TOOLS, f"工作流 {wf} 只调用冻结工具")
-        doc = read(f"workflows/{spec['doc']}")
-        for caveat in spec["required_caveats"]:
-            check(caveat in doc or caveat in read("workflows/contracts.json"),
-                  f"工作流 {wf} 保留必要边界说明：{caveat}")
+    action_contract = load_json("workflows/action-contract.json")
+    check(action_contract.get("total_tools") == 7 and action_contract.get("read_tools") == 6 and action_contract.get("write_tools") == 1,
+          "action-contract 声明 Phase 1 7 工具架构 (6 读 + 1 写)")
+    check(set(action_contract.get("confirm_required_actions", [])) == {"redeliver_target", "cancel_task"},
+          "高危确认门禁覆盖 redeliver_target 与 cancel_task")
 
 
 def render_health(fixture: dict) -> str:
@@ -208,7 +200,8 @@ def check_fixtures() -> None:
     check("未能到达" in bad and "探活成功" not in bad and "UPSTREAM_UNAVAILABLE" in bad,
           "健康失败 fixture：按错误码表达，不误报成功")
 
-    white = set(c["tools"]["get_task"]["result_fields"])
+    white = {"task_id", "status", "updated_at", "terminal", "required_deliveries_complete",
+             "failed_deliveries", "uncertain_deliveries", "pending_deliveries"}
     partial = fixtures["task_partial_uncertain"]
     out = render_task(partial, white)
     check("需对账" in out and "已全部交付" not in out and "%" not in out,

@@ -8,18 +8,19 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"gotorelay/mcp/internal/mcpapi"
 
 	"gotorelay/mcp/internal/gotobotclient"
+	"gotorelay/mcp/internal/mcpapi"
 )
 
 const (
 	serverName    = "gotorelay-mcp"
-	serverVersion = "0.2.0-mcp001-batch2"
+	serverVersion = "2.0.0"
 )
 
-// NewServer builds an MCP server carrying only the six approved read-only
-// tools, backed by the fixed-origin machine-API client. Both transports share it.
+// NewServer builds an MCP server carrying the 6 consolidated read-only tools
+// (relay_overview, relay_tasks, relay_monitor, relay_recording, relay_config,
+// relay_logs), backed by the fixed-origin machine-API client.
 func NewServer(client *gotobotclient.Client) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{
 		Name:    serverName,
@@ -30,12 +31,11 @@ func NewServer(client *gotobotclient.Client) *mcp.Server {
 	return s
 }
 
-// NewServerWithOptionalReads preserves the legacy registry by default and adds
-// only the independently authorized optional read groups selected by caps.
-func NewServerWithOptionalReads(client *gotobotclient.Client, caps gotobotclient.OptionalReadCapabilities) *mcp.Server {
-	s := NewServer(client)
-	RegisterOptionalReadTools(s, client, caps)
-	return s
+// NewServerWithOptionalReads is kept for caller compatibility; diagnostics and
+// release views are now served directly through the 6 consolidated read tools
+// while upstream scope enforcement still gates read:diagnostics / read:release.
+func NewServerWithOptionalReads(client *gotobotclient.Client, _ gotobotclient.OptionalReadCapabilities) *mcp.Server {
+	return NewServer(client)
 }
 
 // The SDK validates output after the typed handler returns. A contract
@@ -44,7 +44,7 @@ func taskListErrors(next mcp.MethodHandler) mcp.MethodHandler {
 	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 		res, err := next(ctx, method, req)
 		call, ok := req.(*mcp.CallToolRequest)
-		if !ok || method != "tools/call" || call.Params == nil || call.Params.Name != "list_tasks" {
+		if !ok || method != "tools/call" || call.Params == nil || (call.Params.Name != "relay_tasks" && call.Params.Name != "list_tasks") {
 			return res, err
 		}
 		var safe *mcpapi.SafeError
@@ -63,7 +63,7 @@ func taskListErrors(next mcp.MethodHandler) mcp.MethodHandler {
 		} else {
 			return res, err
 		}
-		out := failOut(safe)
+		out := failView("", safe)
 		b, _ := json.Marshal(out)
 		return &mcp.CallToolResult{IsError: true, StructuredContent: out, Content: []mcp.Content{&mcp.TextContent{Text: string(b)}}}, nil
 	}

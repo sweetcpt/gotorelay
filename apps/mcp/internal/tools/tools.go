@@ -1,12 +1,6 @@
-// Package tools registers the approved read-only MCP tools using the
-// official Go SDK's generic AddTool[In,Out], which infers JSON schemas and
-// populates structuredContent automatically.
-//
-// Error contract (GPT review): errors are NOT signalled by ok=false alone. The
-// handler returns a *mcp.CallToolResult with IsError=true (per MCP spec, a tool
-// error is a result with isError, never a protocol-level error) AND a typed
-// ToolOutput with ok=false + error{code,message,retriable} as structuredContent,
-// so every caller sees a consistent, machine-readable error shape.
+// Package tools registers the consolidated MCP v2 tools (6 read-only tools +
+// 1 unified write tool when write mode is enabled) using the official Go SDK's
+// generic AddTool[In,Out].
 package tools
 
 import (
@@ -20,15 +14,77 @@ import (
 	"gotorelay/mcp/internal/mcpapi"
 )
 
-// --- Inputs: no origin/token/url/method/header/node/actor/scope fields -------
+// --- Unified output envelope for consolidated view tools --------------------
 
-type StatusInput struct{}
-
-type TaskInput struct {
-	TaskID string `json:"task_id" jsonschema:"business task id; single path segment, letters/digits/-_.: only, max 160 chars"`
+type ViewOutput struct {
+	OK         bool              `json:"ok" jsonschema:"true when the query or action succeeded"`
+	View       string            `json:"view,omitempty" jsonschema:"selected sub-view or mode"`
+	Data       any               `json:"data,omitempty" jsonschema:"typed upstream payload"`
+	ObservedAt string            `json:"observed_at,omitempty" jsonschema:"RFC3339 timestamp when observed"`
+	Freshness  string            `json:"freshness,omitempty" jsonschema:"data freshness indicator"`
+	Error      *mcpapi.SafeError `json:"error,omitempty" jsonschema:"fixed safe error; present when ok=false"`
 }
 
-type ListTasksInput struct {
+func okView(view string, data any, observedAt, freshness string) (*mcp.CallToolResult, ViewOutput, error) {
+	return nil, ViewOutput{
+		OK:         true,
+		View:       view,
+		Data:       data,
+		ObservedAt: observedAt,
+		Freshness:  freshness,
+	}, nil
+}
+
+func failView(view string, e *mcpapi.SafeError) ViewOutput {
+	return ViewOutput{OK: false, View: view, Error: e}
+}
+
+func viewErrResult(view string, e *mcpapi.SafeError) (*mcp.CallToolResult, ViewOutput, error) {
+	out := failView(view, e)
+	blob, _ := json.Marshal(out)
+	return &mcp.CallToolResult{
+		IsError: true,
+		Content: []mcp.Content{&mcp.TextContent{Text: string(blob)}},
+	}, out, nil
+}
+
+func unsupportedViewResult(view string, allowed []string) (*mcp.CallToolResult, ViewOutput, error) {
+	return viewErrResult(view, &mcpapi.SafeError{
+		Code:      "INVALID_ARGUMENT",
+		Message:   "unsupported view; allowed: " + strings.Join(allowed, ", "),
+		Retriable: false,
+	})
+}
+
+func defaultView(v, fallback string) string {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return fallback
+	}
+	return v
+}
+
+// readOnlyAnnotations are honest hints, never an authorization mechanism.
+func readOnlyAnnotations(title string) *mcp.ToolAnnotations {
+	f := false
+	return &mcp.ToolAnnotations{
+		Title:           title,
+		ReadOnlyHint:    true,
+		DestructiveHint: &f,
+		IdempotentHint:  true,
+		OpenWorldHint:   &f,
+	}
+}
+
+// --- Consolidated read tool inputs ------------------------------------------
+
+type RelayOverviewInput struct {
+	View string `json:"view,omitempty" jsonschema:"summary (default) | health | resources | tasks | versions | release"`
+}
+
+type RelayTasksInput struct {
+	View          string `json:"view,omitempty" jsonschema:"list (default) | detail | receipts | media | failures | diagnose"`
+	TaskID        string `json:"task_id,omitempty" jsonschema:"business task id (required for detail, receipts, media, diagnose)"`
 	SourceAlias   string `json:"source_alias,omitempty"`
 	Search        string `json:"q,omitempty"`
 	Site          string `json:"site,omitempty"`
@@ -47,149 +103,298 @@ type ListTasksInput struct {
 	Cursor        string `json:"cursor,omitempty" jsonschema:"opaque server-issued cursor"`
 }
 
-type ReceiptsInput struct {
-	TaskID string `json:"task_id" jsonschema:"business task id"`
+type RelayMonitorInput struct {
+	View        string `json:"view,omitempty" jsonschema:"status (default) | people | person | sources | catalog | config | runtime | archive | replays | replay_cache | cookies | cookie_scopes | diagnose"`
+	Platform    string `json:"platform,omitempty"`
+	State       string `json:"state,omitempty"`
+	Status      string `json:"status,omitempty"`
+	PersonAlias string `json:"person_alias,omitempty"`
+	SourceAlias string `json:"source_alias,omitempty"`
+	Limit       int    `json:"limit,omitempty" jsonschema:"page size 1-100, default 20"`
+	Cursor      string `json:"cursor,omitempty" jsonschema:"opaque server-issued cursor"`
+}
+
+type RelayRecordingInput struct {
+	View   string `json:"view,omitempty" jsonschema:"showroom_overview (default) | showroom_rooms | recorder_rooms | showroom_history | showroom_deliveries | showroom_integration | streamlink_targets | streamlink_overview"`
 	Limit  int    `json:"limit,omitempty" jsonschema:"page size 1-100, default 20"`
 	Cursor string `json:"cursor,omitempty" jsonschema:"opaque server-issued cursor"`
 }
 
-type MediaInput struct {
-	TaskID string `json:"task_id" jsonschema:"business task id"`
-	Limit  int    `json:"limit,omitempty" jsonschema:"page size 1-100, default 20"`
-	Cursor string `json:"cursor,omitempty" jsonschema:"opaque server-issued cursor"`
+type RelayConfigInput struct {
+	View        string `json:"view,omitempty" jsonschema:"priority (default) | accounts | targets | delivery_rules | routes | route_preview | notifications | integrations | qqlink | p3_accounts | p3_routes"`
+	SourceAlias string `json:"source_alias,omitempty" jsonschema:"registered source_alias for route_preview"`
+	Limit       int    `json:"limit,omitempty" jsonschema:"page size 1-100, default 20"`
+	Cursor      string `json:"cursor,omitempty" jsonschema:"opaque server-issued cursor"`
 }
 
-type OverviewInput struct{}
-
-// --- Single typed output envelope for all six tools -------------------------
-
-// ToolOutput is the typed Out parameter, so the SDK builds one output schema
-// and fills structuredContent on both success and error. Exactly one data
-// field plus ok/error is set.
-type ToolOutput struct {
-	OK       bool                           `json:"ok" jsonschema:"true when the query succeeded"`
-	Status   *gotobotclient.Status          `json:"status,omitempty" jsonschema:"get_system_status result"`
-	Task     *gotobotclient.TaskDetail      `json:"task,omitempty" jsonschema:"get_task result"`
-	Tasks    *gotobotclient.TaskListData    `json:"tasks,omitempty" jsonschema:"list_tasks result"`
-	Receipts *gotobotclient.ReceiptListData `json:"receipts,omitempty" jsonschema:"get_delivery_receipts result"`
-	Media    *gotobotclient.MediaListData   `json:"media,omitempty" jsonschema:"get_media_info result"`
-	Overview *gotobotclient.TaskOverview    `json:"overview,omitempty" jsonschema:"get_task_overview result"`
-	Error    *mcpapi.SafeError              `json:"error,omitempty" jsonschema:"fixed safe error; present when ok=false"`
+type RelayLogsInput struct {
+	View          string `json:"view,omitempty" jsonschema:"logs (default) | sources | errors | events | audit | diagnose_operation"`
+	Limit         int    `json:"limit,omitempty" jsonschema:"1-100, default 20"`
+	Cursor        string `json:"cursor,omitempty" jsonschema:"opaque server-issued cursor"`
+	Source        string `json:"source,omitempty" jsonschema:"fixed diagnostic source name"`
+	Module        string `json:"module,omitempty" jsonschema:"fixed module classification"`
+	Level         string `json:"level,omitempty" jsonschema:"info | warning | error"`
+	Severity      string `json:"severity,omitempty" jsonschema:"severity filter for events view"`
+	TimeRange     string `json:"time_range,omitempty" jsonschema:"15m | 1h | 6h | 24h | 7d"`
+	Platform      string `json:"platform,omitempty"`
+	TaskID        string `json:"task_id,omitempty"`
+	SourceAlias   string `json:"source_alias,omitempty"`
+	CorrelationID string `json:"correlation_id,omitempty"`
+	EventID       string `json:"event_id,omitempty"`
+	ErrorCode     string `json:"error_code,omitempty"`
+	OperationID   string `json:"operation_id,omitempty"`
 }
 
-func okOut(mutate func(*ToolOutput)) ToolOutput {
-	var o ToolOutput
-	o.OK = true
-	if mutate != nil {
-		mutate(&o)
-	}
-	return o
-}
+var (
+	overviewViews  = []string{"summary", "health", "resources", "tasks", "versions", "release"}
+	taskViews      = []string{"list", "detail", "receipts", "media", "failures", "diagnose"}
+	monitorViews   = []string{"status", "people", "person", "sources", "catalog", "config", "runtime", "archive", "replays", "replay_cache", "cookies", "cookie_scopes", "diagnose"}
+	recordingViews = []string{"showroom_overview", "showroom_rooms", "recorder_rooms", "showroom_history", "showroom_deliveries", "showroom_integration", "streamlink_targets", "streamlink_overview"}
+	configViews    = []string{"priority", "accounts", "targets", "delivery_rules", "routes", "route_preview", "notifications", "integrations", "qqlink", "p3_accounts", "p3_routes"}
+	logViews       = []string{"logs", "sources", "errors", "events", "audit", "diagnose_operation"}
+)
 
-func failOut(e *mcpapi.SafeError) ToolOutput {
-	return ToolOutput{OK: false, Error: e}
-}
-
-// errResult builds the unified error result: IsError=true at the protocol
-// level AND the typed structured error for machine-readable handling.
-func errResult(e *mcpapi.SafeError, out ToolOutput) (*mcp.CallToolResult, ToolOutput, error) {
-	blob, _ := json.Marshal(out)
-	return &mcp.CallToolResult{
-		IsError: true,
-		Content: []mcp.Content{&mcp.TextContent{Text: string(blob)}},
-	}, out, nil
-}
-
-// readOnlyAnnotations are honest hints, never an authorization mechanism.
-func readOnlyAnnotations(title string) *mcp.ToolAnnotations {
-	f := false
-	return &mcp.ToolAnnotations{
-		Title:           title,
-		ReadOnlyHint:    true,
-		DestructiveHint: &f,
-		IdempotentHint:  true,
-		OpenWorldHint:   &f,
-	}
-}
-
-// Register adds the approved read-only tools. No generic HTTP,
-// shell, file, or other tool is registered anywhere in this adapter.
+// Register adds the 6 consolidated read-only tools. No generic HTTP, shell, or
+// file-access tool is registered anywhere in this adapter.
 func Register(server *mcp.Server, client *gotobotclient.Client) {
-	registerDomainTools(server, client)
-	mcp.AddTool[StatusInput, ToolOutput](server, &mcp.Tool{
-		Name:        "get_system_status",
-		Description: "Probe the dedicated GotoBot machine API /api/mcp/v1/health. Reports API reachability only, not whole-host health.",
-		Annotations: readOnlyAnnotations("System status (API probe only)"),
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ StatusInput) (*mcp.CallToolResult, ToolOutput, error) {
-		status, serr := client.GetSystemStatus(ctx)
-		if serr != nil {
-			return errResult(serr, failOut(serr))
+	mcp.AddTool[RelayOverviewInput, ViewOutput](server, &mcp.Tool{
+		Name:        "relay_overview",
+		Description: "System overview, API health probe, disk/cleanup resources, aggregate task counters, component versions, and release status. Select via view: summary (default), health, resources, tasks, versions, release.",
+		Annotations: readOnlyAnnotations("GotoRelay overview"),
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in RelayOverviewInput) (*mcp.CallToolResult, ViewOutput, error) {
+		view := defaultView(in.View, "summary")
+		switch view {
+		case "summary":
+			return queryDomainView[mcpapi.MCPSystemView](ctx, client, view, "/api/mcp/v1/system", 0, "", nil)
+		case "health":
+			status, serr := client.GetSystemStatus(ctx)
+			if serr != nil {
+				return viewErrResult(view, serr)
+			}
+			return okView(view, status, status.ObservedAt, "current")
+		case "resources":
+			return queryDomainView[mcpapi.MCPResourceView](ctx, client, view, "/api/mcp/v1/resources", 0, "", nil)
+		case "tasks":
+			ov, serr := client.GetTaskOverview(ctx)
+			if serr != nil {
+				return viewErrResult(view, serr)
+			}
+			return okView(view, ov, "", "current")
+		case "versions":
+			r, serr := client.ComponentVersions(ctx)
+			if serr != nil {
+				return viewErrResult(view, serr)
+			}
+			return okView(view, r.Data, r.ObservedAt, r.Freshness)
+		case "release":
+			r, serr := client.ReleaseStatus(ctx)
+			if serr != nil {
+				return viewErrResult(view, serr)
+			}
+			return okView(view, r.Data, r.ObservedAt, r.Freshness)
+		default:
+			return unsupportedViewResult(view, overviewViews)
 		}
-		return nil, okOut(func(o *ToolOutput) { o.Status = status }), nil
 	})
 
-	mcp.AddTool[ListTasksInput, ToolOutput](server, &mcp.Tool{
-		Name:        "list_tasks",
-		Description: "List GotoBot tasks with bounded, sanitized filters and cursor pagination. No paths, URLs, account ids or raw errors.",
-		Annotations: readOnlyAnnotations("Task list (sanitized, paginated)"),
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in ListTasksInput) (*mcp.CallToolResult, ToolOutput, error) {
-		data, serr := client.ListTasks(ctx, gotobotclient.ListTasksQuery{
-			Site: in.Site, TargetAlias: in.TargetAlias, SourceAlias: in.SourceAlias, Search: in.Search, Kind: in.Kind, Status: in.Status, TimeRange: in.TimeRange, FailureKind: in.FailureKind, Origin: in.Origin,
-			RetryableOnly: in.RetryableOnly, UncertainOnly: in.UncertainOnly, FailedOnly: in.FailedOnly, ActiveOnly: in.ActiveOnly,
-			FailedFirst: in.FailedFirst, Limit: in.Limit, Cursor: in.Cursor,
-		})
-		if serr != nil {
-			return errResult(serr, failOut(serr))
+	mcp.AddTool[RelayTasksInput, ViewOutput](server, &mcp.Tool{
+		Name:        "relay_tasks",
+		Description: "Query GotoRelay tasks, detail projections, per-target delivery receipts, media lifecycle/cleanup evidence, delivery failures, and task diagnostics. Select via view: list (default), detail, receipts, media, failures, diagnose.",
+		Annotations: readOnlyAnnotations("GotoRelay tasks"),
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in RelayTasksInput) (*mcp.CallToolResult, ViewOutput, error) {
+		view := defaultView(in.View, "list")
+		switch view {
+		case "list":
+			data, serr := client.ListTasks(ctx, gotobotclient.ListTasksQuery{
+				Site: in.Site, TargetAlias: in.TargetAlias, SourceAlias: in.SourceAlias, Search: in.Search,
+				Kind: in.Kind, Status: in.Status, TimeRange: in.TimeRange, FailureKind: in.FailureKind, Origin: in.Origin,
+				RetryableOnly: in.RetryableOnly, UncertainOnly: in.UncertainOnly, FailedOnly: in.FailedOnly,
+				ActiveOnly: in.ActiveOnly, FailedFirst: in.FailedFirst, Limit: in.Limit, Cursor: in.Cursor,
+			})
+			if serr != nil {
+				return viewErrResult(view, serr)
+			}
+			return okView(view, data, "", "current")
+		case "detail":
+			task, serr := client.GetTask(ctx, in.TaskID)
+			if serr != nil {
+				return viewErrResult(view, serr)
+			}
+			return okView(view, task, "", "current")
+		case "receipts":
+			data, serr := client.GetDeliveryReceipts(ctx, in.TaskID, gotobotclient.PageQuery{Limit: in.Limit, Cursor: in.Cursor})
+			if serr != nil {
+				return viewErrResult(view, serr)
+			}
+			return okView(view, data, "", "current")
+		case "media":
+			data, serr := client.GetMediaInfo(ctx, in.TaskID, gotobotclient.PageQuery{Limit: in.Limit, Cursor: in.Cursor})
+			if serr != nil {
+				return viewErrResult(view, serr)
+			}
+			return okView(view, data, "", "current")
+		case "failures":
+			return queryDomainView[mcpapi.MCPPage[mcpapi.MCPFailureView]](ctx, client, view, "/api/mcp/v1/config/failures", in.Limit, in.Cursor, nil)
+		case "diagnose":
+			r, serr := client.DiagnoseTask(ctx, in.TaskID)
+			if serr != nil {
+				return viewErrResult(view, serr)
+			}
+			return okView(view, r.Data, r.ObservedAt, r.Freshness)
+		default:
+			return unsupportedViewResult(view, taskViews)
 		}
-		return nil, okOut(func(o *ToolOutput) { o.Tasks = data }), nil
 	})
 
-	mcp.AddTool[TaskInput, ToolOutput](server, &mcp.Tool{
-		Name:        "get_task",
-		Description: "Return a sanitized detail projection of one GotoBot task by id (nine original fields plus safe source/media summary).",
-		Annotations: readOnlyAnnotations("Task detail (sanitized)"),
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in TaskInput) (*mcp.CallToolResult, ToolOutput, error) {
-		task, serr := client.GetTask(ctx, in.TaskID)
-		if serr != nil {
-			return errResult(serr, failOut(serr))
+	mcp.AddTool[RelayMonitorInput, ViewOutput](server, &mcp.Tool{
+		Name:        "relay_monitor",
+		Description: "Query collector status, people/bindings, source accounts, catalog, monitor config, runtime, archive, replay jobs/cache, cookie metadata, and source diagnostics. Select via view: status (default), people, person, sources, catalog, config, runtime, archive, replays, replay_cache, cookies, cookie_scopes, diagnose.",
+		Annotations: readOnlyAnnotations("GotoRelay monitor"),
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in RelayMonitorInput) (*mcp.CallToolResult, ViewOutput, error) {
+		view := defaultView(in.View, "status")
+		switch view {
+		case "status":
+			return queryDomainView[mcpapi.MCPPage[mcpapi.CollectorStateView]](ctx, client, view, "/api/mcp/v1/monitor/status", in.Limit, in.Cursor, nil)
+		case "people":
+			return queryDomainView[mcpapi.MCPPage[mcpapi.PersonView]](ctx, client, view, "/api/mcp/v1/monitor/people", in.Limit, in.Cursor, map[string]string{"platform": in.Platform})
+		case "person":
+			return queryDomainView[mcpapi.PersonView](ctx, client, view, "/api/mcp/v1/monitor/person", 0, "", map[string]string{"person_alias": in.PersonAlias})
+		case "sources":
+			return queryDomainView[mcpapi.MCPPage[mcpapi.SourceAccountView]](ctx, client, view, "/api/mcp/v1/monitor/sources", in.Limit, in.Cursor, map[string]string{"platform": in.Platform, "state": in.State})
+		case "catalog":
+			return queryDomainView[mcpapi.MCPPage[mcpapi.MCPSourceOptionView]](ctx, client, view, "/api/mcp/v1/monitor/catalog", in.Limit, in.Cursor, map[string]string{"platform": in.Platform})
+		case "config":
+			return queryDomainView[mcpapi.MCPPage[mcpapi.MCPMonitorConfigView]](ctx, client, view, "/api/mcp/v1/monitor/config", in.Limit, in.Cursor, nil)
+		case "runtime":
+			return queryDomainView[mcpapi.MCPPage[mcpapi.MCPCollectorRuntimeView]](ctx, client, view, "/api/mcp/v1/monitor/runtime", in.Limit, in.Cursor, nil)
+		case "archive":
+			return queryDomainView[mcpapi.MCPPage[mcpapi.UpdateView]](ctx, client, view, "/api/mcp/v1/monitor/archive", in.Limit, in.Cursor, map[string]string{"platform": in.Platform, "status": in.Status})
+		case "replays":
+			return queryDomainView[mcpapi.MCPPage[mcpapi.MCPReplayView]](ctx, client, view, "/api/mcp/v1/monitor/replays", in.Limit, in.Cursor, nil)
+		case "replay_cache":
+			return queryDomainView[mcpapi.MCPPage[mcpapi.MCPReplayCacheView]](ctx, client, view, "/api/mcp/v1/monitor/replay-cache", in.Limit, in.Cursor, nil)
+		case "cookies":
+			return queryCookieView[mcpapi.MCPPage[mcpapi.MCPCookieView]](ctx, client, view, "/api/mcp/v1/monitor/cookies", in.Limit, in.Cursor)
+		case "cookie_scopes":
+			return queryCookieView[mcpapi.MCPPage[mcpapi.MCPCookieScopeView]](ctx, client, view, "/api/mcp/v1/monitor/cookie-scopes", in.Limit, in.Cursor)
+		case "diagnose":
+			r, serr := client.DiagnoseSource(ctx, in.SourceAlias)
+			if serr != nil {
+				return viewErrResult(view, serr)
+			}
+			return okView(view, r.Data, r.ObservedAt, r.Freshness)
+		default:
+			return unsupportedViewResult(view, monitorViews)
 		}
-		return nil, okOut(func(o *ToolOutput) { o.Task = task }), nil
 	})
 
-	mcp.AddTool[ReceiptsInput, ToolOutput](server, &mcp.Tool{
-		Name:        "get_delivery_receipts",
-		Description: "Return one task's per-target delivery receipts (aliases only, paginated). Uncertain targets stay frozen, never replayed.",
-		Annotations: readOnlyAnnotations("Delivery receipts (sanitized, paginated)"),
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in ReceiptsInput) (*mcp.CallToolResult, ToolOutput, error) {
-		data, serr := client.GetDeliveryReceipts(ctx, in.TaskID, gotobotclient.PageQuery{Limit: in.Limit, Cursor: in.Cursor})
-		if serr != nil {
-			return errResult(serr, failOut(serr))
+	mcp.AddTool[RelayRecordingInput, ViewOutput](server, &mcp.Tool{
+		Name:        "relay_recording",
+		Description: "Query SHOWROOM and Streamlink live recording overviews, observed/configured rooms, history, delivery receipts, and integration settings. Select via view: showroom_overview (default), showroom_rooms, recorder_rooms, showroom_history, showroom_deliveries, showroom_integration, streamlink_targets, streamlink_overview.",
+		Annotations: readOnlyAnnotations("GotoRelay recording"),
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in RelayRecordingInput) (*mcp.CallToolResult, ViewOutput, error) {
+		view := defaultView(in.View, "showroom_overview")
+		switch view {
+		case "showroom_overview":
+			return queryDomainView[mcpapi.MCPShowroomOverview](ctx, client, view, "/api/mcp/v1/recording/showroom/overview", 0, "", nil)
+		case "showroom_rooms":
+			return queryDomainView[mcpapi.MCPPage[mcpapi.ShowroomRoomView]](ctx, client, view, "/api/mcp/v1/recording/showroom/observed-rooms", in.Limit, in.Cursor, nil)
+		case "recorder_rooms":
+			return queryDomainView[mcpapi.MCPPage[string]](ctx, client, view, "/api/mcp/v1/recording/showroom/configured-rooms", in.Limit, in.Cursor, nil)
+		case "showroom_history":
+			return queryDomainView[mcpapi.MCPPage[mcpapi.MCPShowroomHistoryItem]](ctx, client, view, "/api/mcp/v1/recording/showroom/history", in.Limit, in.Cursor, nil)
+		case "showroom_deliveries":
+			return queryDomainView[mcpapi.MCPPage[mcpapi.ShowroomDeliveryView]](ctx, client, view, "/api/mcp/v1/recording/showroom/deliveries", in.Limit, in.Cursor, nil)
+		case "showroom_integration":
+			return queryDomainView[mcpapi.RecordingIntegrationView](ctx, client, view, "/api/mcp/v1/recording/showroom/integration", 0, "", nil)
+		case "streamlink_targets":
+			return queryDomainView[mcpapi.MCPPage[mcpapi.StreamlinkTargetView]](ctx, client, view, "/api/mcp/v1/recording/streamlink/targets", in.Limit, in.Cursor, nil)
+		case "streamlink_overview":
+			return queryDomainView[mcpapi.MCPStreamlinkOverview](ctx, client, view, "/api/mcp/v1/recording/streamlink/overview", 0, "", nil)
+		default:
+			return unsupportedViewResult(view, recordingViews)
 		}
-		return nil, okOut(func(o *ToolOutput) { o.Receipts = data }), nil
 	})
 
-	mcp.AddTool[MediaInput, ToolOutput](server, &mcp.Tool{
-		Name:        "get_media_info",
-		Description: "Return one task's path-free media lifecycle/cleanup evidence (paginated). Never returns file paths, URLs, or SHA256.",
-		Annotations: readOnlyAnnotations("Media info (path-free, paginated)"),
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in MediaInput) (*mcp.CallToolResult, ToolOutput, error) {
-		data, serr := client.GetMediaInfo(ctx, in.TaskID, gotobotclient.PageQuery{Limit: in.Limit, Cursor: in.Cursor})
-		if serr != nil {
-			return errResult(serr, failOut(serr))
+	mcp.AddTool[RelayConfigInput, ViewOutput](server, &mcp.Tool{
+		Name:        "relay_config",
+		Description: "Query upload priority, accounts, delivery targets, delivery rules, routes, route previews, notification rules, integrations, QQ Link, and P3 recording upload config. Select via view: priority (default), accounts, targets, delivery_rules, routes, route_preview, notifications, integrations, qqlink, p3_accounts, p3_routes.",
+		Annotations: readOnlyAnnotations("GotoRelay config"),
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in RelayConfigInput) (*mcp.CallToolResult, ViewOutput, error) {
+		view := defaultView(in.View, "priority")
+		switch view {
+		case "priority":
+			return queryDomainView[mcpapi.MCPPriorityView](ctx, client, view, "/api/mcp/v1/config/priority", 0, "", nil)
+		case "accounts":
+			return queryDomainView[mcpapi.MCPPage[mcpapi.MCPAccountView]](ctx, client, view, "/api/mcp/v1/config/accounts", in.Limit, in.Cursor, nil)
+		case "targets":
+			return queryDomainView[mcpapi.MCPPage[mcpapi.MCPTargetView]](ctx, client, view, "/api/mcp/v1/config/targets", in.Limit, in.Cursor, nil)
+		case "delivery_rules":
+			return queryDomainView[mcpapi.MCPPage[mcpapi.MCPDeliveryRuleView]](ctx, client, view, "/api/mcp/v1/config/delivery-rules", in.Limit, in.Cursor, nil)
+		case "routes":
+			return queryDomainView[mcpapi.MCPPage[mcpapi.MCPRouteView]](ctx, client, view, "/api/mcp/v1/config/routes", in.Limit, in.Cursor, nil)
+		case "route_preview":
+			return queryDomainView[mcpapi.MCPRoutePreview](ctx, client, view, "/api/mcp/v1/config/route-preview", 0, "", map[string]string{"source_alias": in.SourceAlias})
+		case "notifications":
+			return queryDomainView[mcpapi.MCPPage[mcpapi.MCPNotificationView]](ctx, client, view, "/api/mcp/v1/config/notifications", in.Limit, in.Cursor, nil)
+		case "integrations":
+			return queryDomainView[mcpapi.MCPPage[mcpapi.MCPIntegrationView]](ctx, client, view, "/api/mcp/v1/config/integrations", in.Limit, in.Cursor, nil)
+		case "qqlink":
+			return queryDomainView[mcpapi.MCPQQView](ctx, client, view, "/api/mcp/v1/config/qq-link", in.Limit, in.Cursor, nil)
+		case "p3_accounts":
+			return queryDomainView[mcpapi.MCPPage[mcpapi.MCPP3AccountView]](ctx, client, view, "/api/mcp/v1/config/p3/accounts", in.Limit, in.Cursor, nil)
+		case "p3_routes":
+			return queryDomainView[mcpapi.MCPPage[mcpapi.MCPP3RouteView]](ctx, client, view, "/api/mcp/v1/config/p3/routes", in.Limit, in.Cursor, nil)
+		default:
+			return unsupportedViewResult(view, configViews)
 		}
-		return nil, okOut(func(o *ToolOutput) { o.Media = data }), nil
 	})
 
-	mcp.AddTool[OverviewInput, ToolOutput](server, &mcp.Tool{
-		Name:        "get_task_overview",
-		Description: "Return aggregate task/queue/failure/retention/cleanup counters. Reuses WebUI statistics semantics.",
-		Annotations: readOnlyAnnotations("Task overview (aggregate)"),
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ OverviewInput) (*mcp.CallToolResult, ToolOutput, error) {
-		data, serr := client.GetTaskOverview(ctx)
-		if serr != nil {
-			return errResult(serr, failOut(serr))
+	mcp.AddTool[RelayLogsInput, ViewOutput](server, &mcp.Tool{
+		Name:        "relay_logs",
+		Description: "Query structured diagnostic logs, log sources, error summaries, recent events, management audit summaries, and operation diagnostics. Select via view: logs (default), sources, errors, events, audit, diagnose_operation.",
+		Annotations: readOnlyAnnotations("GotoRelay logs & diagnostics"),
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in RelayLogsInput) (*mcp.CallToolResult, ViewOutput, error) {
+		view := defaultView(in.View, "logs")
+		dq := gotobotclient.DiagnosticQuery{
+			Limit: in.Limit, Cursor: in.Cursor, Source: in.Source, Module: in.Module, Level: in.Level,
+			TimeRange: in.TimeRange, Platform: in.Platform, TaskID: in.TaskID, SourceAlias: in.SourceAlias,
+			CorrelationID: in.CorrelationID, EventID: in.EventID, ErrorCode: in.ErrorCode, OperationID: in.OperationID,
 		}
-		return nil, okOut(func(o *ToolOutput) { o.Overview = data }), nil
+		switch view {
+		case "logs":
+			r, serr := client.QueryLogs(ctx, dq)
+			if serr != nil {
+				return viewErrResult(view, serr)
+			}
+			return okView(view, r.Data, r.ObservedAt, r.Freshness)
+		case "sources":
+			r, serr := client.DiagnosticSources(ctx)
+			if serr != nil {
+				return viewErrResult(view, serr)
+			}
+			return okView(view, r.Data, r.ObservedAt, r.Freshness)
+		case "errors":
+			r, serr := client.ErrorSummary(ctx, dq)
+			if serr != nil {
+				return viewErrResult(view, serr)
+			}
+			return okView(view, r.Data, r.ObservedAt, r.Freshness)
+		case "events":
+			return queryDomainView[mcpapi.MCPPage[mcpapi.MCPEventView]](ctx, client, view, "/api/mcp/v1/events", in.Limit, in.Cursor, map[string]string{
+				"severity": in.Severity, "module": in.Module, "time_range": in.TimeRange,
+			})
+		case "audit":
+			return queryDomainView[mcpapi.MCPPage[mcpapi.MCPAuditView]](ctx, client, view, "/api/mcp/v1/audit", in.Limit, in.Cursor, nil)
+		case "diagnose_operation":
+			r, serr := client.DiagnoseOperation(ctx, in.OperationID)
+			if serr != nil {
+				return viewErrResult(view, serr)
+			}
+			return okView(view, r.Data, r.ObservedAt, r.Freshness)
+		default:
+			return unsupportedViewResult(view, logViews)
+		}
 	})
 }
 
@@ -199,6 +404,5 @@ func DescribeErr(e *mcpapi.SafeError) string {
 	if e == nil {
 		return ""
 	}
-	b, _ := json.Marshal(e)
-	return strings.TrimSpace(string(b))
+	return strings.TrimSpace(e.Code + ": " + e.Message)
 }

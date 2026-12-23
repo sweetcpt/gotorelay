@@ -74,6 +74,33 @@ func TestGuardRejectsWrongToken(t *testing.T) {
 	}
 }
 
+func TestGuardAcceptsAndValidatesBearerToken(t *testing.T) {
+	h := wrapEcho(NewGuard(testGuardConfig()))
+
+	for _, header := range []string{"Bearer http-client-token", "bearer http-client-token"} {
+		req := loopbackReq(http.MethodPost, "/", nil)
+		req.Header.Set("Authorization", header)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 with %q, got %d", header, rec.Code)
+		}
+		if rec.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("expected Cache-Control no-store, got %q", rec.Header().Get("Cache-Control"))
+		}
+	}
+
+	for _, header := range []string{"Bearer wrong-token", "Bearer ", "Basic dXNlcjpwYXNz", "http-client-token"} {
+		req := loopbackReq(http.MethodPost, "/", nil)
+		req.Header.Set("Authorization", header)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 with %q, got %d", header, rec.Code)
+		}
+	}
+}
+
 func TestGuardRejectsDisallowedOrigin(t *testing.T) {
 	h := wrapEcho(NewGuard(testGuardConfig()))
 	req := loopbackReq(http.MethodPost, "/", nil)

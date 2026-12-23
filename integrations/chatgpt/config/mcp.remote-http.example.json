@@ -1,0 +1,14 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "gotorelay": {
+      "type": "http",
+      "url": "https://private-mcp.example.com/mcp",
+      "headers": {
+        "CF-Access-Client-Id": "<YOUR_CF_ACCESS_CLIENT_ID>",
+        "CF-Access-Client-Secret": "<YOUR_CF_ACCESS_CLIENT_SECRET>",
+        "Authorization": "Bearer <YOUR_MCP_CLIENT_TOKEN>"
+      }
+    }
+  }
+}

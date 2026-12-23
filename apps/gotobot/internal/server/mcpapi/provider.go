@@ -69,6 +69,14 @@ func NewBusinessProvider(source taskread.RecordSource, dashboard *ops.Dashboard,
 	p.tasks.ConfigureStorage(p.domain.InspectTask, p.domain.InspectArtifact)
 	return p, nil
 }
+
+// SetOwnerDirectMode enables relaxed readability for non-credential task fields
+// while keeping credential/token/cookie redaction active.
+func (p *LedgerProvider) SetOwnerDirectMode(enabled bool) {
+	if p != nil && p.tasks != nil {
+		p.tasks.SetOwnerDirectMode(enabled)
+	}
+}
 func readerFilter(f TaskFilter, p Page) taskread.Filter {
 	return taskread.Filter{Kind: f.Kind, Status: f.Status, Site: f.Site, TargetAlias: f.TargetAlias, SourceAlias: f.SourceAlias, Search: f.Search, TimeRange: f.TimeRange, FailureKind: f.FailureKind, Origin: f.Origin, RetryableOnly: f.RetryableOnly, UncertainOnly: f.UncertainOnly, FailedOnly: f.FailedOnly, ActiveOnly: f.ActiveOnly, FailedFirst: f.FailedFirst, Limit: p.Limit, Cursor: p.Cursor}
 }

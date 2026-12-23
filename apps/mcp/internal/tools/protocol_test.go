@@ -17,8 +17,6 @@ import (
 	"gotorelay/mcp/internal/mcpapi"
 )
 
-// connectInMemory wires a real SDK client to our server over an in-memory
-// transport. Connect performs a real MCP initialize handshake.
 func connectInMemory(t *testing.T, upstreamURL string) (*mcp.ClientSession, *mcp.InitializeResult) {
 	t.Helper()
 	cfg, err := config.NewForTest(upstreamURL, "synthetic-token")
@@ -29,7 +27,7 @@ func connectInMemory(t *testing.T, upstreamURL string) (*mcp.ClientSession, *mcp
 	st, ct := mcp.NewInMemoryTransports()
 	go func() { _ = server.Run(context.Background(), st) }()
 
-	client := mcp.NewClient(&mcp.Implementation{Name: "mcp001-test-client", Version: "1.0.0"}, nil)
+	client := mcp.NewClient(&mcp.Implementation{Name: "mcp-v2-test-client", Version: "2.0.0"}, nil)
 	session, err := client.Connect(context.Background(), ct, nil)
 	if err != nil {
 		t.Fatalf("initialize handshake failed: %v", err)
@@ -57,48 +55,16 @@ func TestToolsListApprovedReadOnlyTools(t *testing.T) {
 	if err != nil {
 		t.Fatalf("tools/list failed: %v", err)
 	}
-	if len(res.Tools) != 42 {
-		t.Fatalf("expected approved tool set, got %d", len(res.Tools))
+	if len(res.Tools) != 6 {
+		t.Fatalf("expected 6 consolidated read-only tools, got %d", len(res.Tools))
 	}
 	want := map[string]bool{
-		"get_system_status": false, "list_tasks": false, "get_task": false,
-		"get_delivery_receipts": false, "get_media_info": false, "get_task_overview": false,
-		"get_system_overview":            false,
-		"get_resource_summary":           false,
-		"get_recent_events":              false,
-		"get_audit_summary":              false,
-		"list_people":                    false,
-		"get_person":                     false,
-		"list_sources":                   false,
-		"list_monitored_accounts":        false,
-		"get_monitor_config":             false,
-		"get_collector_status":           false,
-		"get_collector_runtime":          false,
-		"list_collector_archive":         false,
-		"list_replay_jobs":               false,
-		"list_replay_cache":              false,
-		"get_cookie_health":              false,
-		"list_cookie_scopes":             false,
-		"get_showroom_overview":          false,
-		"list_showroom_rooms":            false,
-		"list_recorder_rooms":            false,
-		"list_showroom_history":          false,
-		"get_showroom_delivery_status":   false,
-		"get_streamlink_status":          false,
-		"get_streamlink_overview":        false,
-		"get_showroom_integration":       false,
-		"list_upload_accounts":           false,
-		"list_delivery_targets":          false,
-		"get_delivery_failures":          false,
-		"list_delivery_rules":            false,
-		"list_delivery_routes":           false,
-		"preview_route":                  false,
-		"list_notification_rules":        false,
-		"list_integrations":              false,
-		"get_qqlink_status":              false,
-		"list_recording_upload_accounts": false,
-		"get_recording_upload_config":    false,
-		"get_upload_priority":            false,
+		"relay_overview":  false,
+		"relay_tasks":     false,
+		"relay_monitor":   false,
+		"relay_recording": false,
+		"relay_config":    false,
+		"relay_logs":      false,
 	}
 	for _, tool := range res.Tools {
 		if _, ok := want[tool.Name]; !ok {
@@ -120,7 +86,6 @@ func TestToolsListApprovedReadOnlyTools(t *testing.T) {
 		if tool.InputSchema == nil || tool.OutputSchema == nil {
 			t.Errorf("tool %s missing input/output schema", tool.Name)
 		}
-		// Snapshot: no generic HTTP/shell/file capability leaked in.
 		blob, _ := json.Marshal(tool)
 		for _, forbidden := range []string{"http_request", "shell", "exec", "read_file", "write_file"} {
 			if strings.Contains(strings.ToLower(string(blob)), `"name":"`+forbidden+`"`) {
@@ -135,30 +100,30 @@ func TestToolsListApprovedReadOnlyTools(t *testing.T) {
 	}
 }
 
-func TestAllSixToolsStructuredContent(t *testing.T) {
+func TestAllConsolidatedTaskAndOverviewViews(t *testing.T) {
 	srv := httptest.NewServer(mockUpstream())
 	defer srv.Close()
 	session, _ := connectInMemory(t, srv.URL)
 
 	calls := []struct {
-		name  string
-		args  map[string]any
-		field string
+		name string
+		view string
+		args map[string]any
 	}{
-		{"get_system_status", map[string]any{}, "status"},
-		{"list_tasks", map[string]any{"limit": 20}, "tasks"},
-		{"get_task", map[string]any{"task_id": "task-001"}, "task"},
-		{"get_delivery_receipts", map[string]any{"task_id": "task-001"}, "receipts"},
-		{"get_media_info", map[string]any{"task_id": "task-001"}, "media"},
-		{"get_task_overview", map[string]any{}, "overview"},
+		{"relay_overview", "health", map[string]any{"view": "health"}},
+		{"relay_overview", "tasks", map[string]any{"view": "tasks"}},
+		{"relay_tasks", "list", map[string]any{"limit": 20}},
+		{"relay_tasks", "detail", map[string]any{"view": "detail", "task_id": "task-001"}},
+		{"relay_tasks", "receipts", map[string]any{"view": "receipts", "task_id": "task-001"}},
+		{"relay_tasks", "media", map[string]any{"view": "media", "task_id": "task-001"}},
 	}
 	for _, c := range calls {
-		t.Run(c.name, func(t *testing.T) {
+		t.Run(c.name+"/"+c.view, func(t *testing.T) {
 			res, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: c.name, Arguments: c.args})
 			if err != nil {
 				t.Fatalf("tools/call %s: %v", c.name, err)
 			}
-			assertStructuredOK(t, res, c.field)
+			assertStructuredOK(t, res, c.view)
 			blob, _ := json.Marshal(res.StructuredContent)
 			if strings.Contains(strings.ToLower(string(blob)), "leak") || strings.Contains(string(blob), "/private") {
 				t.Fatalf("sensitive data in %s structuredContent: %s", c.name, blob)
@@ -167,8 +132,37 @@ func TestAllSixToolsStructuredContent(t *testing.T) {
 	}
 }
 
-// TestErrorContractIsUnified verifies BOTH protocol-level isError AND the typed
-// structured error {ok:false,error:{code,message,retriable}}.
+func TestUnsupportedViewReturnsInvalidArgumentWithoutCallingUpstream(t *testing.T) {
+	var upstreamHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+	session, _ := connectInMemory(t, srv.URL)
+
+	for _, toolName := range []string{"relay_overview", "relay_tasks", "relay_monitor", "relay_recording", "relay_config", "relay_logs"} {
+		res, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+			Name: toolName, Arguments: map[string]any{"view": "nonexistent_view"},
+		})
+		if err != nil {
+			t.Fatalf("%s returned protocol err: %v", toolName, err)
+		}
+		if !res.IsError {
+			t.Fatalf("%s expected isError=true for unknown view", toolName)
+		}
+		blob, _ := json.Marshal(res.StructuredContent)
+		var out ViewOutput
+		_ = json.Unmarshal(blob, &out)
+		if out.OK || out.Error == nil || out.Error.Code != "INVALID_ARGUMENT" || !strings.Contains(out.Error.Message, "allowed:") {
+			t.Fatalf("%s expected INVALID_ARGUMENT with allowed list, got %s", toolName, blob)
+		}
+	}
+	if upstreamHits.Load() != 0 {
+		t.Fatalf("expected 0 upstream calls on invalid views, got %d", upstreamHits.Load())
+	}
+}
+
 func TestErrorContractIsUnified(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -179,7 +173,7 @@ func TestErrorContractIsUnified(t *testing.T) {
 	session, _ := connectInMemory(t, srv.URL)
 
 	res, err := session.CallTool(context.Background(), &mcp.CallToolParams{
-		Name: "get_task", Arguments: map[string]any{"task_id": "missing-id"},
+		Name: "relay_tasks", Arguments: map[string]any{"view": "detail", "task_id": "missing-id"},
 	})
 	if err != nil {
 		t.Fatalf("tools/call returned protocol error: %v", err)
@@ -188,9 +182,9 @@ func TestErrorContractIsUnified(t *testing.T) {
 		t.Fatal("expected isError=true on tool error")
 	}
 	blob, _ := json.Marshal(res.StructuredContent)
-	var out ToolOutput
+	var out ViewOutput
 	if err := json.Unmarshal(blob, &out); err != nil {
-		t.Fatalf("structuredContent is not ToolOutput: %s", blob)
+		t.Fatalf("structuredContent is not ViewOutput: %s", blob)
 	}
 	if out.OK || out.Error == nil || out.Error.Code != "NOT_FOUND" {
 		t.Fatalf("expected structured NOT_FOUND error, got %+v", out)
@@ -217,13 +211,13 @@ func TestRateLimitedAndDisabledSemantics(t *testing.T) {
 			defer srv.Close()
 			session, _ := connectInMemory(t, srv.URL)
 			res, err := session.CallTool(context.Background(), &mcp.CallToolParams{
-				Name: "get_task", Arguments: map[string]any{"task_id": "task-001"},
+				Name: "relay_tasks", Arguments: map[string]any{"view": "detail", "task_id": "task-001"},
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
 			blob, _ := json.Marshal(res.StructuredContent)
-			var out ToolOutput
+			var out ViewOutput
 			_ = json.Unmarshal(blob, &out)
 			if !res.IsError || out.Error == nil || out.Error.Code != tc.code || !out.Error.Retriable {
 				t.Fatalf("expected isError + retriable %s, got isError=%v out=%+v", tc.code, res.IsError, out)
@@ -237,30 +231,27 @@ func TestUnknownToolAndBadInputRejected(t *testing.T) {
 	defer srv.Close()
 	session, _ := connectInMemory(t, srv.URL)
 
-	// Unknown tool: SDK rejects at protocol level.
 	if _, err := session.CallTool(context.Background(), &mcp.CallToolParams{
 		Name: "http_request", Arguments: map[string]any{"url": "http://evil"},
 	}); err == nil {
 		t.Fatal("unknown tool should be rejected")
 	}
 
-	// Malicious task_id: rejected locally with isError + INVALID_ARGUMENT.
 	res, err := session.CallTool(context.Background(), &mcp.CallToolParams{
-		Name: "get_task", Arguments: map[string]any{"task_id": "../etc/passwd"},
+		Name: "relay_tasks", Arguments: map[string]any{"view": "detail", "task_id": "../etc/passwd"},
 	})
 	if err != nil {
 		t.Fatalf("unexpected protocol error: %v", err)
 	}
 	blob, _ := json.Marshal(res.StructuredContent)
-	var out ToolOutput
+	var out ViewOutput
 	_ = json.Unmarshal(blob, &out)
 	if !res.IsError || out.Error == nil || out.Error.Code != "INVALID_ARGUMENT" {
 		t.Fatalf("expected INVALID_ARGUMENT, got isError=%v %s", res.IsError, blob)
 	}
 
-	// Invalid list filter: upstream must not be contacted (guarded by mock 404).
 	res, err = session.CallTool(context.Background(), &mcp.CallToolParams{
-		Name: "list_tasks", Arguments: map[string]any{"limit": 999},
+		Name: "relay_tasks", Arguments: map[string]any{"view": "list", "limit": 999},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -272,7 +263,7 @@ func TestUnknownToolAndBadInputRejected(t *testing.T) {
 	}
 }
 
-func assertStructuredOK(t *testing.T, res *mcp.CallToolResult, field string) {
+func assertStructuredOK(t *testing.T, res *mcp.CallToolResult, wantView string) {
 	t.Helper()
 	if res == nil || res.IsError {
 		t.Fatalf("tool result is error: %+v", res)
@@ -281,19 +272,15 @@ func assertStructuredOK(t *testing.T, res *mcp.CallToolResult, field string) {
 		t.Fatal("missing structuredContent")
 	}
 	blob, _ := json.Marshal(res.StructuredContent)
-	var out ToolOutput
+	var out ViewOutput
 	if err := json.Unmarshal(blob, &out); err != nil {
 		t.Fatalf("structuredContent not parseable: %s", blob)
 	}
-	if !out.OK {
-		t.Fatalf("expected ok=true, got %s", blob)
+	if !out.OK || out.Data == nil {
+		t.Fatalf("expected ok=true with non-nil data, got %s", blob)
 	}
-	present := map[string]bool{
-		"status": out.Status != nil, "task": out.Task != nil, "tasks": out.Tasks != nil,
-		"receipts": out.Receipts != nil, "media": out.Media != nil, "overview": out.Overview != nil,
-	}
-	if !present[field] {
-		t.Fatalf("missing %s result: %s", field, blob)
+	if wantView != "" && out.View != wantView {
+		t.Fatalf("expected view=%q, got %q (%s)", wantView, out.View, blob)
 	}
 }
 
@@ -317,12 +304,12 @@ func TestKeywordAfterAuthRecovery(t *testing.T) {
 	defer srv.Close()
 	session, _ := connectInMemory(t, srv.URL)
 	for _, bad := range []bool{true, false, true} {
-		res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "list_tasks", Arguments: map[string]any{"q": "示例成员10"}})
+		res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "relay_tasks", Arguments: map[string]any{"view": "list", "q": "示例成员10"}})
 		if err != nil || res.IsError != bad {
 			t.Fatalf("protocol %v expected error=%v result=%v", err, bad, res)
 		}
 		if !bad {
-			assertStructuredOK(t, res, "tasks")
+			assertStructuredOK(t, res, "list")
 		} else if e, ok := res.StructuredContent.(map[string]any)["error"].(map[string]any); !ok || e["code"] == "" {
 			t.Fatal("missing structured error")
 		}
@@ -335,8 +322,8 @@ func TestListKeywordSDKOutputFailure(t *testing.T) {
 		if guard {
 			server.AddReceivingMiddleware(taskListErrors)
 		}
-		mcp.AddTool(server, &mcp.Tool{Name: "list_tasks", OutputSchema: map[string]any{"type": "object", "required": []string{"missing"}}}, func(context.Context, *mcp.CallToolRequest, ListTasksInput) (*mcp.CallToolResult, ToolOutput, error) {
-			return nil, ToolOutput{}, nil
+		mcp.AddTool(server, &mcp.Tool{Name: "relay_tasks", OutputSchema: map[string]any{"type": "object", "required": []string{"missing"}}}, func(context.Context, *mcp.CallToolRequest, RelayTasksInput) (*mcp.CallToolResult, ViewOutput, error) {
+			return nil, ViewOutput{}, nil
 		})
 		st, ct := mcp.NewInMemoryTransports()
 		go func() { _ = server.Run(t.Context(), st) }()
@@ -345,13 +332,12 @@ func TestListKeywordSDKOutputFailure(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "list_tasks", Arguments: map[string]any{"q": "示例成员10"}})
+		res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "relay_tasks", Arguments: map[string]any{"q": "示例成员10"}})
 		session.Close()
 		if !guard {
 			if err == nil {
 				t.Fatal("invalid output accepted")
 			}
-			t.Logf("unguarded SDK failure: %v", err)
 			continue
 		}
 		if err != nil || !res.IsError || res.StructuredContent.(map[string]any)["error"].(map[string]any)["code"] != "CONTRACT_MISMATCH" {
@@ -364,14 +350,14 @@ func TestListTaskInternalErrorAfterAuth(t *testing.T) {
 	server := mcp.NewServer(&mcp.Implementation{Name: "fixture", Version: "1"}, nil)
 	server.AddReceivingMiddleware(taskListErrors)
 	var calls atomic.Int32
-	mcp.AddTool(server, &mcp.Tool{Name: "list_tasks"}, func(_ context.Context, _ *mcp.CallToolRequest, in ListTasksInput) (*mcp.CallToolResult, ToolOutput, error) {
+	mcp.AddTool(server, &mcp.Tool{Name: "relay_tasks"}, func(_ context.Context, _ *mcp.CallToolRequest, in RelayTasksInput) (*mcp.CallToolResult, ViewOutput, error) {
 		if in.Search != "示例成员10" {
 			t.Error("keyword lost")
 		}
 		if calls.Add(1) == 1 {
-			return errResult(mcpapi.ErrUnauthenticated, failOut(mcpapi.ErrUnauthenticated))
+			return viewErrResult("list", mcpapi.ErrUnauthenticated)
 		}
-		return nil, ToolOutput{}, &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: "fixture-private"}
+		return nil, ViewOutput{}, &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: "fixture-private"}
 	})
 	st, ct := mcp.NewInMemoryTransports()
 	go func() { _ = server.Run(t.Context(), st) }()
@@ -382,7 +368,7 @@ func TestListTaskInternalErrorAfterAuth(t *testing.T) {
 	}
 	defer session.Close()
 	for _, code := range []string{mcpapi.ErrUnauthenticated.Code, "TASK_QUERY_FAILED"} {
-		res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "list_tasks", Arguments: map[string]any{"q": "示例成员10"}})
+		res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "relay_tasks", Arguments: map[string]any{"q": "示例成员10"}})
 		if err != nil || !res.IsError || res.StructuredContent.(map[string]any)["error"].(map[string]any)["code"] != code {
 			t.Fatalf("expected %s, err %v", code, err)
 		}

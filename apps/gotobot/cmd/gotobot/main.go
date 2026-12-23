@@ -549,9 +549,12 @@ func main() {
 		if err != nil {
 			log.Fatalf("MCP provider init: %v", err)
 		}
+		p := mcpProvider.(*mcpapi.LedgerProvider)
+		if cfg.MCPOwnerDirectMode {
+			p.SetOwnerDirectMode(true)
+		}
 		if cfg.MCPWriteEnabled {
-			actionConfig := mcpaction.Config{Path: filepath.Join(cfg.StateDir, "mcp-actions", "operations.json"), Owner: cfg.MCPOwner, Node: cfg.MCPNode, Identity: cfg.MCPWriteIdentity, Scopes: cfg.MCPWriteScopes, Grants: cfg.MCPActionGrants}
-			p := mcpProvider.(*mcpapi.LedgerProvider)
+			actionConfig := mcpaction.Config{Path: filepath.Join(cfg.StateDir, "mcp-actions", "operations.json"), Owner: cfg.MCPOwner, Node: cfg.MCPNode, Identity: cfg.MCPWriteIdentity, Scopes: cfg.MCPWriteScopes, Grants: cfg.MCPActionGrants, OwnerDirectMode: cfg.MCPOwnerDirectMode}
 			if cfg.PythonMonitorControlEnabled {
 				apiServer.SetMCPPythonForwardValidator(cfg.PythonMonitorControlKey, p.ValidatePythonForward)
 			}

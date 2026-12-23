@@ -27,9 +27,10 @@ func buildMCP(cfg config.Config, provider mcpapi.QueryProvider) (*http.Server, e
 		actionFields.Actions = p.ActionService()
 		actionFields.WriteToken = cfg.MCPWriteToken
 		actionFields.ApprovalToken = cfg.MCPApprovalToken
+		actionFields.OwnerDirectMode = cfg.MCPOwnerDirectMode
 	}
 	mcpServer, err := mcpapi.New(mcpapi.Config{
-		Actions: actionFields.Actions, WriteToken: actionFields.WriteToken, ApprovalToken: actionFields.ApprovalToken,
+		Actions: actionFields.Actions, WriteToken: actionFields.WriteToken, ApprovalToken: actionFields.ApprovalToken, OwnerDirectMode: actionFields.OwnerDirectMode,
 		Token:         cfg.MCPToken,
 		AllowedScopes: cfg.MCPScopes,
 		Owner:         cfg.MCPOwner,
