@@ -122,8 +122,35 @@ def sqlite_runtime_snapshot(database: Path) -> dict:
                 raise UpgradeError("SQLite has unsettled or unknown task statuses")
             if set(queue_states) - {"", "completed", "blocked"}:
                 raise UpgradeError("SQLite has unsettled queue work")
-            if set(delivery_status) - {"failed", "succeeded", "uncertain", "skipped", "unselected", "unconfigured", "abandoned"}:
+            settled_delivery = {"failed", "succeeded", "uncertain", "skipped",
+                                "unselected", "unconfigured", "abandoned"}
+            if set(delivery_status) - settled_delivery - {"pending"}:
                 raise UpgradeError("SQLite has unsettled delivery receipts")
+            historical_pending = 0
+            if "pending" in delivery_status:
+                # Historical residue: a terminal failed task without an active lease
+                # can leave a pending receipt behind (e.g. an old failed GET task).
+                # Record it as a non-blocking hint; pending receipts on live work
+                # (running/queued/blocked, leased, or non-failed) still block.
+                # LEFT JOIN so a pending delivery with no owning task (t.id IS NULL)
+                # is still treated as blocking instead of slipping through the join.
+                blocking = conn.execute(
+                    "SELECT 1 FROM task_deliveries d LEFT JOIN tasks t ON t.id=d.task_id "
+                    "WHERE d.status='pending' AND (t.id IS NULL OR NOT (t.status='failed' "
+                    "AND t.queue_lease_until=0 AND COALESCE(t.queue_state,'') "
+                    "NOT IN ('running','queued','blocked'))) LIMIT 1").fetchone()
+                if blocking:
+                    raise UpgradeError("SQLite has unsettled delivery receipts")
+                historical_pending = conn.execute(
+                    "SELECT count(*) FROM task_deliveries d JOIN tasks t ON t.id=d.task_id "
+                    "WHERE d.status='pending' AND t.status='failed' AND t.queue_lease_until=0 "
+                    "AND COALESCE(t.queue_state,'') NOT IN ('running','queued','blocked')"
+                ).fetchone()[0]
+                if historical_pending:
+                    print("NOTE: %d historical pending delivery row(s) belong to terminal "
+                          "failed tasks with no active lease; treating as non-blocking "
+                          "residue and leaving untouched." % historical_pending,
+                          file=sys.stderr)
             if set(recording_states) - {"submitted", "interrupted"}:
                 raise UpgradeError("SQLite has an active or unknown recording session")
 
@@ -218,6 +245,7 @@ def sqlite_runtime_snapshot(database: Path) -> dict:
                 "tasks": task_status,
                 "queue_states": queue_states,
                 "deliveries": delivery_status,
+                "historical_pending_deliveries": historical_pending,
                 "recording_sessions": recording_states,
             }
     except sqlite3.Error as exc:
