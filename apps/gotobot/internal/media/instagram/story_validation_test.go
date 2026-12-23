@@ -165,3 +165,29 @@ func TestStoryScopeRejectsStaleOrNonNumericPostMedia(t *testing.T) {
 		t.Fatalf("opaque post id accepted from story-scoped source: %+v", nonNumeric)
 	}
 }
+
+func TestKindStoryFullFallsBackToIndownWithPosterPK(t *testing.T) {
+	fixedStoryNow(t)
+	client := NewClient("", 1024*1024)
+	client.ResolveSource = func(_ context.Context, source, _ string, _ string) ResolveResult {
+		switch source {
+		case SourceInstavideodl, SourceSaveclip:
+			return ResolveResult{Source: source, Status: "ok", StoryScope: StoryScopePostOrUnknown, Username: "rui_tachihara",
+				Items: []MediaItem{{Kind: "image", MediaPK: "DhQB4fJGHw9-1", Width: 3072, Height: 4096, URL: "https://cdn.example/post1.jpg"}}}
+		case SourceSnapinsta:
+			return ResolveResult{Source: source, Status: "error", Error: "snapinsta unavailable"}
+		case SourceIndown:
+			return ResolveResult{Source: source, Status: "ok", StoryScope: StoryScopeStory, Username: "rui_tachihara",
+				Items: []MediaItem{{Kind: "video", MediaPK: "4057751697969371542", TakenAt: 1797934975, URL: "https://cdn.example/story-video.mp4"}}}
+		}
+		return ResolveResult{Source: source, Status: "error"}
+	}
+	client.Balancer = NewSourceBalancer([]string{SourceInstavideodl, SourceSaveclip, SourceSnapinsta, SourceIndown}, 2)
+	res, err := client.Resolve(context.Background(), "https://www.instagram.com/stories/rui_tachihara/")
+	if err != nil {
+		t.Fatalf("Resolve failed: %v", err)
+	}
+	if res.Source != SourceIndown || len(res.Items) != 1 || res.Items[0].Kind != "video" {
+		t.Fatalf("indown story fallback failed: %+v", res)
+	}
+}

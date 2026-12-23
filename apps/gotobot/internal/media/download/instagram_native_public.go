@@ -13,7 +13,18 @@ import (
 )
 
 func useNativePublicInstagram(task tasks.Task, rawURL string) bool {
-	return task.TelegramPublicInstagram && task.Kind == tasks.KindGet && !task.MCPScoped && task.ProducerID != site.MCPMediaProducer && instagrammedia.ThirdPartyDownloadURL(rawURL) != ""
+	if task.Kind != tasks.KindGet || task.MCPScoped || task.ProducerID == site.MCPMediaProducer {
+		return false
+	}
+	if instagrammedia.ThirdPartyDownloadURL(rawURL) == "" {
+		return false
+	}
+	// Any publicly, cookie-free resolvable Instagram URL must use the native
+	// public resolver. The authenticated Telegram /get handler sets
+	// TelegramPublicInstagram explicitly, but API/forward entry points used to
+	// leave it false and fell through to the fixed single-cookie scope, which
+	// aborts with "select exactly one" when more than one session is assigned.
+	return true
 }
 
 func (d *Downloader) runNativePublicInstagram(ctx context.Context, rawURL string, task tasks.Task) (Result, error) {

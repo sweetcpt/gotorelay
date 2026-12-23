@@ -29,8 +29,13 @@ const (
 )
 
 var (
-	DefaultSources       = []string{SourceInstavideodl, SourceSaveclip, SourceSnapinsta, SourceIndown}
-	StoryPrioritySources = []string{SourceInstavideodl, SourceSaveclip}
+	DefaultSources = []string{SourceInstavideodl, SourceSaveclip, SourceSnapinsta, SourceIndown}
+	// StoryPrioritySources lists the sources that can prove a real active Story:
+	// they resolve an actual /stories/ URL and tag StoryScopeStory. Full-page
+	// Story targets try these first and then fall back to the generic resolvers,
+	// instead of being locked to instavideodl/saveclip which only ever return
+	// post_or_unknown feed media for a Story URL (rejected by story validation).
+	StoryPrioritySources = []string{SourceSnapinsta, SourceIndown}
 	SourceReferers       = map[string]string{
 		SourceInstavideodl: "https://instavideodl.com/",
 		SourceSaveclip:     "https://saveclip.app/",
@@ -802,6 +807,22 @@ func canonicalIndownMediaURL(href string) string {
 	return href
 }
 
+// indownPosterPKPattern recovers a numeric Instagram media PK embedded in a
+// <video poster=...> thumbnail URL. The video src on the CDN usually carries no
+// media identity, so without the poster a video Story is misread as
+// post_or_unknown and dropped; the poster path embeds the numeric Story PK.
+var indownPosterPKPattern = regexp.MustCompile(`(\d{6,}(?:_\d{6,})?)`)
+
+func mediaPKFromPoster(poster string) string {
+	if pk := pkFromURL(poster); pk != "" {
+		return pk
+	}
+	if m := indownPosterPKPattern.FindStringSubmatch(poster); len(m) >= 2 {
+		return m[1]
+	}
+	return ""
+}
+
 func ParseIndownHTML(rawHTML string) []MediaItem {
 	doc, err := html.Parse(strings.NewReader(rawHTML))
 	if err != nil {
@@ -810,7 +831,7 @@ func ParseIndownHTML(rawHTML string) []MediaItem {
 	var items []MediaItem
 	seen := make(map[string]bool)
 
-	add := func(href, text, kindHint string) bool {
+	add := func(href, text, kindHint, poster string) bool {
 		href = strings.TrimSpace(href)
 		if !strings.HasPrefix(href, "http") {
 			return false
@@ -835,11 +856,15 @@ func ParseIndownHTML(rawHTML string) []MediaItem {
 		if kindHint == "video" || strings.Contains(tlow, "video") || strings.Contains(tlow, "mp4") || strings.Contains(low, ".mp4") {
 			kind = "video"
 		}
+		pk := pkFromURL(href)
+		if pk == "" && strings.TrimSpace(poster) != "" {
+			pk = mediaPKFromPoster(poster)
+		}
 		items = append(items, MediaItem{
 			Kind:     kind,
 			URL:      href,
 			Filename: filenameFromURL(href, fmt.Sprintf("indown_%d", len(items)+1), kind),
-			MediaPK:  pkFromURL(href),
+			MediaPK:  pk,
 			Note:     "via indown HTTP POST",
 		})
 		return true
@@ -855,14 +880,15 @@ func ParseIndownHTML(rawHTML string) []MediaItem {
 				if !resultOnly || inResult {
 					switch n.Data {
 					case "a":
-						add(attrVal(n, "href"), nodeText(n), "")
+						add(attrVal(n, "href"), nodeText(n), "", "")
 					case "video":
-						if add(attrVal(n, "src"), "", "video") {
+						poster := attrVal(n, "poster")
+						if add(attrVal(n, "src"), "", "video", poster) {
 							return
 						}
 						for child := n.FirstChild; child != nil; child = child.NextSibling {
 							if child.Type == html.ElementNode && child.Data == "source" &&
-								add(attrVal(child, "src"), "", "video") {
+								add(attrVal(child, "src"), "", "video", poster) {
 								return
 							}
 						}

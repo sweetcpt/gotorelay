@@ -450,12 +450,22 @@ func (p *Pool) AcquireSingle(ctx context.Context, scopeID string) (Lease, error)
 	if len(physical) == 0 {
 		return Lease{}, fmt.Errorf("no cookie is assigned to fixed scope %q", scopeID)
 	}
-	if len(physical) != 1 {
-		return Lease{}, fmt.Errorf("fixed scope %q has %d cookie sessions; select exactly one", scopeID, len(physical))
+	// Deterministic default selection for a fixed scope: never round-robin and
+	// never abort when more than one compatible session is assigned. Instagram
+	// keeps one stable session so an auth/risk failure can never silently switch
+	// accounts; if an operator assigns several, pick the first healthy one in
+	// stable sorted order instead of failing the whole task with
+	// "select exactly one".
+	cookieID := ""
+	for _, id := range physical {
+		state := p.state.Scopes[scopeID].Cookies[id]
+		if state.Status == StatusDisabled || state.Status == StatusCooling {
+			continue
+		}
+		cookieID = id
+		break
 	}
-	cookieID := physical[0]
-	state := p.state.Scopes[scopeID].Cookies[cookieID]
-	if state.Status == StatusDisabled || state.Status == StatusCooling {
+	if cookieID == "" {
 		return Lease{}, fmt.Errorf("cookie for fixed scope %q is paused and requires manual recovery", scopeID)
 	}
 	file := fileByID[cookieID]

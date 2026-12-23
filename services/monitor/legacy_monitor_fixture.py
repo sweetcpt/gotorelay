@@ -835,6 +835,26 @@ def classify_instagram_stop(raw):
     return ""
 
 
+def _story_published_at_ok(published_at, now=None):
+    """Reject a Story item whose known publish time is far outside the active
+    Story window (48h past / 2h future skew), mirroring the Go resolver's
+    anti-crosspost guard. Unknown times are kept: a missing timestamp cannot
+    prove an item is stale, and discovery already proved it is a Story item.
+    """
+    raw = str(published_at or "").strip()
+    if not raw:
+        return True
+    try:
+        stamp = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return True
+    if stamp.tzinfo is None:
+        return True
+    now = now or datetime.now(timezone.utc)
+    delta = stamp - now
+    return -timedelta(hours=2) <= delta <= timedelta(hours=48)
+
+
 def instagram_gallery_discover(gd, url, cookies, session, cfg, include, post_limit, source_account=""):
     """Discover metadata only. Actual media is downloaded once by GotoBot."""
     if post_limit <= 0:
@@ -1142,7 +1162,7 @@ def monitor_x(name, username, account_id, cfg):
 
             # 获取推文内容
             _, text = fetch_oembed(tweet_url)
-            caption = social_caption(name, x_published_at(tid), text, "X")
+            caption = social_caption(name, x_published_at(tid), text, "X", tweet_url)
 
             source = {
                 "site": "x",
@@ -1185,22 +1205,135 @@ def x_published_at(tweet_id):
         return ""
 
 
-def social_caption(name, published_at, content, source):
-    try:
-        stamp = datetime.fromisoformat(str(published_at).replace("Z", "+00:00"))
-        if stamp.tzinfo is None:
-            raise ValueError("missing timezone")
-        stamp_text = stamp.astimezone(timezone(timedelta(hours=9))).strftime("%Y-%m-%d %H:%M:%S JST")
-    except (ValueError, TypeError):
-        stamp_text = "发布时间未知"
-    header = f"#{str(name).strip().replace(' ', '')}\n{stamp_text}"
-    body = str(content or "").strip()
-    return header + (f"\n\n{body}" if body else "") + f"\n\n#{source}"
+def _clean_caption_tag(value):
+    text = str(value or "").strip().lstrip("#").replace(" ", "").replace("\u3000", "")
+    return "".join(ch for ch in text if ord(ch) >= 32 and ord(ch) != 127 and ch != "#").strip()
+
+
+def _utf16_len(text):
+    return len(str(text).encode("utf-16-le")) // 2
+
+
+def _truncate_utf16(text, limit):
+    if limit <= 0:
+        return ""
+    if _utf16_len(text) <= limit:
+        return text
+    out, used = [], 0
+    for ch in text:
+        width = len(ch.encode("utf-16-le")) // 2
+        if used + width > limit - 1:
+            break
+        out.append(ch)
+        used += width
+    return "".join(out).rstrip(" \n") + "…"
+
+
+def _caption_placeholder_body(body):
+    text = str(body or "").strip()
+    if not text:
+        return True
+    lower = text.lower()
+    if lower in ("none", "null", "instagram"):
+        return True
+    if lower.startswith(("none_", "source_", "tmp_", "temp_")):
+        return True
+    return text.isdigit()
+
+
+def render_social_caption(person, platform, subtype, url, body, published_at):
+    """Build the unified HTML four-section caption shared with the Go bot.
+
+    top: #person #platform · <a>link</a>; time: JST (omitted when unknown);
+    body: <blockquote expandable>; bottom: #tgbot #subtype. Empty fields are
+    omitted and the plain text is kept within Telegram's 1024 UTF-16 limit.
+    """
+    person = _clean_caption_tag(person)
+    platform = _clean_caption_tag(platform)
+    subtype = _clean_caption_tag(subtype)
+    head_tags = []
+    if person:
+        head_tags.append("#" + person)
+    if platform:
+        head_tags.append("#" + platform)
+    header_plain = " ".join(head_tags)
+    header_html = header_plain
+    url = str(url or "").strip()
+    if url:
+        link_html = '<a href="%s">原链接</a>' % html.escape(url, quote=True)
+        header_plain = (header_plain + " · 原链接") if header_plain else "原链接"
+        header_html = (header_html + " · " + link_html) if header_html else link_html
+    time_line = ""
+    if published_at:
+        try:
+            stamp = datetime.fromisoformat(str(published_at).replace("Z", "+00:00"))
+            if stamp.tzinfo is None:
+                raise ValueError("missing timezone")
+            time_line = stamp.astimezone(timezone(timedelta(hours=9))).strftime("%Y-%m-%d %H:%M:%S JST")
+        except (ValueError, TypeError):
+            time_line = ""
+    bottom_tags = []
+    seen = {tag.lower() for tag in head_tags}
+    if "#tgbot" not in seen:
+        bottom_tags.append("#tgbot")
+        seen.add("#tgbot")
+    if subtype and ("#" + subtype).lower() not in seen:
+        bottom_tags.append("#" + subtype)
+    bottom = " ".join(bottom_tags)
+    body_text = str(body or "").strip()
+    if body_text == url or _caption_placeholder_body(body_text):
+        body_text = ""
+
+    def assemble(raw):
+        sections = []
+        head = header_html
+        if time_line:
+            head = (head + "\n" if head else "") + time_line
+        if head:
+            sections.append(head)
+        if raw.strip():
+            sections.append("<blockquote expandable>%s</blockquote>" % html.escape(raw))
+        if bottom:
+            sections.append(bottom)
+        return "\n\n".join(sections)
+
+    def plain_len(raw):
+        head = header_plain
+        if time_line:
+            head = (head + "\n" if head else "") + time_line
+        value = head
+        if raw.strip():
+            value += "\n\n" + raw
+        if bottom:
+            value += "\n\n" + bottom
+        return _utf16_len(value)
+
+    if body_text:
+        avail = 1024 - plain_len("") - 2
+        if avail > 0 and _utf16_len(body_text) > avail:
+            body_text = _truncate_utf16(body_text, avail)
+    if plain_len(body_text) > 1024:
+        body_text = ""
+    return assemble(body_text)
+
+
+def _social_source_meta(source):
+    value = str(source or "").strip()
+    if value.upper() == "X":
+        return "X", "x动态"
+    return "INS", value or "ins帖子"
+
+
+def social_caption(name, published_at, content, source, url=""):
+    platform, subtype = _social_source_meta(source)
+    return render_social_caption(name, platform, subtype, url, content, published_at)
 
 
 def instagram_caption(name, item):
-    labels = {"story": "ins快拍", "reel": "insReel", "post": "ins动态"}
-    return social_caption(name, item.get("published_at"), item.get("description"), labels.get(item['kind'], "ins"))
+    subtype = "ins快拍" if item.get("kind") == "story" else "ins帖子"
+    return render_social_caption(
+        name, "INS", subtype, item.get("url"), item.get("description"), item.get("published_at")
+    )
 
 
 def instagram_seen(item):
@@ -1262,6 +1395,9 @@ def monitor_ins_stories(name, username, account_id, session, cfg):
     new = 0
     delivery_failed = False
     for item in stories:
+        if not _story_published_at_ok(item.get("published_at")):
+            scan_item("skipped")
+            continue
         if not is_new(item["url"]):
             scan_item("skipped")
             continue

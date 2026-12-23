@@ -144,7 +144,7 @@ func TestValidateInstagramDownloadOutputKeepsCompleteMixedCarousel(t *testing.T)
 	}
 }
 
-func TestInstagramDownloadRequiresExactlyOneAssignedCookie(t *testing.T) {
+func TestInstagramDownloadPicksDeterministicCookieWhenMultipleAssigned(t *testing.T) {
 	root := t.TempDir()
 	first := filepath.Join(root, "one.cookies")
 	second := filepath.Join(root, "two.cookies")
@@ -165,8 +165,12 @@ func TestInstagramDownloadRequiresExactlyOneAssignedCookie(t *testing.T) {
 	}
 	d := New(config.Config{})
 	d.SetCookiePool(pool)
-	if _, err := d.acquireCookieLease(context.Background(), site.Strategy{URL: "https://www.instagram.com/p/post/"}); err == nil || !strings.Contains(err.Error(), "select exactly one") {
-		t.Fatalf("multiple Instagram sessions were not blocked: %v", err)
+	lease, err := d.acquireCookieLease(context.Background(), site.Strategy{URL: "https://www.instagram.com/p/post/"})
+	if err != nil {
+		t.Fatalf("multiple Instagram sessions must deterministically select one: %v", err)
+	}
+	if lease.CookieID != "instagram:one" {
+		t.Fatalf("lease cookie = %q, want instagram:one", lease.CookieID)
 	}
 }
 

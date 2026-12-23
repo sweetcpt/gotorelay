@@ -1008,7 +1008,7 @@ func (w *Worker) deliverResult(ctx context.Context, task *tasks.Task, result dow
 				if startMessage != "" {
 					w.sendTaskProgress(ctx, *task, delivery.Target, startMessage)
 				}
-				if deliveryErr == nil && !attachInstagramCaption && !attachXCaption && strings.TrimSpace(text) != "" {
+				if deliveryErr == nil && !attachInstagramCaption && !attachXCaption && !isManualInstagramCaptureTask(*task) && strings.TrimSpace(text) != "" {
 					if err := w.notifier.SendText(ctx, delivery.Target, text); err != nil {
 						log.Printf("send text for task %s target %s failed: %v", task.ID, delivery.TargetID, err)
 						// A typed rejection is retryable; an ambiguous publish receipt
@@ -1221,7 +1221,14 @@ func instagramImageFiles(task tasks.Task, result download.Result, caption string
 			return nil, false, nil
 		}
 	}
-	return files, true, nil
+	// A single image keeps the preview+original pair. Multi-item posts go
+	// through the album path so images and videos arrive together in one media
+	// group with the caption attached exactly once (no separate-text + album
+	// duplicate, matching the reported rui_tachihara whole-page Story case).
+	if len(files) == 1 {
+		return files, true, nil
+	}
+	return files, false, nil
 }
 
 func instagramTimestampLabel(caption string) string {

@@ -35,7 +35,7 @@ func TestListPublicStoriesUsesExistingResolverAndCanonicalIDs(t *testing.T) {
 	calls := 0
 	c.ResolveSource = func(_ context.Context, source, target, proxy string) ResolveResult {
 		calls++
-		if source != SourceInstavideodl || target != "https://www.instagram.com/stories/demo/" || proxy != "" {
+		if source != SourceSnapinsta || target != "https://www.instagram.com/stories/demo/" || proxy != "" {
 			t.Fatalf("unexpected Story resolver request: %q %q %q", source, target, proxy)
 		}
 		return ResolveResult{Status: "ok", Username: "demo", Items: []MediaItem{

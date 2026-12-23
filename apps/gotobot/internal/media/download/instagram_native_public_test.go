@@ -17,7 +17,10 @@ func TestNativeInstagramOnlyManualGet(t *testing.T) {
 		want           bool
 	}{
 		{tasks.KindGet, true, false, post, true}, {tasks.KindGet, true, false, reel, true},
-		{tasks.KindGet, false, false, post, false}, {tasks.KindGet, false, false, reel, false},
+		// Public, resolvable Instagram URLs use the cookie-free native resolver
+		// even when the TelegramPublicInstagram provenance flag is absent, so
+		// API/forward tasks never fall through to the fixed single-cookie scope.
+		{tasks.KindGet, false, false, post, true}, {tasks.KindGet, false, false, reel, true},
 		{tasks.KindGet, true, true, post, false}, {tasks.KindForward, true, false, reel, false},
 		{tasks.KindGet, true, false, "https://www.instagram.com/stories/person/123/", true},
 		{tasks.KindGet, true, false, "https://www.instagram.com/stories/highlights/180123/", true},
@@ -27,6 +30,9 @@ func TestNativeInstagramOnlyManualGet(t *testing.T) {
 		if got := useNativePublicInstagram(tasks.Task{Kind: c.kind, TelegramPublicInstagram: c.manual, MCPScoped: c.scoped}, c.url); got != c.want {
 			t.Fatalf("unexpected routing for %+v", c)
 		}
+	}
+	if useNativePublicInstagram(tasks.Task{Kind: tasks.KindGet, ProducerID: site.MCPMediaProducer}, post) {
+		t.Fatal("MCP media producer must not use the native public resolver")
 	}
 }
 

@@ -21,6 +21,8 @@ import (
 	gotdtelegram "github.com/gotd/td/telegram"
 	"github.com/gotd/td/telegram/dcs"
 	"github.com/gotd/td/telegram/message"
+	"github.com/gotd/td/telegram/message/entity"
+	gotdhtml "github.com/gotd/td/telegram/message/html"
 	"github.com/gotd/td/telegram/message/styling"
 	"github.com/gotd/td/telegram/uploader"
 	"github.com/gotd/td/tg"
@@ -492,6 +494,27 @@ func prepareReplayMedia(ctx context.Context, ffmpegPath, path string) (string, f
 	return mediaPath, cleanup, mediaPath != path, nil
 }
 
+// looksLikeHTMLCaption reports whether a caption carries the shared social HTML
+// markup (an inline link or an expandable blockquote). Plain status/progress
+// captions never contain these and keep the plain styling path.
+func looksLikeHTMLCaption(caption string) bool {
+	return strings.Contains(caption, "<blockquote") || strings.Contains(caption, "<a href=")
+}
+
+// captionTextOptions renders a social HTML caption into Telegram entities via
+// gotd's Bot-API HTML parser, or falls back to plain text for ordinary captions.
+func captionTextOptions(caption string) []styling.StyledTextOption {
+	if strings.TrimSpace(caption) == "" {
+		return nil
+	}
+	if looksLikeHTMLCaption(caption) {
+		return []styling.StyledTextOption{styling.Custom(func(eb *entity.Builder) error {
+			return gotdhtml.HTML(strings.NewReader(caption), eb, gotdhtml.Options{})
+		})}
+	}
+	return []styling.StyledTextOption{styling.Plain(caption)}
+}
+
 // SendReplayMedia keeps supported images and videos as Telegram media so the
 // client can render a preview, while still attaching the replay caption.
 func (c *Client) SendReplayMedia(ctx context.Context, target tasks.Target, path, caption string, protectContent bool) error {
@@ -519,10 +542,7 @@ func (c *Client) SendReplayMedia(ctx context.Context, target tasks.Target, path,
 	if err != nil {
 		return err
 	}
-	captionOptions := []styling.StyledTextOption{}
-	if caption != "" {
-		captionOptions = append(captionOptions, styling.Plain(caption))
-	}
+	captionOptions := captionTextOptions(caption)
 
 	var media message.MediaOption
 	switch ext := strings.ToLower(filepath.Ext(mediaPath)); ext {
@@ -594,8 +614,8 @@ func (c *Client) sendDocument(ctx context.Context, target tasks.Target, path, ca
 	}
 
 	var m = message.File(f)
-	if caption != "" {
-		m = message.File(f, styling.Plain(caption))
+	if opts := captionTextOptions(caption); len(opts) > 0 {
+		m = message.File(f, opts...)
 	}
 	if err := c.paceTarget(ctx, target); err != nil {
 		return err
@@ -643,8 +663,8 @@ func (c *Client) sendMediaGroup(ctx context.Context, target tasks.Target, paths 
 
 		ext := strings.ToLower(filepath.Ext(p))
 		var captionOptions []styling.StyledTextOption
-		if index == 0 && strings.TrimSpace(caption) != "" {
-			captionOptions = append(captionOptions, styling.Plain(caption))
+		if index == 0 {
+			captionOptions = captionTextOptions(caption)
 		}
 		switch ext {
 		case ".mp4", ".mkv", ".mov", ".webm":
@@ -785,7 +805,11 @@ func (c *Client) SendMTProtoText(ctx context.Context, target tasks.Target, text 
 	if target.IsSelf {
 		builder = sender.Self()
 	}
-	_, err = builder.StyledText(ctx, styledTextOptions(text)...)
+	opts := styledTextOptions(text)
+	if looksLikeHTMLCaption(text) {
+		opts = captionTextOptions(text)
+	}
+	_, err = builder.StyledText(ctx, opts...)
 	return ClassifyPublishError(err)
 }
 

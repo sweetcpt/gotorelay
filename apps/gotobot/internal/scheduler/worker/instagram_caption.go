@@ -8,6 +8,7 @@ import (
 
 	"gotobot/internal/media/download"
 	"gotobot/internal/scheduler/tasks"
+	"gotobot/internal/socialcaption"
 )
 
 const telegramCaptionUTF16Limit = 1024
@@ -197,9 +198,9 @@ func composeInstagramCaption(tagsLine, timeLine, body, link, suffix string) stri
 	return truncateUTF16(candidate, telegramCaptionUTF16Limit)
 }
 
-// formatInstagramDeliveryText builds the unified manual INS caption:
-// name/person tag + #tgbot + #INS/#ins快拍, JST publish time, safe caption body
-// (truncated to Telegram's limit) and the original link.
+// formatInstagramDeliveryText builds the unified manual INS caption using the
+// shared HTML four-section layout (top person+platform+link, JST time, body
+// blockquote, bottom #tgbot #subtype) so manual and polling output match.
 func formatInstagramDeliveryText(task tasks.Task, meta *download.InstagramMetadata) string {
 	link := strings.TrimSpace(task.URL)
 	if meta != nil && strings.TrimSpace(meta.URL) != "" {
@@ -209,29 +210,19 @@ func formatInstagramDeliveryText(task tasks.Task, meta *download.InstagramMetada
 	if meta != nil && meta.IsStory {
 		isStory = true
 	}
-	name := instagramDisplayName(task, meta)
-	var tags []string
-	if name != "" {
-		tags = append(tags, "#"+name)
-	}
-	if isTelegramBotTask(task) {
-		tags = append(tags, "#tgbot")
-	}
-	if isStory {
-		tags = append(tags, "#ins快拍")
-	} else {
-		tags = append(tags, "#INS")
-	}
-	jst := time.FixedZone("JST", 9*60*60)
-	timeLine := instagramTimeJST(task, meta).In(jst).Format("2006-01-02 15:04:05 JST")
 	body := ""
 	if meta != nil {
 		body = strings.TrimSpace(meta.Caption)
 	}
-	if body == link {
-		body = ""
-	}
-	return composeInstagramCaption(strings.Join(tags, " "), timeLine, body, link, "")
+	return socialcaption.Render(socialcaption.Input{
+		Person:       instagramDisplayName(task, meta),
+		Platform:     "INS",
+		Subtype:      socialcaption.SubtypeTag("INS", "", isStory),
+		URL:          link,
+		Body:         body,
+		PublishedAt:  instagramTimeJST(task, meta),
+		IncludeTgbot: true,
+	})
 }
 
 func withInstagramCaptionSuffix(caption, suffix string) string {

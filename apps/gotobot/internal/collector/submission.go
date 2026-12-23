@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"gotobot/internal/scheduler/tasks"
+	"gotobot/internal/socialcaption"
 )
 
 type RecordSubmitter interface {
@@ -120,8 +121,8 @@ func formatSocialDeliveryText(post CollectedPost, planned tasks.Task, body strin
 	if person == "" {
 		person = strings.TrimPrefix(strings.TrimSpace(post.Source.Account), "@")
 	}
-	personTag := strings.ReplaceAll(strings.ReplaceAll(person, " ", ""), "\u3000", "")
-	jst := time.FixedZone("JST", 9*60*60)
+	platform := socialcaption.PlatformTag(post.Source.Platform)
+	subtype := socialcaption.SubtypeTag(platform, post.Kind, post.Kind == "instagram_story")
 	when := post.PublishedAt
 	if when.IsZero() {
 		when = post.DiscoveredAt
@@ -129,24 +130,13 @@ func formatSocialDeliveryText(post CollectedPost, planned tasks.Task, body strin
 	if when.IsZero() {
 		when = time.Now()
 	}
-	ts := when.In(jst).Format("2006-01-02 15:04:05 JST")
-
-	tag := "#X"
-	if post.Source.Platform == "instagram" {
-		if post.Kind == "instagram_story" {
-			tag = "#ins快拍"
-		} else {
-			tag = "#ins"
-		}
-	}
-
-	body = strings.TrimSpace(body)
-	if post.Source.Platform == "instagram" && post.Kind == "instagram_story" && body == strings.TrimSpace(post.URL) {
-		body = ""
-	}
-	header := "#" + personTag + "\n" + ts
-	if body == "" {
-		return header + "\n\n" + tag
-	}
-	return header + "\n\n" + body + "\n\n" + tag
+	return socialcaption.Render(socialcaption.Input{
+		Person:       person,
+		Platform:     platform,
+		Subtype:      subtype,
+		URL:          post.URL,
+		Body:         body,
+		PublishedAt:  when,
+		IncludeTgbot: true,
+	})
 }
