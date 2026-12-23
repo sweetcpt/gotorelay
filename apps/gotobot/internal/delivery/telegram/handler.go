@@ -7,6 +7,7 @@ import (
 	"log"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"gotobot/internal/config"
@@ -36,16 +37,20 @@ type UsernameResolver interface {
 }
 
 type Handler struct {
-	cfg        config.Config
-	queue      *queue.Queue
-	auth       *security.Service
-	whitelist  WhitelistWriter
-	recent     RecentLister
-	ledger     *tasks.Ledger
-	runtimeCfg *state.RuntimeConfigStore
-	resolver   UsernameResolver
-	planner    tasks.Planner
-	submitter  taskqueue.Submitter
+	cfg          config.Config
+	queue        *queue.Queue
+	auth         *security.Service
+	whitelist    WhitelistWriter
+	recent       RecentLister
+	ledger       *tasks.Ledger
+	runtimeCfg   *state.RuntimeConfigStore
+	resolver     UsernameResolver
+	planner      tasks.Planner
+	submitter    taskqueue.Submitter
+	notifier     Notifier
+	lifecycleCtx context.Context
+	hlsdlOnce    sync.Once
+	hlsdl        *hlsdlManager
 }
 
 // SetPlanner installs an optional route planner before Telegram tasks enter
@@ -56,6 +61,14 @@ func (h *Handler) SetPlanner(planner tasks.Planner) {
 
 func (h *Handler) SetSubmitter(submitter taskqueue.Submitter) {
 	h.submitter = submitter
+}
+
+func (h *Handler) SetNotifier(notifier Notifier) {
+	h.notifier = notifier
+}
+
+func (h *Handler) SetLifecycleContext(ctx context.Context) {
+	h.lifecycleCtx = ctx
 }
 
 func NewHandler(cfg config.Config, q *queue.Queue, authz *security.Service, whitelist WhitelistWriter, recent RecentLister, ledger *tasks.Ledger, runtimeCfg *state.RuntimeConfigStore, resolver UsernameResolver) *Handler {
@@ -82,6 +95,9 @@ func (h *Handler) HandleMessage(ctx context.Context, msg IncomingMessage) (strin
 	if !h.auth.IsAllowed(msg.From.ID) {
 		return fmt.Sprintf("你没有权限使用这个机器人\n你的 user_id: %d", msg.From.ID), nil
 	}
+	if isHLSDLPastedPayload(text) {
+		return h.handleHLSDLPayload(ctx, msg.Chat, msg.From.ID, text)
+	}
 	return h.enqueueGet(ctx, msg.Chat, msg.From.ID, text)
 }
 
@@ -93,7 +109,12 @@ func (h *Handler) handleCommand(ctx context.Context, msg IncomingMessage, text s
 
 	switch cmd {
 	case "/start", "/help":
-		return "/get <url>（Instagram 帖子/Reel/Story/Highlight 默认走第三方免 Cookie 解析）\n/tag <site> <tag> [count]\n/allow @username | reply\n/deny @username | reply\n/list\n/config\n/recent", nil
+		return "/get <url>（Instagram 帖子/Reel/Story/Highlight 默认走第三方免 Cookie 解析）\n/tag <site> <tag> [count]\n/hlsdl status | cancel [id] | dest [remote:path]\n/allow @username | reply\n/deny @username | reply\n/list\n/config\n/recent", nil
+	case "/hlsdl":
+		if !h.auth.IsAllowed(msg.From.ID) {
+			return fmt.Sprintf("你没有权限使用这个命令\n你的 user_id: %d", msg.From.ID), nil
+		}
+		return h.handleHLSDLCommand(args)
 	case "/get":
 		if !h.auth.IsAllowed(msg.From.ID) {
 			return fmt.Sprintf("你没有权限使用这个命令\n你的 user_id: %d", msg.From.ID), nil
