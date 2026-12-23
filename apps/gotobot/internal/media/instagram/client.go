@@ -19,12 +19,13 @@ const defaultMaxMediaBytes int64 = 256 * 1024 * 1024
 // Client is the pure-Go, cookie-free Instagram resolver and downloader shared
 // by manual TG Bot downloads and scheduled Instagram polling.
 type Client struct {
-	downloadItem   func(context.Context, string, string, string) error
-	Proxy          string
-	MaxMediaBytes  int64
-	Balancer       *SourceBalancer
-	ResolveSource  func(ctx context.Context, source, targetURL, proxy string) ResolveResult
-	EnumeratePosts func(ctx context.Context, username string, limit int) ([]PostSummary, error)
+	downloadItem     func(context.Context, string, string, string) error
+	embedHTMLFetcher func(ctx context.Context, code, route string) (string, error)
+	Proxy            string
+	MaxMediaBytes    int64
+	Balancer         *SourceBalancer
+	ResolveSource    func(ctx context.Context, source, targetURL, proxy string) ResolveResult
+	EnumeratePosts   func(ctx context.Context, username string, limit int) ([]PostSummary, error)
 }
 
 func NewClient(proxy string, maxMediaBytes int64) *Client {
@@ -40,20 +41,29 @@ func NewClient(proxy string, maxMediaBytes int64) *Client {
 
 func (c *Client) callSource(ctx context.Context, source, targetURL string) ResolveResult {
 	if c.ResolveSource != nil {
-		return c.ResolveSource(ctx, source, targetURL, c.Proxy)
+		res := c.ResolveSource(ctx, source, targetURL, c.Proxy)
+		if res.Source == "" {
+			res.Source = source
+		}
+		return res
 	}
+	var res ResolveResult
 	switch source {
 	case SourceInstavideodl:
 		return resolveInstavideodl(ctx, targetURL, c.Proxy)
 	case SourceSaveclip:
-		return resolveSaveclip(ctx, targetURL, c.Proxy)
+		res = resolveSaveclip(ctx, targetURL, c.Proxy)
 	case SourceSnapinsta:
-		return resolveSnapinsta(ctx, targetURL, c.Proxy)
+		res = resolveSnapinsta(ctx, targetURL, c.Proxy)
 	case SourceIndown:
-		return resolveIndown(ctx, targetURL, c.Proxy)
+		res = resolveIndown(ctx, targetURL, c.Proxy)
 	default:
 		return ResolveResult{Source: source, Status: "error", Mode: "none", Error: errUnsupportedSource.Error()}
 	}
+	if res.Source == "" {
+		res.Source = source
+	}
+	return res
 }
 
 func (c *Client) orderedSources(info TargetInfo) []string {
@@ -63,21 +73,7 @@ func (c *Client) orderedSources(info TargetInfo) []string {
 	} else {
 		base = append([]string(nil), DefaultSources...)
 	}
-	if info.Kind == KindStoryFull {
-		var pri []string
-		for _, p := range StoryPrioritySources {
-			for _, s := range base {
-				if s == p {
-					pri = append(pri, p)
-					break
-				}
-			}
-		}
-		if len(pri) > 0 {
-			return pri
-		}
-	}
-	if info.Kind == KindStoryItem || info.Kind == KindHighlight {
+	if info.Kind == KindStoryFull || info.Kind == KindStoryItem || info.Kind == KindHighlight {
 		inPri := make(map[string]bool, len(StoryPrioritySources))
 		var pri, rest []string
 		for _, p := range StoryPrioritySources {
@@ -123,9 +119,10 @@ func (c *Client) Resolve(ctx context.Context, rawURL string) (ResolveResult, err
 
 	for _, source := range sources {
 		res := c.callSource(ctx, source, target)
-		if info.Kind == KindStoryItem && info.StoryID != "" {
-			res = FilterStoryResult(res, info.StoryID)
+		if res.Source == "" {
+			res.Source = source
 		}
+		res = prepareResolvedResult(info, res)
 		if res.Status == "ok" && len(res.Items) > 0 {
 			if c.Balancer != nil {
 				c.Balancer.RecordSuccess(source)
@@ -152,16 +149,29 @@ func (c *Client) Resolve(ctx context.Context, rawURL string) (ResolveResult, err
 
 // DownloadToDir resolves and downloads all media items directly into outputDir
 // as flat, sequentially numbered files (01.jpg, 02.mp4, ...) with no .txt/.json
-// or nested directories. It enforces carousel completeness: every resolved item
-// must be downloaded and non-empty, switching to the next source if a source
-// fails mid-carousel.
+// or nested directories. It keeps the original signature for callers that only
+// need files; new callers should use DownloadWithMetadata for structured data.
 func (c *Client) DownloadToDir(ctx context.Context, rawURL, outputDir string) ([]string, int, error) {
+	res, err := c.download(ctx, rawURL, outputDir, false)
+	if err != nil {
+		return nil, 0, err
+	}
+	return res.Files, res.Expected, nil
+}
+
+// DownloadWithMetadata resolves and downloads media into outputDir and returns
+// structured metadata (owner, caption/title, publish time) with the files.
+func (c *Client) DownloadWithMetadata(ctx context.Context, rawURL, outputDir string) (DownloadResult, error) {
+	return c.download(ctx, rawURL, outputDir, true)
+}
+
+func (c *Client) download(ctx context.Context, rawURL, outputDir string, withMetadata bool) (DownloadResult, error) {
 	target := strings.TrimSpace(rawURL)
 	if target == "" {
-		return nil, 0, errors.New("instagram url is empty")
+		return DownloadResult{}, errors.New("instagram url is empty")
 	}
 	if err := os.MkdirAll(outputDir, 0o755); err != nil {
-		return nil, 0, fmt.Errorf("create instagram output dir: %w", err)
+		return DownloadResult{}, fmt.Errorf("create instagram output dir: %w", err)
 	}
 
 	info := ClassifyTarget(target)
@@ -183,12 +193,13 @@ func (c *Client) DownloadToDir(ctx context.Context, rawURL, outputDir string) ([
 	}
 	for _, source := range sources {
 		if err := ctx.Err(); err != nil {
-			return nil, 0, err
+			return DownloadResult{}, err
 		}
 		res := c.callSource(ctx, source, target)
-		if info.Kind == KindStoryItem && info.StoryID != "" {
-			res = FilterStoryResult(res, info.StoryID)
+		if res.Source == "" {
+			res.Source = source
 		}
+		res = prepareResolvedResult(info, res)
 		if res.Status != "ok" || len(res.Items) == 0 {
 			if c.Balancer != nil && !(info.Kind == KindStoryFull && res.Status == "empty") {
 				c.Balancer.RecordFailure(source)
@@ -199,6 +210,7 @@ func (c *Client) DownloadToDir(ctx context.Context, rawURL, outputDir string) ([
 
 		expected := len(res.Items)
 		if expected > 20 {
+			errs = append(errs, fmt.Sprintf("%s: resolver returned too many items", source))
 			continue
 		}
 		downloaded := make([]string, 0, expected)
@@ -227,11 +239,18 @@ func (c *Client) DownloadToDir(ctx context.Context, rawURL, outputDir string) ([
 			if c.Balancer != nil {
 				c.Balancer.RecordSuccess(source)
 			}
-			return downloaded, expected, nil
+			out := DownloadResult{
+				Files: downloaded, Expected: expected, Source: res.Source,
+				Info: info, Items: res.Items,
+			}
+			if withMetadata {
+				c.populateDownloadMetadata(ctx, &out, target, res)
+			}
+			return out, nil
 		}
 		for _, dst := range downloaded {
 			if err := os.Remove(dst); err != nil {
-				return nil, 0, errors.New("cannot clear incomplete Instagram media")
+				return DownloadResult{}, errors.New("cannot clear incomplete Instagram media")
 			}
 		}
 		if c.Balancer != nil {
@@ -239,7 +258,59 @@ func (c *Client) DownloadToDir(ctx context.Context, rawURL, outputDir string) ([
 		}
 	}
 
-	return nil, 0, fmt.Errorf("instagram native download incomplete or failed: %s", strings.Join(errs, "; "))
+	return DownloadResult{}, fmt.Errorf("instagram native download incomplete or failed: %s", strings.Join(errs, "; "))
+}
+
+func (c *Client) populateDownloadMetadata(ctx context.Context, out *DownloadResult, target string, res ResolveResult) {
+	if out == nil {
+		return
+	}
+	out.IsStory = out.Info.Kind == KindStoryFull || out.Info.Kind == KindStoryItem
+	username := strings.TrimPrefix(strings.TrimSpace(res.Username), "@")
+	if username == "" {
+		username = strings.TrimPrefix(strings.TrimSpace(out.Info.Username), "@")
+	}
+	caption := strings.TrimSpace(res.Caption)
+	ts := res.TakenAt
+	timeSource := ""
+	if !out.IsStory && out.Info.Kind == KindPost {
+		meta := c.FetchPostMetadata(ctx, target)
+		if meta.Username != "" {
+			username = strings.TrimPrefix(strings.TrimSpace(meta.Username), "@")
+		}
+		if meta.Caption != "" {
+			caption = meta.Caption
+		}
+		if meta.TakenAt > 0 {
+			ts = meta.TakenAt
+		}
+		timeSource = meta.TimeSource
+	}
+	mediaPK := ""
+	if len(res.Items) > 0 {
+		mediaPK = res.Items[0].MediaPK
+		if ts <= 0 {
+			ts = res.Items[0].TakenAt
+		}
+	}
+	if out.Info.StoryID != "" {
+		mediaPK = out.Info.StoryID
+	}
+	if ts <= 0 || timeSource == "" || timeSource == "fallback" {
+		if inferred, src := InferTimestamp(ts, mediaPK, out.Info.PostCode); inferred > 0 {
+			ts, timeSource = inferred, src
+		}
+	}
+	if ts > 0 && timeSource == "" {
+		timeSource = "exact"
+	}
+	if timeSource == "" {
+		timeSource = "fallback"
+	}
+	out.Username = username
+	out.Caption = CleanCaption(caption)
+	out.TakenAt = ts
+	out.TimeSource = timeSource
 }
 
 func (c *Client) downloadFile(ctx context.Context, mediaURL, dest, referer string) error {

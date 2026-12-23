@@ -1681,6 +1681,9 @@ func (w *Worker) handleTask(ctx context.Context, task tasks.Task) {
 	}
 	artifactPaths := resultPaths(result)
 	keepTaskTemp = len(artifactPaths) > 0
+	if strings.TrimSpace(task.Text) == "" && isManualInstagramCaptureTask(task) {
+		task.Text = formatInstagramDeliveryText(task, result.Instagram)
+	}
 
 	if !silentSocialTask(task) {
 		w.dispatchTaskEvent(ctx, "download.complete", task, "下载完成")
@@ -1705,6 +1708,9 @@ func (w *Worker) handleTask(ctx context.Context, task tasks.Task) {
 
 func (w *Worker) handleManagedArtifactRetry(ctx context.Context, task tasks.Task) {
 	task = task.FreezeDeliveries()
+	if strings.TrimSpace(task.Text) == "" && isManualInstagramCaptureTask(task) {
+		task.Text = formatInstagramDeliveryText(task, nil)
+	}
 	task.Status = tasks.StatusUploading
 	task.Error = ""
 	task.UpdatedAt = time.Now().UTC()
@@ -2086,6 +2092,10 @@ func (w *Worker) processAndUpload(ctx context.Context, task tasks.Task, root str
 	}
 
 	// Photo/video files are sent exactly once as media. Other file types are sent once as documents.
+	manualInstagramCaption := ""
+	if isManualInstagramCaptureTask(task) {
+		manualInstagramCaption = strings.TrimSpace(task.Text)
+	}
 	for i := 0; i < len(standardFiles); i += 10 {
 		end := i + 10
 		if end > len(standardFiles) {
@@ -2099,7 +2109,29 @@ func (w *Worker) processAndUpload(ctx context.Context, task tasks.Task, root str
 			published = true
 			continue
 		}
-		if err := w.notifier.SendMediaGroup(ctx, task.Target, chunk, w.protectContent); err != nil {
+		sendGroup := w.notifier.SendMediaGroup
+		groupCaption := ""
+		if i == 0 && manualInstagramCaption != "" {
+			if sender, ok := w.notifier.(interface {
+				SendMediaGroupWithCaption(context.Context, tasks.Target, []string, string, bool) error
+			}); ok {
+				sendGroup = nil
+				groupCaption = manualInstagramCaption
+				if err := sender.SendMediaGroupWithCaption(ctx, task.Target, chunk, groupCaption, w.protectContent); err != nil {
+					if telegram.IsRecoverableAlbumError(err) {
+						if fallbackErr := w.uploadAlbumFallback(ctx, task, chunk, isMissAV); fallbackErr != nil {
+							return fallbackErr
+						}
+						published = true
+						continue
+					}
+					return err
+				}
+				published = true
+				continue
+			}
+		}
+		if err := sendGroup(ctx, task.Target, chunk, w.protectContent); err != nil {
 			if telegram.IsRecoverableAlbumError(err) {
 				if fallbackErr := w.uploadAlbumFallback(ctx, task, chunk, isMissAV); fallbackErr != nil {
 					return fallbackErr
@@ -2136,7 +2168,11 @@ func (w *Worker) processAndUpload(ctx context.Context, task tasks.Task, root str
 		if err := w.zipFilesNamed(images, entryNames, zipPath); err != nil {
 			return fmt.Errorf("create image archive: %w", err)
 		}
-		caption := fmt.Sprintf("%s · 原图打包 共 %d 张", socialSourceLabel(task), len(images))
+		archiveSuffix := fmt.Sprintf("原图打包 共 %d 张", len(images))
+		caption := fmt.Sprintf("%s · %s", socialSourceLabel(task), archiveSuffix)
+		if isManualInstagramCaptureTask(task) && strings.TrimSpace(task.Text) != "" {
+			caption = withInstagramCaptionSuffix(task.Text, archiveSuffix)
+		}
 		if replaySender, ok := w.notifier.(interface {
 			SendReplayDocument(context.Context, tasks.Target, string, string, bool) error
 		}); ok {
@@ -2354,6 +2390,9 @@ func (w *Worker) sendOriginalVideoDocument(ctx context.Context, task tasks.Task,
 	}
 	defer cleanup()
 	caption := "📦 原画无损文档 · " + filepath.Base(docPath)
+	if isManualInstagramCaptureTask(task) && strings.TrimSpace(task.Text) != "" {
+		caption = withInstagramCaptionSuffix(task.Text, "📦 原画无损文档")
+	}
 	if docSender, ok := w.notifier.(interface {
 		SendReplayDocument(context.Context, tasks.Target, string, string, bool) error
 	}); ok {
@@ -2368,11 +2407,26 @@ func isPlaceholderMediaBase(base string) bool {
 	case "", "none", "null", "source", "tmp", "temp":
 		return true
 	}
+	if lower != "" {
+		allDigits := true
+		for _, r := range lower {
+			if r < '0' || r > '9' {
+				allDigits = false
+				break
+			}
+		}
+		if allDigits {
+			return true
+		}
+	}
 	return strings.HasPrefix(lower, "none_") || strings.HasPrefix(lower, "source_") ||
 		strings.HasPrefix(lower, "tmp_") || strings.HasPrefix(lower, "temp_")
 }
 
 func buildDirectMediaCaption(task tasks.Task, path string) string {
+	if isManualInstagramCaptureTask(task) && strings.TrimSpace(task.Text) != "" {
+		return strings.TrimSpace(task.Text)
+	}
 	source := task.RoutingSource()
 	site := notifyfmt.PlatformName(source.Site)
 	var lines []string

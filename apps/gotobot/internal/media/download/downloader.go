@@ -32,6 +32,19 @@ type FileResult struct {
 type Result struct {
 	Files       []FileResult
 	ExternalURL string
+	Instagram   *InstagramMetadata
+}
+
+// InstagramMetadata carries structured metadata returned by the public
+// Instagram resolver so delivery captions no longer depend on temp filenames.
+type InstagramMetadata struct {
+	URL        string
+	Kind       string
+	Username   string
+	IsStory    bool
+	Caption    string
+	TakenAt    int64
+	TimeSource string
 }
 
 type tikTokMediaDownloader interface {

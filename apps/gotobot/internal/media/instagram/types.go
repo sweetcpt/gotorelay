@@ -40,6 +40,19 @@ type MediaItem struct {
 	Note     string
 }
 
+const (
+	// StoryScopeUnspecified is used by injected/legacy resolvers; callers keep
+	// legacy compatibility for those results.
+	StoryScopeUnspecified = ""
+	// StoryScopeStory marks a resolver response obtained from a story-scoped
+	// path (snapinsta/indown resolving an actual /stories/ URL).
+	StoryScopeStory = "story"
+	// StoryScopePostOrUnknown marks generic resolvers and sources that can
+	// return post/profile media for a story URL (e.g. instavideodl /api/stories
+	// returning recent feed posts).
+	StoryScopePostOrUnknown = "post_or_unknown"
+)
+
 type ResolveResult struct {
 	Source        string
 	Status        string // "ok", "empty", "error"
@@ -50,6 +63,21 @@ type ResolveResult struct {
 	TakenAt       int64
 	Caption       string
 	VerifiedEmpty bool
+	StoryScope    string
+}
+
+// DownloadResult is the structured result returned by DownloadWithMetadata.
+type DownloadResult struct {
+	Files      []string
+	Expected   int
+	Source     string
+	Info       TargetInfo
+	Username   string
+	Caption    string
+	TakenAt    int64
+	TimeSource string
+	IsStory    bool
+	Items      []MediaItem
 }
 
 type PostSummary struct {
@@ -170,29 +198,28 @@ func NormalizeURL(rawURL string) string {
 	return raw
 }
 
-// FilterStoryResult keeps only the media item matching an individual story URL's story_id.
+// FilterStoryResult keeps only the media item strictly matching an individual
+// story URL's StoryID/MediaPK. A source returning unidentifiable items is
+// rejected so a post/profile image can never pass as the requested story.
 func FilterStoryResult(res ResolveResult, storyID string) ResolveResult {
-	if res.Status != "ok" || len(res.Items) == 0 || storyID == "" {
+	if res.Status != "ok" || storyID == "" {
 		return res
 	}
-	var withPK []MediaItem
-	for _, it := range res.Items {
-		if it.MediaPK != "" {
-			withPK = append(withPK, it)
+	if len(res.Items) == 0 {
+		return ResolveResult{
+			Source: res.Source, Status: "empty", Mode: res.Mode,
+			Error: fmt.Sprintf("story id %s returned no media items", storyID),
 		}
 	}
-	if len(withPK) > 0 {
-		var matched []MediaItem
-		for _, it := range res.Items {
-			if it.MediaPK == storyID {
-				matched = append(matched, it)
-			}
+	want := normalizeStoryID(storyID)
+	var matched []MediaItem
+	for _, it := range res.Items {
+		id := normalizeStoryID(it.MediaPK)
+		if id != "" && id == want {
+			matched = append(matched, it)
 		}
-		if len(matched) > 0 {
-			out := res
-			out.Items = matched
-			return out
-		}
+	}
+	if len(matched) == 0 {
 		return ResolveResult{
 			Source: res.Source,
 			Status: "empty",
@@ -200,15 +227,9 @@ func FilterStoryResult(res ResolveResult, storyID string) ResolveResult {
 			Error:  fmt.Sprintf("story id %s not found in %d returned items", storyID, len(res.Items)),
 		}
 	}
-	if len(res.Items) == 1 {
-		return res
-	}
-	return ResolveResult{
-		Source: res.Source,
-		Status: "error",
-		Mode:   res.Mode,
-		Error:  fmt.Sprintf("cannot filter individual story: source returned %d items without media ids", len(res.Items)),
-	}
+	out := res
+	out.Items = matched
+	return out
 }
 
 // PublicOptInURL canonicalizes an explicitly opted-in post/reel before any
