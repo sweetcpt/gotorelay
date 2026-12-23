@@ -11,7 +11,7 @@ import (
 func TestThirdPartyStoriesUsesOnlyCanonicalMediaReferences(t *testing.T) {
 	c := instagrammedia.NewClient("", 0)
 	c.ResolveSource = func(_ context.Context, provider, u, proxy string) instagrammedia.ResolveResult {
-		if provider != instagrammedia.SourceInstavideodl || u != "https://www.instagram.com/stories/demo/" || proxy != "" {
+		if provider != instagrammedia.SourceSnapinsta || u != "https://www.instagram.com/stories/demo/" || proxy != "" {
 			t.Fatalf("unexpected resolver route: %q %q %q", provider, u, proxy)
 		}
 		return instagrammedia.ResolveResult{Status: "ok", Items: []instagrammedia.MediaItem{{MediaPK: "123", TakenAt: 1700000000, Kind: "video", URL: "https://example.test/signed"}}}

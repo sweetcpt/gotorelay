@@ -150,7 +150,8 @@ func (d *Downloader) downloadURL(ctx context.Context, strategy site.Strategy, ta
 		ctx, cancel = context.WithTimeout(ctx, d.cfg.CommandTimeout)
 		defer cancel()
 	}
-	if useNativePublicInstagram(task, strategy.URL) {
+	if useNativePublicInstagram(task, strategy.URL) ||
+		(d.cfg.InstagramPoolManifest == "" && isCookieFreePublicInstagram(task, strategy.URL)) {
 		return d.runNativePublicInstagram(ctx, strategy.URL, task)
 	}
 	lease, err := d.acquireCookieLease(ctx, strategy)
