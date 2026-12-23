@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.3.1 (2026-12-23)
+
+- **Instagram `ins-downloader 0.7.0` 接入与快拍稳定性修复**（[PR #36](https://github.com/sweetcpt/gotorelay/pull/36)）：
+  - **接入 `ins-downloader 0.7.0`**：升级并集成新版 `ins-downloader` 协议与快拍元数据解析能力。
+  - **整页快拍防串帖校验**：针对快拍整页链接增加严格防串帖校验，拦截下载器误返回普通帖子（Post/Reel）的结果，避免错抓误发。
+  - **视频快拍回退修复**：修复视频快拍下载与元信息缺失时的回退逻辑，提升快拍视频成功率与稳定性。
+  - **统一配文与时间补全**：统一 Instagram 帖子与快拍的元信息配文格式，补全缺失的发布时间字段。
+
 ## v0.3.0 (2026-12-23)
 
 - **MCP v2 Phase 1 — 核心业务工具聚合、OAuth 1h/60d 长续签与插件 2.0.0**（[PR #25](https://github.com/sweetcpt/gotorelay/pull/25)）：
