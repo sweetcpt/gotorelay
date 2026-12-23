@@ -247,6 +247,21 @@ func (c *Client) SendText(ctx context.Context, target tasks.Target, text string)
 	return nil
 }
 
+// SendArchiveCard sends the completion card with an inline keyboard through
+// the Bot API when the requesting chat is addressable by the bot. Otherwise it
+// falls back to the normal sender with a plain-text version of the links.
+func (c *Client) SendArchiveCard(ctx context.Context, target tasks.Target, card ArchiveCard) error {
+	token := strings.TrimSpace(c.cfg.Token)
+	if token != "" {
+		if chatID, ok := archiveCardChatID(target); ok {
+			if err := sendBotArchiveCard(ctx, botNotificationHTTP, token, chatID, card); err == nil {
+				return nil
+			}
+		}
+	}
+	return c.SendText(ctx, target, card.PlainText)
+}
+
 func (c *Client) SendProgress(ctx context.Context, target tasks.Target, text string) error {
 	if key := streamProgressKey(text); key != "" {
 		return c.SendOrEditProgress(ctx, target, key, text)

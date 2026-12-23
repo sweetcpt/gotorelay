@@ -59,6 +59,8 @@ type Result struct {
 	ExternalURL       string
 	RemotePaths       []string // per-file remote paths, persisted for read-only reconciliation
 	RemoteState       string
+	OpenListWebURL    string                   // public browser entry (file or directory)
+	OpenListFiles     []tasks.OpenListFileLink // per-file signed /d/ deep links
 	ReceiptVerifiedAt time.Time
 	CollectionStatus  string
 	CollectionError   string

@@ -1120,11 +1120,13 @@ func (w *Worker) deliverResult(ctx context.Context, task *tasks.Task, result dow
 				cleanupCover()
 				// A known BV or remote path survives a failed readback. It is a
 				// reconciliation candidate, not a successful receipt.
-				if uploadResult.ExternalID != "" || uploadResult.ExternalURL != "" || len(uploadResult.RemotePaths) > 0 || uploadResult.RemoteState != "" || !uploadResult.ReceiptVerifiedAt.IsZero() {
+				if uploadResult.ExternalID != "" || uploadResult.ExternalURL != "" || len(uploadResult.RemotePaths) > 0 || uploadResult.RemoteState != "" || uploadResult.OpenListWebURL != "" || len(uploadResult.OpenListFiles) > 0 || !uploadResult.ReceiptVerifiedAt.IsZero() {
 					delivery.ExternalID = uploadResult.ExternalID
 					delivery.ExternalURL = uploadResult.ExternalURL
 					delivery.RemotePaths = append([]string(nil), uploadResult.RemotePaths...)
 					delivery.RemoteState = uploadResult.RemoteState
+					delivery.OpenListWebURL = uploadResult.OpenListWebURL
+					delivery.OpenListFiles = append([]tasks.OpenListFileLink(nil), uploadResult.OpenListFiles...)
 					delivery.ReceiptVerifiedAt = uploadResult.ReceiptVerifiedAt
 				}
 				if err == nil && (task.ProducerID == tasks.ShowroomBilibiliProducer || task.ProducerID == tasks.ShowroomOpenListProducer) {
@@ -1212,6 +1214,23 @@ func (w *Worker) deliverResult(ctx context.Context, task *tasks.Task, result dow
 		}
 		if platform == tasks.PlatformTelegram && completeMessage != "" && w.notifier != nil && w.events == nil && !silentSocialTask(*task) {
 			_ = w.notifier.SendText(ctx, delivery.Target, completeMessage)
+		}
+		// Manual /get gd and /get gd-only tasks request exactly one archive
+		// card to the requesting chat once their OpenList delivery is durably
+		// Done. The persisted flag keeps crash recovery from re-sending it.
+		if platform == tasks.PlatformOpenList && delivery.ArchiveNotify && !delivery.ArchiveNotified && w.notifier != nil {
+			if sender, ok := w.notifier.(telegram.ArchiveCardSender); ok {
+				card := telegram.ArchiveCardFromDelivery(*task, *delivery)
+				if err := sender.SendArchiveCard(ctx, task.Target, card); err != nil {
+					log.Printf("send archive card task=%s failed: %v", task.ID, err)
+				} else {
+					delivery.ArchiveNotified = true
+					delivery.UpdatedAt = time.Now().UTC()
+					if err := w.recordTask(*task, artifactPaths); err != nil {
+						log.Printf("persist archive card receipt task=%s failed: %v", task.ID, err)
+					}
+				}
+			}
 		}
 		if !silentSocialTask(*task) {
 			w.dispatchTaskEvent(ctx, "delivery."+string(platform)+".completed", *task, fmt.Sprintf("%s 交付完成", platform))

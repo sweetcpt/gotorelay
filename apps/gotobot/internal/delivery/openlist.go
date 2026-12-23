@@ -41,6 +41,7 @@ type OpenListTargetConfig struct {
 	ID             string
 	DisplayName    string
 	BaseURL        string
+	PublicBaseURL  string // browser/VLC-accessible public entry; falls back to BaseURL when empty
 	MountPath      string
 	AccountID      string
 	Token          string
@@ -85,6 +86,7 @@ func (u *OpenListUploader) SetTarget(target OpenListTargetConfig) {
 	}
 	target.ID = id
 	target.BaseURL = strings.TrimRight(strings.TrimSpace(target.BaseURL), "/")
+	target.PublicBaseURL = strings.TrimRight(strings.TrimSpace(target.PublicBaseURL), "/")
 	if strings.TrimSpace(target.MountPath) == "" {
 		target.MountPath = "/"
 	}
@@ -179,6 +181,7 @@ func (u *OpenListUploader) Upload(ctx context.Context, req Request) (Result, err
 	type fileOutcome struct {
 		remotePath string
 		mode       string
+		sign       string
 		err        error
 	}
 	outcomes := make([]fileOutcome, len(files))
@@ -195,8 +198,8 @@ func (u *OpenListUploader) Upload(ctx context.Context, req Request) (Result, err
 				outcomes[idx] = fileOutcome{err: ctx.Err()}
 				return
 			}
-			remotePath, mode, upErr := u.uploadAndVerifyOne(ctx, target, token, remoteDir, pathOnDisk)
-			outcomes[idx] = fileOutcome{remotePath: remotePath, mode: mode, err: upErr}
+			remotePath, mode, sign, upErr := u.uploadAndVerifyOne(ctx, target, token, remoteDir, pathOnDisk)
+			outcomes[idx] = fileOutcome{remotePath: remotePath, mode: mode, sign: sign, err: upErr}
 		}(i, localPath)
 	}
 	wg.Wait()
@@ -265,11 +268,28 @@ func (u *OpenListUploader) Upload(ctx context.Context, req Request) (Result, err
 	if len(remotePaths) > 1 {
 		extURL = target.BaseURL + escapeOpenListPath(remoteDir)
 	}
+	webPath := remotePaths[0]
+	if len(remotePaths) > 1 {
+		webPath = remoteDir
+	}
+	webURL := openListWebURL(target, webPath)
+	fileLinks := make([]tasks.OpenListFileLink, 0, len(outcomes))
+	for _, out := range outcomes {
+		if out.err != nil || strings.TrimSpace(out.remotePath) == "" || strings.TrimSpace(out.sign) == "" {
+			continue
+		}
+		fileLinks = append(fileLinks, tasks.OpenListFileLink{
+			RemotePath: out.remotePath,
+			DirectURL:  openListDirectURL(target, out.remotePath, out.sign),
+		})
+	}
 	return Result{
 		ExternalID:        extID,
 		ExternalURL:       extURL,
 		RemotePaths:       append([]string(nil), remotePaths...),
 		RemoteState:       remoteState,
+		OpenListWebURL:    webURL,
+		OpenListFiles:     fileLinks,
 		ReceiptVerifiedAt: time.Now().UTC(),
 	}, nil
 }
@@ -309,18 +329,18 @@ func (u *OpenListUploader) resolveToken(ctx context.Context, target OpenListTarg
 	return tok, cleanup, nil
 }
 
-func (u *OpenListUploader) uploadAndVerifyOne(ctx context.Context, target OpenListTargetConfig, token, remoteDir, localPath string) (string, string, error) {
+func (u *OpenListUploader) uploadAndVerifyOne(ctx context.Context, target OpenListTargetConfig, token, remoteDir, localPath string) (string, string, string, error) {
 	info, err := os.Stat(localPath)
 	if err != nil {
-		return "", "", fmt.Errorf("stat local file: %w", err)
+		return "", "", "", fmt.Errorf("stat local file: %w", err)
 	}
 	if !info.Mode().IsRegular() || info.Size() <= 0 {
-		return "", "", fmt.Errorf("invalid media file size for %s", filepath.Base(localPath))
+		return "", "", "", fmt.Errorf("invalid media file size for %s", filepath.Base(localPath))
 	}
 	localSize := info.Size()
 	fileName := sanitizeOpenListSegment(filepath.Base(localPath))
 	if fileName == "" {
-		return "", "", errors.New("invalid local filename")
+		return "", "", "", errors.New("invalid local filename")
 	}
 	remotePath := joinOpenListPOSIX(remoteDir, fileName)
 
@@ -328,32 +348,32 @@ func (u *OpenListUploader) uploadAndVerifyOne(ctx context.Context, target OpenLi
 	// and idempotently accept exact matches when reconciling an uncertain retry.
 	existing, found, err := u.fsGet(ctx, target, token, remotePath)
 	if err != nil {
-		return remotePath, "", err
+		return remotePath, "", "", err
 	}
 	if found {
 		if existing.Size != localSize {
-			return remotePath, "", fmt.Errorf("%w: remote file %s already exists with size %d (local %d)", errOpenListConflict, remotePath, existing.Size, localSize)
+			return remotePath, "", "", fmt.Errorf("%w: remote file %s already exists with size %d (local %d)", errOpenListConflict, remotePath, existing.Size, localSize)
 		}
 		// An existing object is never treated as the same file on size plus a
 		// 1 KiB sample alone. Only a driver-provided content hash can prove
 		// identity; otherwise keep the object and freeze the delivery.
-		mode, verErr := verifyPreexistingContent(existing, remotePath, localPath, localSize)
+		mode, sign, verErr := verifyPreexistingContent(existing, remotePath, localPath, localSize)
 		if verErr != nil {
-			return remotePath, "", verErr
+			return remotePath, "", "", verErr
 		}
-		return remotePath, mode, nil
+		return remotePath, mode, sign, nil
 	}
 
 	// Stream directly from *os.File without buffering the whole file in memory.
 	if err := u.putStream(ctx, target, token, remotePath, localPath, localSize); err != nil {
-		return remotePath, "", NewUncertainError(fmt.Sprintf("openlist upload interrupted or unconfirmed (%v); reconcile remote file before retry", err))
+		return remotePath, "", "", NewUncertainError(fmt.Sprintf("openlist upload interrupted or unconfirmed (%v); reconcile remote file before retry", err))
 	}
 
-	mode, err := u.verifyUploadedFile(ctx, target, token, remoteDir, fileName, remotePath, localPath, localSize)
+	mode, sign, err := u.verifyUploadedFile(ctx, target, token, remoteDir, fileName, remotePath, localPath, localSize)
 	if err != nil {
-		return remotePath, "", NewUncertainError(fmt.Sprintf("openlist post-upload verification incomplete (%v); reconcile before retry", err))
+		return remotePath, "", "", NewUncertainError(fmt.Sprintf("openlist post-upload verification incomplete (%v); reconcile before retry", err))
 	}
-	return remotePath, mode, nil
+	return remotePath, mode, sign, nil
 }
 
 type openListAPIResponse struct {
@@ -522,7 +542,7 @@ func (u *OpenListUploader) putStream(ctx context.Context, target OpenListTargetC
 	return nil
 }
 
-func (u *OpenListUploader) verifyUploadedFile(ctx context.Context, target OpenListTargetConfig, token, remoteDir, fileName, remotePath, localPath string, localSize int64) (string, error) {
+func (u *OpenListUploader) verifyUploadedFile(ctx context.Context, target OpenListTargetConfig, token, remoteDir, fileName, remotePath, localPath string, localSize int64) (string, string, error) {
 	var listData openListFSListData
 	if _, err := u.callJSON(ctx, target, token, "/api/fs/list", map[string]any{
 		"path":     remoteDir,
@@ -531,37 +551,37 @@ func (u *OpenListUploader) verifyUploadedFile(ctx context.Context, target OpenLi
 		"per_page": 200,
 		"refresh":  true,
 	}, &listData); err != nil {
-		return "", err
+		return "", "", err
 	}
 	matched := false
 	for _, entry := range listData.Content {
 		if entry.Name == fileName {
 			if entry.Size != localSize {
-				return "", fmt.Errorf("remote list size mismatch (%d != %d)", entry.Size, localSize)
+				return "", "", fmt.Errorf("remote list size mismatch (%d != %d)", entry.Size, localSize)
 			}
 			matched = true
 			break
 		}
 	}
 	if !matched {
-		return "", errors.New("remote file missing from refreshed directory listing")
+		return "", "", errors.New("remote file missing from refreshed directory listing")
 	}
 
 	getData, found, err := u.fsGet(ctx, target, token, remotePath)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if !found {
-		return "", errors.New("remote file missing from /api/fs/get")
+		return "", "", errors.New("remote file missing from /api/fs/get")
 	}
 	if getData.Name != "" && getData.Name != fileName {
-		return "", fmt.Errorf("remote filename mismatch (%q != %q)", getData.Name, fileName)
+		return "", "", fmt.Errorf("remote filename mismatch (%q != %q)", getData.Name, fileName)
 	}
 	if getData.Path != "" && getData.Path != remotePath && getData.Path != "/"+strings.TrimLeft(remotePath, "/") {
-		return "", fmt.Errorf("remote path mismatch (%q != %q)", getData.Path, remotePath)
+		return "", "", fmt.Errorf("remote path mismatch (%q != %q)", getData.Path, remotePath)
 	}
 	if getData.Size != localSize {
-		return "", fmt.Errorf("remote size mismatch (%d != %d)", getData.Size, localSize)
+		return "", "", fmt.Errorf("remote size mismatch (%d != %d)", getData.Size, localSize)
 	}
 	return u.verifyExistingContent(ctx, target, getData, remotePath, localPath, localSize)
 }
@@ -680,56 +700,56 @@ func verifyOpenListHash(meta openListFSGetData, localPath string) (string, openL
 // only a driver-provided full-content hash may turn an existing object into an
 // idempotent success. Everything else conflicts or stays uncertain, and never
 // authorizes an overwrite or a second upload.
-func verifyPreexistingContent(meta openListFSGetData, remotePath, localPath string, localSize int64) (string, error) {
+func verifyPreexistingContent(meta openListFSGetData, remotePath, localPath string, localSize int64) (string, string, error) {
 	if meta.IsDir {
-		return "", fmt.Errorf("%w: remote object %s is a directory", errOpenListConflict, remotePath)
+		return "", "", fmt.Errorf("%w: remote object %s is a directory", errOpenListConflict, remotePath)
 	}
 	if meta.Size != localSize {
-		return "", fmt.Errorf("%w: remote file %s has size %d (local %d)", errOpenListConflict, remotePath, meta.Size, localSize)
+		return "", "", fmt.Errorf("%w: remote file %s has size %d (local %d)", errOpenListConflict, remotePath, meta.Size, localSize)
 	}
 	alg, state, err := verifyOpenListHash(meta, localPath)
 	if err != nil {
-		return "", NewUncertainError(fmt.Sprintf("openlist remote file %s could not be compared with local media: %v", remotePath, err))
+		return "", "", NewUncertainError(fmt.Sprintf("openlist remote file %s could not be compared with local media: %v", remotePath, err))
 	}
 	switch state {
 	case openListHashMatch:
-		return "verified:hash:" + alg, nil
+		return "verified:hash:" + alg, meta.Sign, nil
 	case openListHashMismatch:
-		return "", fmt.Errorf("%w: remote file %s %s hash differs from local media", errOpenListConflict, remotePath, alg)
+		return "", "", fmt.Errorf("%w: remote file %s %s hash differs from local media", errOpenListConflict, remotePath, alg)
 	default:
-		return "", NewUncertainError(fmt.Sprintf("openlist remote file %s has no reliable driver hash; refusing to treat it as the local file", remotePath))
+		return "", "", NewUncertainError(fmt.Sprintf("openlist remote file %s has no reliable driver hash; refusing to treat it as the local file", remotePath))
 	}
 }
 
 // verifyExistingContent verifies a file written by this uploader. It prefers
 // the driver's full-content hash; the bounded Range sample is only a weaker
 // post-upload readback and size-only metadata never settles cleanup.
-func (u *OpenListUploader) verifyExistingContent(ctx context.Context, target OpenListTargetConfig, meta openListFSGetData, remotePath, localPath string, localSize int64) (string, error) {
+func (u *OpenListUploader) verifyExistingContent(ctx context.Context, target OpenListTargetConfig, meta openListFSGetData, remotePath, localPath string, localSize int64) (string, string, error) {
 	mode := strings.ToLower(strings.TrimSpace(target.VerifyMode))
 	if mode == "" {
 		mode = "auto"
 	}
 	if mode == "size" {
-		return "size_only", nil
+		return "size_only", meta.Sign, nil
 	}
 	alg, state, err := verifyOpenListHash(meta, localPath)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	switch state {
 	case openListHashMatch:
-		return "verified:hash:" + alg, nil
+		return "verified:hash:" + alg, meta.Sign, nil
 	case openListHashMismatch:
-		return "", fmt.Errorf("%w: remote file %s %s hash differs from local media", errOpenListConflict, remotePath, alg)
+		return "", "", fmt.Errorf("%w: remote file %s %s hash differs from local media", errOpenListConflict, remotePath, alg)
 	}
 	if mode == "hash" {
-		return "", errors.New("openlist driver did not return a reliable content hash")
+		return "", "", errors.New("openlist driver did not return a reliable content hash")
 	}
 	if strings.TrimSpace(meta.Sign) == "" {
 		if mode == "range" {
-			return "", errors.New("openlist file signature missing for range verification")
+			return "", "", errors.New("openlist file signature missing for range verification")
 		}
-		return "size_only", nil
+		return "size_only", "", nil
 	}
 	sampleLen := int64(openListSampleBytes)
 	if localSize < sampleLen {
@@ -742,40 +762,40 @@ func (u *OpenListUploader) verifyExistingContent(ctx context.Context, target Ope
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, signedURL, nil)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	req.Header.Set("Range", fmt.Sprintf("bytes=0-%d", rangeEnd))
 	resp, err := u.httpClient().Do(req)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusPartialContent {
 		if mode == "auto" && (resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusRequestedRangeNotSatisfiable || resp.StatusCode == http.StatusNotImplemented) {
-			return "size_only", nil
+			return "size_only", meta.Sign, nil
 		}
-		return "", fmt.Errorf("openlist range read returned HTTP %d", resp.StatusCode)
+		return "", "", fmt.Errorf("openlist range read returned HTTP %d", resp.StatusCode)
 	}
 	expectedCR := fmt.Sprintf("bytes 0-%d/%d", rangeEnd, localSize)
 	if strings.TrimSpace(resp.Header.Get("Content-Range")) != expectedCR {
-		return "", fmt.Errorf("openlist Content-Range mismatch (%q != %q)", resp.Header.Get("Content-Range"), expectedCR)
+		return "", "", fmt.Errorf("openlist Content-Range mismatch (%q != %q)", resp.Header.Get("Content-Range"), expectedCR)
 	}
 	remoteSample, err := io.ReadAll(io.LimitReader(resp.Body, sampleLen+1))
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if int64(len(remoteSample)) != sampleLen {
-		return "", fmt.Errorf("openlist sample length mismatch (%d != %d)", len(remoteSample), sampleLen)
+		return "", "", fmt.Errorf("openlist sample length mismatch (%d != %d)", len(remoteSample), sampleLen)
 	}
 	localSample, err := readFileSlice(localPath, 0, int(sampleLen))
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if !bytes.Equal(localSample, remoteSample) {
-		return "", fmt.Errorf("%w: remote sample bytes do not match local file", errOpenListConflict)
+		return "", "", fmt.Errorf("%w: remote sample bytes do not match local file", errOpenListConflict)
 	}
-	return "range_sample", nil
+	return "range_sample", meta.Sign, nil
 }
 
 type contextCancelReader struct {
@@ -869,6 +889,27 @@ func escapeOpenListPath(p string) string {
 	return "/" + strings.Join(parts, "/")
 }
 
+// publicBaseURL returns the browser/VLC-accessible entry for a target. An
+// unset public_base_url falls back to the loopback API BaseURL so existing
+// targets keep producing usable links after the schema upgrade.
+func publicBaseURL(target OpenListTargetConfig) string {
+	if base := strings.TrimRight(strings.TrimSpace(target.PublicBaseURL), "/"); base != "" {
+		return base
+	}
+	return strings.TrimRight(strings.TrimSpace(target.BaseURL), "/")
+}
+
+// openListWebURL builds the browser entry for a remote path or directory.
+func openListWebURL(target OpenListTargetConfig, remotePath string) string {
+	return publicBaseURL(target) + escapeOpenListPath(remotePath)
+}
+
+// openListDirectURL builds the signed /d/ deep link that 302-redirects to the
+// Worker so playback never traverses the VPS.
+func openListDirectURL(target OpenListTargetConfig, remotePath, sign string) string {
+	return publicBaseURL(target) + escapeOpenListPath("/d"+remotePath) + "?sign=" + url.QueryEscape(sign)
+}
+
 func sanitizeOpenListMessage(msg string) string {
 	msg = strings.TrimSpace(msg)
 	if len(msg) > 120 {
@@ -911,6 +952,7 @@ func (u *OpenListUploader) ReconcileOpenListFiles(ctx context.Context, targetID 
 	}
 
 	remotePaths := make([]string, 0, len(files))
+	fileLinks := make([]tasks.OpenListFileLink, 0, len(files))
 	for _, pair := range files {
 		remotePath := strings.TrimSpace(pair.RemotePath)
 		localPath := strings.TrimSpace(pair.LocalPath)
@@ -931,24 +973,35 @@ func (u *OpenListUploader) ReconcileOpenListFiles(ctx context.Context, targetID 
 		if !found {
 			return Result{}, fmt.Errorf("remote file %s not found", remotePath)
 		}
-		if _, err := verifyPreexistingContent(meta, remotePath, localPath, info.Size()); err != nil {
+		_, sign, err := verifyPreexistingContent(meta, remotePath, localPath, info.Size())
+		if err != nil {
 			return Result{}, err
 		}
 		remotePaths = append(remotePaths, remotePath)
+		if strings.TrimSpace(sign) != "" {
+			fileLinks = append(fileLinks, tasks.OpenListFileLink{
+				RemotePath: remotePath,
+				DirectURL:  openListDirectURL(target, remotePath, sign),
+			})
+		}
 	}
 
 	extID := remotePaths[0]
 	extURL := target.BaseURL + escapeOpenListPath(remotePaths[0])
+	webPath := remotePaths[0]
 	if len(remotePaths) > 1 {
 		remoteDir := path.Dir(remotePaths[0])
 		extID = fmt.Sprintf("%s (%d files)", remoteDir, len(remotePaths))
 		extURL = target.BaseURL + escapeOpenListPath(remoteDir)
+		webPath = remoteDir
 	}
 	return Result{
 		ExternalID:        extID,
 		ExternalURL:       extURL,
 		RemotePaths:       remotePaths,
 		RemoteState:       "verified:hash",
+		OpenListWebURL:    openListWebURL(target, webPath),
+		OpenListFiles:     fileLinks,
 		ReceiptVerifiedAt: time.Now().UTC(),
 	}, nil
 }

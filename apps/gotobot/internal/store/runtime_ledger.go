@@ -746,7 +746,7 @@ func loadRuntimeDeliveries(ctx context.Context, q runtimeQueryer, record tasks.R
 	for _, delivery := range append(append([]tasks.Delivery(nil), record.Task.Deliveries...), record.Deliveries...) {
 		payload[runtimeDeliveryKey(string(delivery.Platform), delivery.ID(), delivery.AccountID)] = delivery
 	}
-	rows, err := q.QueryContext(ctx, `SELECT target_type,target_key,account_id,required,route_state,attempts,manual_decision,status,external_id,external_url,remote_state,reconciled_by,error_msg,receipt_at,abandoned_at,abandoned_by,abandon_reason,updated_at,remote_paths_json FROM task_deliveries WHERE task_id=? ORDER BY ordinal,id`, record.ID)
+	rows, err := q.QueryContext(ctx, `SELECT target_type,target_key,account_id,required,route_state,attempts,manual_decision,status,external_id,external_url,remote_state,reconciled_by,error_msg,receipt_at,abandoned_at,abandoned_by,abandon_reason,updated_at,remote_paths_json,openlist_web_url,openlist_files_json,archive_notify,archive_notified FROM task_deliveries WHERE task_id=? ORDER BY ordinal,id`, record.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -758,7 +758,9 @@ func loadRuntimeDeliveries(ctx context.Context, q runtimeQueryer, record tasks.R
 		var required, attempts int
 		var receiptAt, abandonedAt, updatedAt int64
 		var abandonedBy, abandonReason, remotePaths string
-		if err := rows.Scan(&platform, &targetKey, &accountID, &required, &routeState, &attempts, &manualDecision, &status, &externalID, &externalURL, &remoteState, &reconciledBy, &errorMsg, &receiptAt, &abandonedAt, &abandonedBy, &abandonReason, &updatedAt, &remotePaths); err != nil {
+		var openlistWebURL, openlistFilesJSON string
+		var archiveNotify, archiveNotified int
+		if err := rows.Scan(&platform, &targetKey, &accountID, &required, &routeState, &attempts, &manualDecision, &status, &externalID, &externalURL, &remoteState, &reconciledBy, &errorMsg, &receiptAt, &abandonedAt, &abandonedBy, &abandonReason, &updatedAt, &remotePaths, &openlistWebURL, &openlistFilesJSON, &archiveNotify, &archiveNotified); err != nil {
 			return nil, err
 		}
 		delivery := payload[runtimeDeliveryKey(platform, targetKey, accountID)]
@@ -767,6 +769,14 @@ func loadRuntimeDeliveries(ctx context.Context, q runtimeQueryer, record tasks.R
 				return nil, fmt.Errorf("decode remote paths for %s: %w", targetKey, err)
 			}
 		}
+		if openlistFilesJSON != "" {
+			if err := json.Unmarshal([]byte(openlistFilesJSON), &delivery.OpenListFiles); err != nil {
+				return nil, fmt.Errorf("decode openlist files for %s: %w", targetKey, err)
+			}
+		}
+		delivery.OpenListWebURL = openlistWebURL
+		delivery.ArchiveNotify = archiveNotify != 0
+		delivery.ArchiveNotified = archiveNotified != 0
 		if delivery.TargetID == "" {
 			delivery.TargetID = targetKey
 		}
@@ -978,8 +988,12 @@ func persistRuntimeRecord(ctx context.Context, tx *sql.Tx, record tasks.Record, 
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO task_deliveries(id,task_id,target_type,target_key,account_id,required,route_state,attempts,manual_decision,status,external_id,external_url,remote_state,reconciled_by,error_msg,receipt_at,abandoned_at,abandoned_by,abandon_reason,updated_at,remote_paths_json,ordinal) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-			rowID, record.ID, platform, targetKey, delivery.AccountID, boolInt(delivery.Required), string(delivery.Status), delivery.Attempts, delivery.ManualDecision, status, delivery.ExternalID, delivery.ExternalURL, delivery.RemoteState, reconciledBy, delivery.Error, receiptAt, abandonedAt, abandonedBy, abandonReason, unixTime(delivery.UpdatedAt), string(remotePaths), index); err != nil {
+		openlistFiles, err := json.Marshal(delivery.OpenListFiles)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO task_deliveries(id,task_id,target_type,target_key,account_id,required,route_state,attempts,manual_decision,status,external_id,external_url,remote_state,reconciled_by,error_msg,receipt_at,abandoned_at,abandoned_by,abandon_reason,updated_at,remote_paths_json,openlist_web_url,openlist_files_json,archive_notify,archive_notified,ordinal) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			rowID, record.ID, platform, targetKey, delivery.AccountID, boolInt(delivery.Required), string(delivery.Status), delivery.Attempts, delivery.ManualDecision, status, delivery.ExternalID, delivery.ExternalURL, delivery.RemoteState, reconciledBy, delivery.Error, receiptAt, abandonedAt, abandonedBy, abandonReason, unixTime(delivery.UpdatedAt), string(remotePaths), delivery.OpenListWebURL, string(openlistFiles), boolInt(delivery.ArchiveNotify), boolInt(delivery.ArchiveNotified), index); err != nil {
 			return err
 		}
 	}
@@ -1039,6 +1053,9 @@ func sanitizeRuntimeDeliveryEnvelope(values []tasks.Delivery) []tasks.Delivery {
 		out[i].ExternalURL = ""
 		out[i].RemotePaths = nil
 		out[i].RemoteState = ""
+		out[i].OpenListWebURL = ""
+		out[i].OpenListFiles = nil
+		out[i].ArchiveNotified = false
 		out[i].ReceiptVerifiedAt = time.Time{}
 		out[i].Abandon = nil
 		out[i].UpdatedAt = time.Time{}

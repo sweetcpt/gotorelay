@@ -46,6 +46,10 @@ CREATE TABLE IF NOT EXISTS task_deliveries (
     attempts     INTEGER NOT NULL DEFAULT 0,
     manual_decision TEXT NOT NULL DEFAULT '',
     remote_paths_json TEXT NOT NULL DEFAULT '',
+    openlist_web_url TEXT NOT NULL DEFAULT '',
+    openlist_files_json TEXT NOT NULL DEFAULT '',
+    archive_notify INTEGER NOT NULL DEFAULT 0 CHECK(archive_notify IN (0,1)),
+    archive_notified INTEGER NOT NULL DEFAULT 0 CHECK(archive_notified IN (0,1)),
     ordinal      INTEGER NOT NULL DEFAULT 0,
     status       TEXT NOT NULL, -- pending | running | succeeded | uncertain | failed
     external_id  TEXT NOT NULL DEFAULT '',
@@ -234,6 +238,7 @@ CREATE TABLE IF NOT EXISTS ops_openlist_targets (
     target_id TEXT PRIMARY KEY,
     display_name TEXT NOT NULL,
     base_url TEXT NOT NULL,
+    public_base_url TEXT NOT NULL DEFAULT '',
     mount_path TEXT NOT NULL,
     account_id TEXT NOT NULL,
     verify_mode TEXT NOT NULL,

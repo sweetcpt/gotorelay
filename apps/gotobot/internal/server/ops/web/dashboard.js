@@ -1650,12 +1650,13 @@
     var olID = input('text', '', 'ol-main'); olID.id = 'delivery-openlist-id';
     var olName = input('text', '', '主存储'); olID.readOnly = false;
     var olBaseURL = input('url', '', 'https://cloud.example.com'); olBaseURL.id = 'delivery-openlist-base-url';
+    var olPublicBaseURL = input('url', '', 'https://play.example.com（留空回退 API 地址）'); olPublicBaseURL.id = 'delivery-openlist-public-base-url';
     var olMount = input('text', '', '/tgdrive');
     var olAccount = input('text', '', '凭据账号别名，默认使用目标 ID');
     var olVerify = select([{value:'auto',label:'自动（优先驱动哈希）'},{value:'hash',label:'仅接受驱动哈希'},{value:'range',label:'仅接受 Range 样本'},{value:'size',label:'仅大小（弱回执，不授权清理）'}], 'auto');
     var olConcurrency = input('number', '2', '2'); olConcurrency.min = '1'; olConcurrency.max = '4';
     var olEnabled = input('checkbox'); olEnabled.checked = true;
-    openListForm.append(field('目标标识', olID, 'wide'), field('显示名', olName, 'wide'), field('API 地址', olBaseURL, 'wide'), field('挂载路径', olMount, 'wide'), field('凭据账号别名', olAccount, 'wide'), field('校验模式', olVerify, 'wide'), field('并发数（1-4）', olConcurrency, 'wide'), checkboxField('启用该目标', olEnabled));
+    openListForm.append(field('目标标识', olID, 'wide'), field('显示名', olName, 'wide'), field('API 地址', olBaseURL, 'wide'), field('公网入口（网页/VLC）', olPublicBaseURL, 'wide'), field('挂载路径', olMount, 'wide'), field('凭据账号别名', olAccount, 'wide'), field('校验模式', olVerify, 'wide'), field('并发数（1-4）', olConcurrency, 'wide'), checkboxField('启用该目标', olEnabled));
     var olActions = node('div', null, 'field full item-actions');
     var olSave = submitButton('保存目标'); var olCancel = button('取消编辑', resetOpenListTargetForm, 'secondary'); olCancel.hidden = true; var olDelete = button('删除目标', function(){ if(editingOpenListTarget && window.confirm('删除 OpenList 目标 '+editingOpenListTarget+'？现有规则会失效。')){ api('accounts/openlist-targets/'+encodeURIComponent(editingOpenListTarget),jsonOptions('DELETE')).then(function(){resetOpenListTargetForm();return load();}).catch(function(error){showNotice(notice,error.message,true);}); } }, 'danger'); olDelete.hidden = true;
     olActions.append(olCancel, olDelete, olSave); openListForm.append(olActions);
@@ -2262,14 +2263,14 @@
     function selectedOpenListTargets(){return Array.prototype.slice.call(openListChoices.querySelectorAll('input[type=checkbox]:checked')).map(function(check){return check.value;});}
     function setOpenListTargets(ids){Array.prototype.slice.call(openListChoices.querySelectorAll('input[type=checkbox]')).forEach(function(check){check.checked=ids.indexOf(check.value)>=0;});}
     function resetOpenListTargetForm(){editingOpenListTarget='';openListForm.reset();olEnabled.checked=true;olVerify.value='auto';olConcurrency.value='2';olID.readOnly=false;openListSummary.textContent='添加 OpenList 目标';olSave.textContent='保存目标';olCancel.hidden=true;olDelete.hidden=true;openListEditor.open=false;}
-    function editOpenListTarget(target){editingOpenListTarget=target.id;olID.value=target.id;olID.readOnly=true;olName.value=target.display_name||'';olBaseURL.value=target.base_url||'';olMount.value=target.mount_path||'/';olAccount.value=target.account_id||'';olVerify.value=target.verify_mode||'auto';olConcurrency.value=String(target.max_concurrency||2);olEnabled.checked=!!target.enabled;openListSummary.textContent='编辑：'+(target.display_name||target.id);olSave.textContent='保存修改';olCancel.hidden=false;olDelete.hidden=false;openListEditor.open=true;openListEditor.scrollIntoView({behavior:'smooth',block:'start'});}
+    function editOpenListTarget(target){editingOpenListTarget=target.id;olID.value=target.id;olID.readOnly=true;olName.value=target.display_name||'';olBaseURL.value=target.base_url||'';olPublicBaseURL.value=target.public_base_url||'';olMount.value=target.mount_path||'/';olAccount.value=target.account_id||'';olVerify.value=target.verify_mode||'auto';olConcurrency.value=String(target.max_concurrency||2);olEnabled.checked=!!target.enabled;openListSummary.textContent='编辑：'+(target.display_name||target.id);olSave.textContent='保存修改';olCancel.hidden=false;olDelete.hidden=false;openListEditor.open=true;openListEditor.scrollIntoView({behavior:'smooth',block:'start'});}
     function drawOpenListTargets(){
       openListCards.replaceChildren();
       state.openListTargets.forEach(function(target){
         var card=node('article',null,'entity-card');card.dataset.openlistTarget=target.id;
         var head=node('div',null,'entity-card-head');var copy=node('div');copy.append(node('h3',target.display_name||target.id),node('div',target.id,'sub mono'));head.append(copy,statusPill(target.enabled?'active':'disabled',target.enabled?'已启用':'已停用'));card.append(head);
         var facts=node('div',null,'entity-facts');
-        [['API 地址',target.base_url],['挂载路径',target.mount_path||'/'],['凭据别名',target.account_id||target.id],['校验模式',target.verify_mode||'auto'],['并发',target.max_concurrency||2],['更新时间',formatDate(target.updated_at)]].forEach(function(entry){var fact=node('div',null,'fact');fact.append(node('span',entry[0]),node('strong',entry[1]));facts.append(fact);});card.append(facts);
+        [['API 地址',target.base_url],['公网入口',target.public_base_url||'（回退 API 地址）'],['挂载路径',target.mount_path||'/'],['凭据别名',target.account_id||target.id],['校验模式',target.verify_mode||'auto'],['并发',target.max_concurrency||2],['更新时间',formatDate(target.updated_at)]].forEach(function(entry){var fact=node('div',null,'fact');fact.append(node('span',entry[0]),node('strong',entry[1]));facts.append(fact);});card.append(facts);
         var actions=node('div',null,'item-actions');
         actions.append(button('编辑',function(){editOpenListTarget(target);},'secondary small'));
         actions.append(button(target.enabled?'停用':'启用',async function(){try{await api('accounts/openlist-targets/'+encodeURIComponent(target.id)+'/enabled',jsonOptions('PUT',{enabled:!target.enabled}));await load();}catch(error){showNotice(notice,error.message,true);}},'secondary small'));
@@ -2694,7 +2695,7 @@
     openListChoices.addEventListener('change',function(){deliveryPreset.value='custom';});
     openListForm.addEventListener('submit', async function(event){
       event.preventDefault();
-      var payload={id:editingOpenListTarget||olID.value.trim(),display_name:olName.value.trim(),base_url:olBaseURL.value.trim(),mount_path:olMount.value.trim()||'/',account_id:olAccount.value.trim(),verify_mode:olVerify.value,max_concurrency:Number(olConcurrency.value)||2,enabled:!!olEnabled.checked};
+      var payload={id:editingOpenListTarget||olID.value.trim(),display_name:olName.value.trim(),base_url:olBaseURL.value.trim(),public_base_url:olPublicBaseURL.value.trim(),mount_path:olMount.value.trim()||'/',account_id:olAccount.value.trim(),verify_mode:olVerify.value,max_concurrency:Number(olConcurrency.value)||2,enabled:!!olEnabled.checked};
       if(!payload.id||!payload.base_url){showNotice(notice,'目标标识和 API 地址必填。',true);return;}
       try{
         var path=editingOpenListTarget?'accounts/openlist-targets/'+encodeURIComponent(editingOpenListTarget):'accounts/openlist-targets';
