@@ -1,8 +1,11 @@
 package telegram
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -12,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"gotobot/internal/media/processrun"
 )
 
 func buildTestURL(scheme, host, path string) string {
@@ -297,5 +302,199 @@ func TestCollectHLSDLUploadFilesFiltersTempAndPrefersMP4(t *testing.T) {
 	}
 	if !reflect.DeepEqual(files, []string{mp4}) || total != 6 {
 		t.Fatalf("got files=%v total=%d, want [%s] 6", files, total, mp4)
+	}
+}
+
+func mp4Box(typ string, payload []byte) []byte {
+	b := make([]byte, 8+len(payload))
+	binary.BigEndian.PutUint32(b[:4], uint32(len(b)))
+	copy(b[4:8], typ)
+	copy(b[8:], payload)
+	return b
+}
+
+func writeMP4Layout(t *testing.T, path string, faststart bool) {
+	t.Helper()
+	ftyp := mp4Box("ftyp", []byte("isom\x00\x00\x02\x00isomiso2avc1mp41"))
+	moov := mp4Box("moov", []byte("mvhd0000"))
+	mdat := mp4Box("mdat", []byte("0123456789"))
+	var data []byte
+	if faststart {
+		data = bytes.Join([][]byte{ftyp, moov, mdat}, nil)
+	} else {
+		data = bytes.Join([][]byte{ftyp, mdat, moov}, nil)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBuildHLSDLRemuxArgs(t *testing.T) {
+	got := buildHLSDLRemuxArgs("/tmp/in.ts", "/tmp/out.mp4", true)
+	want := []string{
+		"-y",
+		"-fflags", "+genpts",
+		"-i", "/tmp/in.ts",
+		"-map", "0:v?",
+		"-map", "0:a?",
+		"-c", "copy",
+		"-avoid_negative_ts", "make_zero",
+		"-bsf:a", "aac_adtstoasc",
+		"-movflags", "+faststart",
+		"/tmp/out.mp4",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("remux args mismatch:\ngot:  %#v\nwant: %#v", got, want)
+	}
+	noBSF := buildHLSDLRemuxArgs("/tmp/in.mp4", "/tmp/out.mp4", false)
+	for _, a := range noBSF {
+		if a == "-bsf:a" || a == "aac_adtstoasc" {
+			t.Fatalf("unexpected bsf arg in %#v", noBSF)
+		}
+	}
+}
+
+func TestIsFaststartMP4AndNeedsRemux(t *testing.T) {
+	dir := t.TempDir()
+	fast := filepath.Join(dir, "fast.mp4")
+	slow := filepath.Join(dir, "slow.mp4")
+	ts := filepath.Join(dir, "video.ts")
+	writeMP4Layout(t, fast, true)
+	writeMP4Layout(t, slow, false)
+	if err := os.WriteFile(ts, bytes.Repeat([]byte{0x47}, 376), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !isFaststartMP4(fast) {
+		t.Fatalf("expected faststart mp4 detected")
+	}
+	if isFaststartMP4(slow) {
+		t.Fatalf("moov-at-end mp4 must not be treated as faststart")
+	}
+	if isFaststartMP4(ts) {
+		t.Fatalf("mpegts must not be treated as faststart mp4")
+	}
+	if hlsdlNeedsRemux(fast) {
+		t.Fatalf("faststart mp4 should skip remux")
+	}
+	if !hlsdlNeedsRemux(slow) || !hlsdlNeedsRemux(ts) {
+		t.Fatalf("non-faststart mp4 and ts must need remux")
+	}
+	if !hlsdlInputNeedsAACADTSToASC(ts) || hlsdlInputNeedsAACADTSToASC(fast) {
+		t.Fatalf("unexpected aac_adtstoasc decision")
+	}
+}
+
+func TestRemuxHLSDLFileSkipsFaststartMP4(t *testing.T) {
+	dir := t.TempDir()
+	input := filepath.Join(dir, "video.mp4")
+	writeMP4Layout(t, input, true)
+	calls := 0
+	runner := func(context.Context, processrun.Options, string, ...string) (processrun.Result, error) {
+		calls++
+		return processrun.Result{}, errors.New("should not run")
+	}
+	finalPath, remuxed, err := remuxHLSDLFile(context.Background(), runner, "t1", input, dir)
+	if err != nil || remuxed || finalPath != input || calls != 0 {
+		t.Fatalf("skip failed: final=%q remuxed=%t err=%v calls=%d", finalPath, remuxed, err, calls)
+	}
+}
+
+func TestRemuxHLSDLFileTSFallbackAndCleanup(t *testing.T) {
+	dir := t.TempDir()
+	input := filepath.Join(dir, "video.ts")
+	if err := os.WriteFile(input, []byte("ts-data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var calls [][]string
+	runner := func(_ context.Context, _ processrun.Options, name string, args ...string) (processrun.Result, error) {
+		calls = append(calls, append([]string(nil), args...))
+		out := args[len(args)-1]
+		if len(calls) == 1 {
+			_ = os.WriteFile(out, []byte("partial"), 0o600)
+			return processrun.Result{Combined: "aac_adtstoasc failed"}, errors.New("exit status 1")
+		}
+		writeMP4Layout(t, out, true)
+		return processrun.Result{}, nil
+	}
+	finalPath, remuxed, err := remuxHLSDLFile(context.Background(), runner, "t2", input, dir)
+	if err != nil || !remuxed {
+		t.Fatalf("remux failed: final=%q remuxed=%t err=%v", finalPath, remuxed, err)
+	}
+	wantOut := filepath.Join(dir, "video.mp4")
+	if finalPath != wantOut {
+		t.Fatalf("final path = %q, want %q", finalPath, wantOut)
+	}
+	if len(calls) != 2 {
+		t.Fatalf("expected 2 ffmpeg attempts, got %d", len(calls))
+	}
+	if !reflect.DeepEqual(calls[0][len(calls[0])-5:len(calls[0])-1], []string{"-bsf:a", "aac_adtstoasc", "-movflags", "+faststart"}) {
+		t.Fatalf("first attempt missing bsf/faststart: %#v", calls[0])
+	}
+	if strings.Contains(strings.Join(calls[1], " "), "aac_adtstoasc") {
+		t.Fatalf("fallback attempt must not include bsf: %#v", calls[1])
+	}
+	if _, err := os.Stat(input); !os.IsNotExist(err) {
+		t.Fatalf("source ts should be removed after remux: %v", err)
+	}
+	if !isFaststartMP4(wantOut) {
+		t.Fatalf("remuxed output should be faststart mp4")
+	}
+}
+
+func TestRemuxHLSDLFileFailureRemovesPartialOutput(t *testing.T) {
+	dir := t.TempDir()
+	input := filepath.Join(dir, "broken.ts")
+	if err := os.WriteFile(input, []byte("ts-data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runner := func(_ context.Context, _ processrun.Options, _ string, args ...string) (processrun.Result, error) {
+		out := args[len(args)-1]
+		_ = os.WriteFile(out, []byte("partial"), 0o600)
+		return processrun.Result{Combined: "boom"}, errors.New("exit status 1")
+	}
+	_, remuxed, err := remuxHLSDLFile(context.Background(), runner, "t3", input, dir)
+	if err == nil || remuxed {
+		t.Fatalf("expected failure, got remuxed=%t err=%v", remuxed, err)
+	}
+	if _, statErr := os.Stat(input); statErr != nil {
+		t.Fatalf("source must remain on failure: %v", statErr)
+	}
+	if _, statErr := os.Stat(filepath.Join(dir, "broken.mp4")); !os.IsNotExist(statErr) {
+		t.Fatalf("partial output must be cleaned up: %v", statErr)
+	}
+}
+
+func TestRemuxHLSDLFileReplacesNonFaststartMP4(t *testing.T) {
+	dir := t.TempDir()
+	input := filepath.Join(dir, "video.mp4")
+	writeMP4Layout(t, input, false)
+	runner := func(_ context.Context, _ processrun.Options, _ string, args ...string) (processrun.Result, error) {
+		out := args[len(args)-1]
+		if out == input {
+			t.Fatalf("ffmpeg must not write in place")
+		}
+		writeMP4Layout(t, out, true)
+		return processrun.Result{}, nil
+	}
+	finalPath, remuxed, err := remuxHLSDLFile(context.Background(), runner, "t4", input, dir)
+	if err != nil || !remuxed || finalPath != input {
+		t.Fatalf("replace failed: final=%q remuxed=%t err=%v", finalPath, remuxed, err)
+	}
+	if !isFaststartMP4(input) {
+		t.Fatalf("replaced input should be faststart mp4")
+	}
+	if _, statErr := os.Stat(filepath.Join(dir, "video.remux.mp4")); !os.IsNotExist(statErr) {
+		t.Fatalf("temp remux output should be moved away: %v", statErr)
+	}
+}
+
+func TestFormatHLSDLPlaybackHTML(t *testing.T) {
+	got := formatHLSDLPlaybackHTML("https://pan.invalid/a b.mp4?x=1&y=2")
+	want := `<a href="https://pan.invalid/a b.mp4?x=1&amp;y=2">OpenList 播放</a>`
+	if got != want {
+		t.Fatalf("playback html = %q, want %q", got, want)
+	}
+	if formatHLSDLPlaybackHTML("   ") != "" {
+		t.Fatalf("empty playURL should produce empty html")
 	}
 }

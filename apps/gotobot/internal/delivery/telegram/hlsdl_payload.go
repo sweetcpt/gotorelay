@@ -3,9 +3,11 @@ package telegram
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"log"
 	"net"
 	"net/http"
@@ -35,6 +37,7 @@ const (
 	hlsdlTempPrefix         = "gotobot-hlsdl-"
 	defaultOpenListPort     = "5244"
 	hlsdlOpenListReqTimeout = 8 * time.Second
+	hlsdlRemuxFreeMargin    = int64(64 << 20) // 重封装临时副本所需空间余量
 )
 
 func defaultOpenListAPIBase() string {
@@ -420,6 +423,179 @@ func buildRcloneMoveArgs(localPath, remoteDest, configPath string) []string {
 		"--stats-one-line",
 	)
 	return args
+}
+
+type hlsdlCommandRunner func(ctx context.Context, options processrun.Options, name string, args ...string) (processrun.Result, error)
+
+func hlsdlFFmpegPath() string {
+	if p := strings.TrimSpace(os.Getenv("HLSDL_FFMPEG")); p != "" {
+		return p
+	}
+	return "ffmpeg"
+}
+
+func buildHLSDLRemuxArgs(inputPath, outputPath string, aacADTSToASC bool) []string {
+	args := []string{
+		"-y",
+		"-fflags", "+genpts",
+		"-i", inputPath,
+		"-map", "0:v?",
+		"-map", "0:a?",
+		"-c", "copy",
+		"-avoid_negative_ts", "make_zero",
+	}
+	if aacADTSToASC {
+		args = append(args, "-bsf:a", "aac_adtstoasc")
+	}
+	args = append(args, "-movflags", "+faststart", outputPath)
+	return args
+}
+
+func hlsdlInputNeedsAACADTSToASC(inputPath string) bool {
+	switch strings.ToLower(filepath.Ext(inputPath)) {
+	case ".ts", ".m2ts", ".mts", ".aac":
+		return true
+	default:
+		return false
+	}
+}
+
+// isFaststartMP4 checks whether the file is an MP4 whose moov atom appears
+// before mdat (i.e. already seekable over progressive HTTP).
+func isFaststartMP4(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || info.Size() < 16 {
+		return false
+	}
+	var hdr [16]byte
+	offset := int64(0)
+	seenFtyp := false
+	for i := 0; i < 64 && offset+8 <= info.Size(); i++ {
+		if _, err := f.ReadAt(hdr[:8], offset); err != nil {
+			return false
+		}
+		size := int64(binary.BigEndian.Uint32(hdr[:4]))
+		typ := string(hdr[4:8])
+		headerLen := int64(8)
+		if size == 1 {
+			if _, err := f.ReadAt(hdr[8:16], offset+8); err != nil {
+				return false
+			}
+			size = int64(binary.BigEndian.Uint64(hdr[8:16]))
+			headerLen = 16
+		} else if size == 0 {
+			size = info.Size() - offset
+		}
+		if size < headerLen {
+			return false
+		}
+		switch typ {
+		case "ftyp":
+			seenFtyp = true
+		case "moov":
+			return seenFtyp
+		case "mdat":
+			return false
+		}
+		if offset+size > info.Size() {
+			return false
+		}
+		offset += size
+	}
+	return false
+}
+
+func hlsdlNeedsRemux(path string) bool {
+	if strings.EqualFold(filepath.Ext(path), ".mp4") && isFaststartMP4(path) {
+		return false
+	}
+	return true
+}
+
+// remuxHLSDLFile converts a downloaded video into a streamable MP4 (moov at
+// front, timestamps starting at zero) using stream copy only. Files that are
+// already faststart MP4 are returned unchanged. The input file is removed as
+// soon as the remux succeeds so temporary disk usage stays bounded.
+func remuxHLSDLFile(ctx context.Context, runner hlsdlCommandRunner, taskID, inputPath, tmpDir string) (string, bool, error) {
+	if !hlsdlNeedsRemux(inputPath) {
+		return inputPath, false, nil
+	}
+	info, err := os.Stat(inputPath)
+	if err != nil {
+		return "", false, err
+	}
+	if free := hlsdlFreeDiskBytes(tmpDir); free >= 0 && free < info.Size()+hlsdlRemuxFreeMargin {
+		return "", false, fmt.Errorf("剩余空间 %s 不足以无损重封装（需要约 %s）", formatHLSDLSize(free), formatHLSDLSize(info.Size()+hlsdlRemuxFreeMargin))
+	}
+	base := strings.TrimSuffix(filepath.Base(inputPath), filepath.Ext(inputPath))
+	finalPath := inputPath
+	outputPath := filepath.Join(tmpDir, base+".mp4")
+	if strings.EqualFold(filepath.Ext(inputPath), ".mp4") {
+		outputPath = filepath.Join(tmpDir, base+".remux.mp4")
+	}
+	success := false
+	defer func() {
+		if !success {
+			_ = os.Remove(outputPath)
+		}
+	}()
+
+	run := func(aacADTSToASC bool) (processrun.Result, error) {
+		args := buildHLSDLRemuxArgs(inputPath, outputPath, aacADTSToASC)
+		remuxCtx, cancel := context.WithTimeout(ctx, hlsdlCommandTimeout)
+		defer cancel()
+		return runner(remuxCtx, processrun.Options{
+			CombinedOutput:   true,
+			MaxCombinedBytes: 64 * 1024,
+		}, hlsdlFFmpegPath(), args...)
+	}
+
+	useBSF := hlsdlInputNeedsAACADTSToASC(inputPath)
+	res, err := run(useBSF)
+	if err != nil && useBSF {
+		_ = os.Remove(outputPath)
+		log.Printf("[hlsdl %s] ffmpeg 带 aac_adtstoasc 重封装失败，回退无 bsf 重试: %v", taskID, err)
+		res, err = run(false)
+	}
+	if err != nil {
+		tail := hlsdlErrorTail(res.Combined, 600)
+		if tail != "" {
+			return "", false, fmt.Errorf("%w: %s", err, tail)
+		}
+		return "", false, err
+	}
+	outInfo, statErr := os.Stat(outputPath)
+	if statErr != nil || outInfo.Size() == 0 {
+		if statErr == nil {
+			statErr = errors.New("重封装输出为空")
+		}
+		return "", false, statErr
+	}
+	if strings.EqualFold(filepath.Ext(inputPath), ".mp4") {
+		if err := os.Rename(outputPath, inputPath); err != nil {
+			return "", false, err
+		}
+	} else {
+		if err := os.Remove(inputPath); err != nil {
+			return "", false, err
+		}
+		finalPath = outputPath
+	}
+	success = true
+	return finalPath, true, nil
+}
+
+func formatHLSDLPlaybackHTML(playURL string) string {
+	u := strings.TrimSpace(playURL)
+	if u == "" {
+		return ""
+	}
+	return `<a href="` + html.EscapeString(u) + `">OpenList 播放</a>`
 }
 
 func collectHLSDLUploadFiles(tmpDir string) ([]string, int64, error) {
@@ -996,6 +1172,38 @@ func (h *Handler) runHLSDLJob(jobCtx context.Context, cancel context.CancelFunc,
 		return
 	}
 
+	remuxedAny := false
+	for i, localPath := range files {
+		if !hlsdlNeedsRemux(localPath) {
+			continue
+		}
+		mgr.updateJob(taskID, "重封装中", "")
+		log.Printf("[hlsdl %s] 开始无损重封装 MP4: %s", taskID, filepath.Base(localPath))
+		finalPath, remuxed, err := remuxHLSDLFile(jobCtx, processrun.RunWithOptions, taskID, localPath, tmpDir)
+		if err != nil {
+			if mgr.isCanceled(taskID) || errors.Is(jobCtx.Err(), context.Canceled) {
+				log.Printf("[hlsdl %s] 重封装已取消", taskID)
+				h.notifyHLSDL(chat, taskID, "任务已取消", fmt.Sprintf("🎬 %s（重封装阶段中止）", hlsdlTitleCode(p.Title)))
+				return
+			}
+			log.Printf("[hlsdl %s] ffmpeg 无损重封装失败: %v", taskID, err)
+			h.notifyHLSDL(chat, taskID, "重封装失败", fmt.Sprintf("🎬 %s\n%s", hlsdlTitleCode(p.Title), err.Error()))
+			return
+		}
+		if remuxed {
+			remuxedAny = true
+			files[i] = finalPath
+		}
+	}
+	if remuxedAny {
+		totalBytes = 0
+		for _, f := range files {
+			if info, statErr := os.Stat(f); statErr == nil {
+				totalBytes += info.Size()
+			}
+		}
+	}
+
 	mgr.updateJob(taskID, "上传中", "")
 	h.notifyHLSDL(chat, taskID, fmt.Sprintf("下载完成（%s，%s），开始上传 → %s", formatHLSDLSize(totalBytes), dlElapsed, remoteDest), "")
 
@@ -1047,7 +1255,7 @@ func (h *Handler) runHLSDLJob(jobCtx context.Context, cancel context.CancelFunc,
 	}
 	detail := fmt.Sprintf("🎬 %s\n大小：%s（下载 %s / 上传 %s / 总计 %s）\n目标：%s/<code>%s</code>", hlsdlTitleCode(p.Title), formatHLSDLSize(totalBytes), dlElapsed, upElapsed, totalElapsed, strings.TrimRight(remoteDest, "/"), strings.Join(names, ", "))
 	if playURL != "" {
-		detail += "\n▶️ 播放：" + playURL
+		detail += "\n▶️ " + formatHLSDLPlaybackHTML(playURL)
 	}
 	h.notifyHLSDL(chat, taskID, "任务完成", detail)
 }
