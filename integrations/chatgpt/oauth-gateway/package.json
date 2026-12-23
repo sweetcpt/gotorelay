@@ -16,7 +16,7 @@
   },
   "devDependencies": {
     "miniflare": "4.20260730.0",
-    "wrangler": "4.168.0"
+    "wrangler": "4.176.0"
   },
   "private": true
 }
