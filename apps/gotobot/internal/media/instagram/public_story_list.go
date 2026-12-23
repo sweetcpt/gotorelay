@@ -51,7 +51,7 @@ func (c *Client) ListPublicStories(ctx context.Context, username string, limit i
 	if result.Status != "ok" || len(result.Items) == 0 {
 		return nil, errors.New("third-party public Instagram Story lookup returned empty")
 	}
-	if result.Username != "" && !strings.EqualFold(strings.TrimPrefix(result.Username, "@"), username) {
+	if result.Username != "" && !strings.EqualFold(strings.TrimPrefix(strings.TrimSpace(result.Username), "@"), username) {
 		return nil, errors.New("third-party Instagram Story owner mismatch")
 	}
 	seen := make(map[string]bool, len(result.Items))
@@ -97,7 +97,11 @@ func (c *Client) DownloadPublicStoryTo(ctx context.Context, rawURL, destination 
 			return err
 		}
 		result := c.callSource(ctx, source, rawURL)
-		if result.Status != "ok" || (result.Username != "" && !strings.EqualFold(result.Username, info.Username)) {
+		if result.Source == "" {
+			result.Source = source
+		}
+		result = prepareResolvedResult(info, result)
+		if result.Status != "ok" || (result.Username != "" && !strings.EqualFold(strings.TrimPrefix(result.Username, "@"), info.Username)) {
 			continue
 		}
 		for _, item := range result.Items {
@@ -106,7 +110,7 @@ func (c *Client) DownloadPublicStoryTo(ctx context.Context, rawURL, destination 
 			if item.Kind == "video" {
 				ext = ".mp4"
 			}
-			if id != info.StoryID || !strings.EqualFold(filepath.Ext(destination), ext) {
+			if id != normalizeStoryID(info.StoryID) || !strings.EqualFold(filepath.Ext(destination), ext) {
 				continue
 			}
 			if err := fetch(ctx, item.URL, destination, SourceReferers[source]); err == nil {

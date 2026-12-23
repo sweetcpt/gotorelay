@@ -226,7 +226,10 @@ func resolveInstavideodl(ctx context.Context, targetURL, proxy string) ResolveRe
 			Error    string            `json:"error"`
 			Message  string            `json:"message"`
 			Fallback map[string]string `json:"fallback"`
-			Stories  []struct {
+			Author   struct {
+				Username string `json:"username"`
+			} `json:"author"`
+			Stories []struct {
 				DownloadURL string  `json:"downloadUrl"`
 				URL         string  `json:"url"`
 				Kind        string  `json:"kind"`
@@ -324,15 +327,23 @@ func resolveInstavideodl(ctx context.Context, targetURL, proxy string) ResolveRe
 			for i, r := range payload.Stories {
 				addRaw(i+1, r.DownloadURL, r.URL, r.Kind, r.Filename, r.ID, r.Width, r.Height, r.Duration, r.TakenAt)
 			}
-		} else {
-			if len(payload.Items) == 0 {
-				return ResolveResult{Source: SourceInstavideodl, Status: "empty", Mode: att.mode, Error: "resolve API returned 0 items"}
-			}
-			for i, r := range payload.Items {
-				addRaw(i+1, r.DownloadURL, r.URL, r.Kind, r.Filename, r.ID, r.Width, r.Height, r.Duration, r.TakenAt)
-			}
+			out := completeResolverItems(SourceInstavideodl, att.mode, items, want)
+			out.Username = strings.TrimPrefix(strings.TrimSpace(payload.Author.Username), "@")
+			// Probed instavideodl /api/stories returns recent profile feed posts
+			// (shortcode IDs, 3:4 dimensions, days old) as "stories". Never let
+			// this response satisfy a Story target without independent proof.
+			out.StoryScope = StoryScopePostOrUnknown
+			return out
 		}
-		return completeResolverItems(SourceInstavideodl, att.mode, items, want)
+		if len(payload.Items) == 0 {
+			return ResolveResult{Source: SourceInstavideodl, Status: "empty", Mode: att.mode, Error: "resolve API returned 0 items"}
+		}
+		for i, r := range payload.Items {
+			addRaw(i+1, r.DownloadURL, r.URL, r.Kind, r.Filename, r.ID, r.Width, r.Height, r.Duration, r.TakenAt)
+		}
+		out := completeResolverItems(SourceInstavideodl, att.mode, items, want)
+		out.StoryScope = StoryScopePostOrUnknown
+		return out
 	}
 	return ResolveResult{Source: SourceInstavideodl, Status: "error", Mode: "none", Error: strings.Join(errs, "; ")}
 }
@@ -428,7 +439,12 @@ func resolveSnapinsta(ctx context.Context, targetURL, proxy string) ResolveResul
 					Note:     "fileType=" + raw.FileType,
 				})
 			}
-			return completeResolverItems(SourceSnapinsta, att.mode, items, len(payload.Media))
+			out := completeResolverItems(SourceSnapinsta, att.mode, items, len(payload.Media))
+			if info := ClassifyTarget(targetURL); info.Kind == KindStoryFull || info.Kind == KindStoryItem {
+				out.StoryScope = StoryScopeStory
+				out.Username = info.Username
+			}
+			return out
 		}
 	}
 	return ResolveResult{Source: SourceSnapinsta, Status: "error", Mode: "none", Error: strings.Join(errs, "; ")}
@@ -729,7 +745,7 @@ func resolveSaveclip(ctx context.Context, targetURL, proxy string) ResolveResult
 		if len(items) == 0 {
 			return ResolveResult{Source: SourceSaveclip, Status: "empty", Mode: att.mode, Error: "saveclip returned no media links"}
 		}
-		return ResolveResult{Source: SourceSaveclip, Status: "ok", Mode: att.mode, Items: items}
+		return ResolveResult{Source: SourceSaveclip, Status: "ok", Mode: att.mode, Items: items, StoryScope: StoryScopePostOrUnknown}
 	}
 	return ResolveResult{Source: SourceSaveclip, Status: "error", Mode: "none", Error: strings.Join(errs, "; ")}
 }
@@ -770,6 +786,22 @@ func ParseIndownFormFields(rawHTML, pageURL string) url.Values {
 	return fields
 }
 
+func canonicalIndownMediaURL(href string) string {
+	parsed, err := url.Parse(strings.TrimSpace(href))
+	if err == nil && strings.Contains(strings.ToLower(parsed.Hostname()), "indown.io") && strings.HasPrefix(parsed.Path, "/fetch") {
+		if inner := parsed.Query().Get("url"); strings.HasPrefix(inner, "http") {
+			if idx := strings.Index(inner, "?"); idx >= 0 {
+				inner = inner[:idx]
+			}
+			return inner
+		}
+	}
+	if idx := strings.Index(href, "?"); idx >= 0 {
+		return href[:idx]
+	}
+	return href
+}
+
 func ParseIndownHTML(rawHTML string) []MediaItem {
 	doc, err := html.Parse(strings.NewReader(rawHTML))
 	if err != nil {
@@ -780,11 +812,12 @@ func ParseIndownHTML(rawHTML string) []MediaItem {
 
 	add := func(href, text, kindHint string) bool {
 		href = strings.TrimSpace(href)
-		if seen[href] {
-			return true
-		}
 		if !strings.HasPrefix(href, "http") {
 			return false
+		}
+		canon := canonicalIndownMediaURL(href)
+		if seen[canon] {
+			return true
 		}
 		low := strings.ToLower(href)
 		tlow := strings.ToLower(text)
@@ -797,7 +830,7 @@ func ParseIndownHTML(rawHTML string) []MediaItem {
 			!strings.Contains(low, "indown.io/fetch") && !strings.Contains(low, "dl=1") {
 			return false
 		}
-		seen[href] = true
+		seen[canon] = true
 		kind := "image"
 		if kindHint == "video" || strings.Contains(tlow, "video") || strings.Contains(tlow, "mp4") || strings.Contains(low, ".mp4") {
 			kind = "video"
@@ -905,7 +938,22 @@ func resolveIndown(ctx context.Context, targetURL, proxy string) ResolveResult {
 		if len(items) == 0 {
 			return ResolveResult{Source: SourceIndown, Status: "empty", Mode: att.mode, Error: "indown returned no media links"}
 		}
-		return ResolveResult{Source: SourceIndown, Status: "ok", Mode: att.mode, Items: items}
+		out := ResolveResult{Source: SourceIndown, Status: "ok", Mode: att.mode, Items: items}
+		if info := ClassifyTarget(targetURL); info.Kind == KindStoryFull || info.Kind == KindStoryItem {
+			out.Username = info.Username
+			out.StoryScope = StoryScopePostOrUnknown
+			allNumeric := true
+			for _, item := range items {
+				if id := normalizeStoryID(item.MediaPK); id == "" || !digitsOnlyRe.MatchString(id) {
+					allNumeric = false
+					break
+				}
+			}
+			if allNumeric {
+				out.StoryScope = StoryScopeStory
+			}
+		}
+		return out
 	}
 	return ResolveResult{Source: SourceIndown, Status: "error", Mode: "none", Error: strings.Join(errs, "; ")}
 }

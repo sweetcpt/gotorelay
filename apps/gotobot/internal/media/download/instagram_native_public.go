@@ -34,14 +34,15 @@ func (d *Downloader) runNativePublicInstagram(ctx context.Context, rawURL string
 		return Result{}, err
 	}
 	defer os.RemoveAll(stage)
-	files, expected, err := d.instagramNative.DownloadToDir(ctx, instagrammedia.ThirdPartyDownloadURL(rawURL), stage)
+	canonicalURL := instagrammedia.ThirdPartyDownloadURL(rawURL)
+	downloaded, err := d.instagramNative.DownloadWithMetadata(ctx, canonicalURL, stage)
 	if err != nil {
 		if ctx.Err() != nil {
 			return Result{}, ctx.Err()
 		}
 		return Result{}, errors.New("Instagram public media could not be downloaded completely")
 	}
-	if expected < 1 || len(files) != expected {
+	if downloaded.Expected < 1 || len(downloaded.Files) != downloaded.Expected {
 		return Result{}, errors.New("Instagram public media is incomplete")
 	}
 	if err := validateInstagramDownloadOutput(stage); err != nil {
@@ -53,5 +54,16 @@ func (d *Downloader) runNativePublicInstagram(ctx context.Context, rawURL string
 	if err := os.Rename(stage, output); err != nil {
 		return Result{}, err
 	}
-	return Result{Files: []FileResult{{Path: output}}}, nil
+	return Result{
+		Files: []FileResult{{Path: output}},
+		Instagram: &InstagramMetadata{
+			URL:        canonicalURL,
+			Kind:       string(downloaded.Info.Kind),
+			Username:   downloaded.Username,
+			IsStory:    downloaded.IsStory,
+			Caption:    downloaded.Caption,
+			TakenAt:    downloaded.TakenAt,
+			TimeSource: downloaded.TimeSource,
+		},
+	}, nil
 }
