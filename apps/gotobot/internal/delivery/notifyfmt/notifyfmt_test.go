@@ -40,3 +40,21 @@ func TestStageAllowsPlatformOnlyLINKLabel(t *testing.T) {
 		}
 	}
 }
+
+func TestPlatformNameNormalizesSubdomainsAndLiveAliases(t *testing.T) {
+	cases := map[string]string{
+		"vt.tiktok.com":   "TikTok",
+		"vm.tiktok.com":   "TikTok",
+		"tiktoklive":      "TikTok",
+		"youtu.be":        "YouTube",
+		"youtubelive":     "YouTube",
+		"l.instagram.com": "INS",
+		"instagramlive":   "INS",
+		"inslive":         "INS",
+	}
+	for input, want := range cases {
+		if got := PlatformName(input); got != want {
+			t.Fatalf("PlatformName(%q) = %q, want %q", input, got, want)
+		}
+	}
+}

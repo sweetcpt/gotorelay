@@ -23,7 +23,7 @@ func (w *Worker) observeExecution(ctx context.Context, task *tasks.Task, phase s
 		observed := step
 		observed.Evidence = evidence
 		if err := w.ledger.AppendExecutionStep(id, observed); err != nil {
-			log.Print("failed to persist task execution evidence")
+			log.Printf("failed to persist task execution evidence id=%s phase=%s", id, phase)
 		}
 	})
 }

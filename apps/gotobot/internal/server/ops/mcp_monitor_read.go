@@ -147,7 +147,7 @@ func mcpDisplay(raw string) string {
 		if unicode.IsDigit(c) {
 			digits++
 		}
-		if !(unicode.IsLetter(c) || unicode.IsMark(c) || unicode.IsDigit(c) || strings.ContainsRune(" _-.\u00b7\u30fb()\uff08\uff09", c)) {
+		if !(unicode.IsLetter(c) || unicode.IsMark(c) || unicode.IsDigit(c) || strings.ContainsRune(" _-.\u00b7\u30fb()\uff08\uff09\u2252\u2242\u2260\u2261\u2248\u2264\u2265\u00d7\u00f7\u00b1\u2212\u223c\u226a\u226b", c)) {
 			return ""
 		}
 	}

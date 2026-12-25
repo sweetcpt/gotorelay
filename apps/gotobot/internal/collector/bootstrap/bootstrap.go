@@ -372,8 +372,21 @@ func buildSource(ctx context.Context, cfg Config, source config.CollectorSourceC
 			cleanups = append(cleanups, coordinator.Close)
 		}
 		collector, err = showroom.NewCollector(showroom.Config{RoomID: firstNonEmpty(source.RoomID, accountID), StatusURL: source.StatusURL, StatusPath: source.StatusPath, HTTPClient: httpClient, MinInterval: cfg.Config.CollectorRequestMinInterval, TargetURL: source.TargetURL, Recorder: recordingStarter})
-	case "tiktoklive":
-		sessionPath := filepath.Join(filepath.Dir(cfg.Config.CollectorStateFile), "tiktoklive-"+safeStateName(accountID)+"-sessions.json")
+	case "tiktoklive", "youtubelive", "instagramlive", "inslive":
+		livePlatform := platform
+		liveKind := "tiktok_live_recording"
+		adapterPlatform := media.LivePlatformTikTok
+		switch platform {
+		case "youtubelive":
+			livePlatform = "youtubelive"
+			liveKind = "youtube_live_recording"
+			adapterPlatform = media.LivePlatformYouTube
+		case "instagramlive", "inslive":
+			livePlatform = "instagramlive"
+			liveKind = "instagram_live_recording"
+			adapterPlatform = media.LivePlatformInstagram
+		}
+		sessionPath := filepath.Join(filepath.Dir(cfg.Config.CollectorStateFile), livePlatform+"-"+safeStateName(accountID)+"-sessions.json")
 		sessionPath, err = absoluteConfiguredPath(sessionPath)
 		if err != nil {
 			break
@@ -392,7 +405,7 @@ func buildSource(ctx context.Context, cfg Config, source config.CollectorSourceC
 				return "", getErr
 			}
 			if !found || strings.TrimSpace(record.TaskID) == "" {
-				return "", errors.New("TikTok Live completed recording task was not persisted")
+				return "", errors.New("live completed recording task was not persisted")
 			}
 			return record.TaskID, nil
 		}
@@ -401,9 +414,38 @@ func buildSource(ctx context.Context, cfg Config, source config.CollectorSourceC
 			err = coordinatorErr
 			break
 		}
+		coordinator.SetIdentity(livePlatform, liveKind)
 		coordinator.ResumeCompleted()
 		cleanups = append(cleanups, coordinator.Close)
-		collector, err = tiktoklive.NewCollector(tiktoklive.CollectorConfig{AccountID: accountID, RoomID: source.RoomID, StatusURL: source.StatusURL, StatusPath: source.StatusPath, HTTPClient: httpClient, SessionController: coordinator})
+		var liveAdapter media.LiveAdapter
+		if strings.TrimSpace(source.StatusURL) == "" {
+			if strings.TrimSpace(cfg.Config.YTDLPPath) == "" {
+				err = fmt.Errorf("%s requires yt_dlp_path when status_url is empty", livePlatform)
+				break
+			}
+			fallbackCookie := ""
+			if source.CookieFallback {
+				fallbackCookie = cookieFile
+			}
+			liveAdapter = media.YTDLPLiveAdapter{
+				TargetPlatform: adapterPlatform,
+				YTDLPPath:      cfg.Config.YTDLPPath,
+				Proxy:          firstNonEmpty(source.Proxy, cfg.Config.Proxy),
+				CookieFile:     fallbackCookie,
+				CookieFallback: source.CookieFallback,
+			}
+		}
+		collector, err = tiktoklive.NewCollector(tiktoklive.CollectorConfig{
+			Platform:          livePlatform,
+			AccountID:         accountID,
+			RoomID:            source.RoomID,
+			TargetURL:         source.TargetURL,
+			StatusURL:         source.StatusURL,
+			StatusPath:        source.StatusPath,
+			HTTPClient:        httpClient,
+			LiveAdapter:       liveAdapter,
+			SessionController: coordinator,
+		})
 	default:
 		err = fmt.Errorf("unsupported native collector platform %q", platform)
 	}

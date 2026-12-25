@@ -19,6 +19,7 @@ import (
 	collectorbootstrap "gotobot/internal/collector/bootstrap"
 	"gotobot/internal/collector/instagram"
 	"gotobot/internal/collector/melink"
+	"gotobot/internal/collector/showroom"
 	"gotobot/internal/config"
 	deliveryruntime "gotobot/internal/delivery"
 	"gotobot/internal/delivery/notification"
@@ -234,6 +235,7 @@ func main() {
 	openListTargets := openListTargetSyncer{store: accountStore, uploader: openListUploader}
 	openListTargets.Refresh()
 	uploadRegistry.Register(tasks.PlatformOpenList, openListUploader)
+	commandHandler.SetOpenListLinkResolver(openListUploader)
 	// Legacy Y2A may select credentials from an unrelated cookie directory.
 	// Require an explicit credential migration rather than silently rerouting.
 	if cfg.Y2AAcfunEnabled {
@@ -585,6 +587,20 @@ func main() {
 	taskJanitor := tasks.NewJanitorWithRoots(taskLedger, []string{cfg.TempDir, cfg.CollectorMediaDir}, 5*time.Minute)
 	taskJanitor.SetPrunePolicy(tasks.PrunePolicy{Retention: cfg.TaskLedgerRetention, MaxRecords: cfg.TaskLedgerMaxRecords})
 	go taskJanitor.Run(ctx)
+
+	if collectorRuntime != nil && strings.TrimSpace(cfg.ShowroomDashboardFile) != "" {
+		// Go-native SHOWROOM dashboard projection: the single Go process now owns
+		// the panel file that the retired Python recorder used to write.
+		projector := showroom.NewDashboardProjector(cfg.ShowroomDashboardFile, cfg.ShowroomRoomNames, collectorRuntime.StateStore())
+		go projector.RunLoop(60*time.Second, ctx.Done())
+		log.Print("showroom dashboard projector started")
+	}
+
+	if collectorRuntime != nil {
+		if n := dashboard.ReconcileNativeAppliedSourceStates(collectorRuntime.SourceKeys(), collectorRuntime.PausedSourceKeys()); n > 0 {
+			log.Printf("showroom source registry: marked %d active native sources applied", n)
+		}
+	}
 
 	queueCtx, queueCancel := context.WithCancel(context.Background())
 	defer queueCancel()

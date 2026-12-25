@@ -198,6 +198,36 @@ func TestProgressTimelineThrottleKeepsStagesForTerminalEdit(t *testing.T) {
 	}
 }
 
+func TestMergeProgressTextFoldsRemuxAndUploadProgress(t *testing.T) {
+	at := time.Date(2026, 12, 23, 8, 0, 0, 0, time.UTC)
+	stages := []string{
+		notifyfmt.TaskStage("tgbot", "hlsdl-tg", "开始下载（yt-dlp）", "hlsdl-1", at),
+		notifyfmt.TaskStage("tgbot", "hlsdl-tg", "下载进度：已写入 120.0 MiB · 4.0 MiB/s", "hlsdl-1", at.Add(time.Second)),
+		notifyfmt.TaskStage("tgbot", "hlsdl-tg", "下载进度：已写入 240.0 MiB · 5.0 MiB/s", "hlsdl-1", at.Add(2*time.Second)),
+		notifyfmt.TaskStage("tgbot", "hlsdl-tg", "重封装进度：已写入 100.0 MiB", "hlsdl-1", at.Add(3*time.Second)),
+		notifyfmt.TaskStage("tgbot", "hlsdl-tg", "重封装进度：已写入 240.0 MiB", "hlsdl-1", at.Add(4*time.Second)),
+		notifyfmt.TaskStage("tgbot", "hlsdl-tg", "上传进度：50.0 MiB / 240.0 MiB, 21%, 10 MiB/s, ETA 19s", "hlsdl-1", at.Add(5*time.Second)),
+		notifyfmt.TaskStage("tgbot", "hlsdl-tg", "上传进度：120.0 MiB / 240.0 MiB, 50%, 12 MiB/s, ETA 10s", "hlsdl-1", at.Add(6*time.Second)),
+	}
+	merged := ""
+	for _, s := range stages {
+		merged = mergeProgressText(merged, s)
+	}
+	if strings.Contains(merged, "120.0 MiB · 4.0 MiB/s") || !strings.Contains(merged, "240.0 MiB · 5.0 MiB/s") {
+		t.Fatalf("download progress not folded: %q", merged)
+	}
+	if strings.Contains(merged, "重封装进度：已写入 100.0 MiB") || !strings.Contains(merged, "重封装进度：已写入 240.0 MiB") {
+		t.Fatalf("remux progress not folded: %q", merged)
+	}
+	if strings.Contains(merged, "21%") || !strings.Contains(merged, "50%") {
+		t.Fatalf("upload progress not folded: %q", merged)
+	}
+	if strings.Index(merged, "下载进度") > strings.Index(merged, "重封装进度") ||
+		strings.Index(merged, "重封装进度") > strings.Index(merged, "上传进度") {
+		t.Fatalf("unexpected stage order: %q", merged)
+	}
+}
+
 func TestProgressTimelineFailureReasonsAndEditFallback(t *testing.T) {
 	at := time.Date(2026, 12, 23, 8, 0, 0, 0, time.UTC)
 	client := &Client{progressEditInterval: time.Second}

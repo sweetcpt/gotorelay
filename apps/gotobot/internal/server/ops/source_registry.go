@@ -52,7 +52,7 @@ var (
 	ErrSourceRevision  = errors.New("source revision changed")
 )
 
-var validSourcePlatforms = map[string]bool{"x": true, "instagram": true, "youtube": true, "showroom": true, "streamlink": true, "melink": true, "joylink": true, "tiktok": true, "tiktoklive": true}
+var validSourcePlatforms = map[string]bool{"x": true, "instagram": true, "instagramlive": true, "youtube": true, "youtubelive": true, "showroom": true, "streamlink": true, "melink": true, "joylink": true, "tiktok": true, "tiktoklive": true}
 
 // Kept as variables so persistence failure paths can be exercised without
 // depending on platform-specific rename semantics.

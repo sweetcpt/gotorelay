@@ -30,7 +30,7 @@ test("real OAuth provider + mocked GitHub and isolated upstream", async () => {
         assert.equal(req.headers.get("authorization"),null);assert.equal(req.headers.get("cookie"),null);
         last=await req.json();
         if(last.method==="tools/list")return Response.json({jsonrpc:"2.0",id:last.id,result:{tools:[
-          {name:"relay_overview"},{name:"relay_tasks"},{name:"relay_monitor"},
+          {name:"relay_overview",inputSchema:{type:"object",properties:{items:{type:"array",items:{type:["object","null"]}}}}},{name:"relay_tasks"},{name:"relay_monitor"},
           {name:"relay_recording"},{name:"relay_config"},{name:"relay_logs"},{name:"vps_monitor"},
           {name:"relay_mutate"},{name:"vps_config"},{name:"vps_service"},{name:"vps_exec_safe"},
           {name:"unknown_future_tool"}
@@ -48,6 +48,10 @@ test("real OAuth provider + mocked GitHub and isolated upstream", async () => {
     const unauth=await get("/mcp",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
     assert.equal(unauth.status,401);assert.match(unauth.headers.get("www-authenticate"),/resource_metadata/);
     const meta=await (await get("/.well-known/oauth-protected-resource/mcp")).json();
+    const rootMeta=await (await get("/.well-known/oauth-protected-resource")).json();
+    assert.equal(rootMeta.resource,resource);
+    assert.deepEqual(rootMeta.scopes_supported,["mcp:read","mcp:write"]);
+    assert.deepEqual(meta.scopes_supported,rootMeta.scopes_supported);
     assert.equal(meta.resource,resource);assert.deepEqual(meta.authorization_servers,[origin]);
     const as=await (await get("/.well-known/oauth-authorization-server")).json();
     assert.equal(as.issuer,origin);assert.ok(as.code_challenge_methods_supported.includes("S256"));
@@ -101,6 +105,7 @@ test("real OAuth provider + mocked GitHub and isolated upstream", async () => {
     const badToken=await rpc("invalid",{method:"tools/list"});assert.equal(badToken.status,401);
     const list=await rpc(read,{method:"tools/list"});assert.equal(list.status,200,await list.clone().text());
     const tools=(await list.json()).result.tools;
+    assert.deepEqual(tools.find(t=>t.name==="relay_overview").inputSchema.properties.items.items,{type:"object",properties:{}});
     const expectedPhase2Read=["relay_overview","relay_tasks","relay_monitor","relay_recording","relay_config","relay_logs","vps_monitor"];
     const expectedPhase2Write=["relay_mutate","vps_config","vps_service","vps_exec_safe"];
     assert.deepEqual(tools.map(t=>t.name),[...expectedPhase2Read,...expectedPhase2Write]);
@@ -149,6 +154,8 @@ test("remote writing is unavailable when the configured default is read-only", a
   try{
     const as=await (await get("/.well-known/oauth-authorization-server")).json();
     assert.deepEqual(as.scopes_supported,["mcp:read"]);
+    const rootMeta=await (await get("/.well-known/oauth-protected-resource")).json();
+    assert.deepEqual(rootMeta.scopes_supported,["mcp:read"]);
     const unauthorized=await get("/mcp",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
     assert.equal(unauthorized.status,401);
     const challenge=unauthorized.headers.get("www-authenticate")||"";
@@ -215,7 +222,7 @@ test("Gemini OAuth mode allows Google redirect prefixes and preserves ChatGPT co
         assert.equal(req.headers.get("cookie"), null);
         last = await req.json();
         if (last.method === "tools/list") return Response.json({jsonrpc:"2.0",id:last.id,result:{tools:[
-          {name:"relay_overview"},{name:"relay_tasks"},{name:"relay_monitor"},
+          {name:"relay_overview",inputSchema:{type:"object",properties:{items:{type:"array",items:{type:["object","null"]}}}}},{name:"relay_tasks"},{name:"relay_monitor"},
           {name:"relay_recording"},{name:"relay_config"},{name:"relay_logs"},{name:"vps_monitor"},
           {name:"relay_mutate"},{name:"vps_config"},{name:"vps_service"},{name:"vps_exec_safe"},
           {name:"unknown_future_tool"}

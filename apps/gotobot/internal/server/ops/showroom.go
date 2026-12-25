@@ -113,6 +113,7 @@ func safeDeliveryValue(value string, allowed map[string]struct{}) string {
 func safeDeliveryChannel(value ShowroomDeliveryChannel) ShowroomDeliveryChannel {
 	value.Status = safeDeliveryValue(value.Status, map[string]struct{}{
 		"not_started": {}, "pending": {}, "uploading": {}, "success": {}, "blocked": {}, "unknown": {},
+		"disabled": {}, "queued": {}, "failed": {}, "uncertain": {}, "skipped": {}, "waiting": {}, "unconfigured": {}, "done": {},
 	})
 	if value.CompletedParts < 0 {
 		value.CompletedParts = 0
@@ -143,18 +144,30 @@ func (r *ShowroomDeliveryReader) Read() ShowroomDeliveryOverview {
 	}
 	var wire struct {
 		Version   int                    `json:"version"`
-		UpdatedAt time.Time              `json:"updated_at"`
+		UpdatedAt json.RawMessage        `json:"updated_at"`
 		Items     []ShowroomDeliveryItem `json:"items"`
 	}
-	if err := json.Unmarshal(b, &wire); err != nil || wire.Version != 1 || wire.UpdatedAt.IsZero() {
+	if err := json.Unmarshal(b, &wire); err != nil || wire.Version != 1 {
 		return out
 	}
-	if r.now().Sub(wire.UpdatedAt) > 10*time.Minute {
+	// The Python v1 producer writes Unix seconds. Older snapshots use RFC3339.
+	var updated time.Time
+	if err := json.Unmarshal(wire.UpdatedAt, &updated); err != nil {
+		var seconds int64
+		if json.Unmarshal(wire.UpdatedAt, &seconds) != nil || seconds <= 0 || seconds > 253402300799 {
+			return out
+		}
+		updated = time.Unix(seconds, 0).UTC()
+	}
+	if updated.IsZero() {
+		return out
+	}
+	if r.now().Sub(updated) > 10*time.Minute {
 		out.Status = "stale"
 	} else {
 		out.Status = "ready"
 	}
-	out.UpdatedAt = wire.UpdatedAt
+	out.UpdatedAt = updated
 	out.Items = make([]ShowroomDeliveryItem, 0, len(wire.Items))
 	for _, item := range wire.Items {
 		item.FileName = strings.TrimSpace(item.FileName)
@@ -163,6 +176,7 @@ func (r *ShowroomDeliveryReader) Read() ShowroomDeliveryOverview {
 		}
 		item.CurrentStage = safeDeliveryValue(item.CurrentStage, map[string]struct{}{
 			"bilibili": {}, "telegram": {}, "openlist": {}, "complete": {}, "blocked": {}, "unknown": {},
+			"required_complete": {}, "optional_cloud_waived": {},
 		})
 		item.BlockedChannel = safeDeliveryValue(item.BlockedChannel, map[string]struct{}{
 			"": {}, "bilibili": {}, "telegram": {}, "openlist": {}, "unknown": {},

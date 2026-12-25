@@ -910,6 +910,100 @@ func openListDirectURL(target OpenListTargetConfig, remotePath, sign string) str
 	return publicBaseURL(target) + escapeOpenListPath("/d"+remotePath) + "?sign=" + url.QueryEscape(sign)
 }
 
+// ResolvePlaybackLinks refreshes the directory cache for an object uploaded
+// out-of-band (for example by HLSDL rclone move) and returns its OpenList web
+// entry and signed /d/ direct playback URL using the configured OpenList target
+// credentials. It prefers the "openlist-tgdrive" target when present and falls
+// back to the first configured target.
+func (u *OpenListUploader) ResolvePlaybackLinks(ctx context.Context, remoteDest, filename string) (string, string, error) {
+	if u == nil {
+		return "", "", errors.New("openlist uploader is not configured")
+	}
+	filename = strings.TrimSpace(filename)
+	if filename == "" {
+		return "", "", errors.New("filename is required")
+	}
+	target, ok := u.playbackTarget(remoteDest)
+	if !ok {
+		return "", "", errors.New("no openlist target configured")
+	}
+	if err := validateOpenListBaseURL(target.BaseURL); err != nil {
+		return "", "", err
+	}
+	token, cleanup, err := u.resolveToken(ctx, target)
+	if cleanup != nil {
+		defer cleanup()
+	}
+	if err != nil {
+		return "", "", err
+	}
+	remotePath := remoteDestPath(remoteDest)
+	openListDir := joinOpenListPOSIX(target.MountPath, remotePath)
+	filePath := joinOpenListPOSIX(openListDir, filename)
+	_, _ = u.callJSON(ctx, target, token, "/api/fs/list", map[string]any{
+		"path":     openListDir,
+		"refresh":  true,
+		"page":     1,
+		"per_page": 1,
+	}, nil)
+	webURL := openListWebURL(target, filePath)
+	data, found, err := u.fsGet(ctx, target, token, filePath)
+	if err != nil {
+		return webURL, "", err
+	}
+	if !found || strings.TrimSpace(data.Sign) == "" {
+		return webURL, "", nil
+	}
+	return webURL, openListDirectURL(target, filePath, data.Sign), nil
+}
+
+func (u *OpenListUploader) playbackTarget(remoteDest string) (OpenListTargetConfig, bool) {
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+	if len(u.Targets) == 0 {
+		return OpenListTargetConfig{}, false
+	}
+	remoteName := ""
+	if idx := strings.IndexByte(remoteDest, ':'); idx > 0 {
+		remoteName = strings.ToLower(strings.TrimSpace(remoteDest[:idx]))
+	}
+	// Prefer a target matching the rclone remote name (e.g. teldrive -> openlist-tgdrive).
+	if remoteName == "teldrive" || remoteName == "tgdrive" {
+		if t, ok := u.Targets["openlist-tgdrive"]; ok {
+			return t, true
+		}
+	}
+	if remoteName != "" {
+		for id, t := range u.Targets {
+			if strings.Contains(strings.ToLower(id), remoteName) {
+				return t, true
+			}
+		}
+		// Never fall back to an unrelated backend (e.g. Google Drive) when an
+		// explicit remote name was requested; returning false lets callers fall
+		// back to HLSDL_OPENLIST_* environment settings instead of emitting a
+		// bogus playback link under the wrong MountPath.
+		return OpenListTargetConfig{}, false
+	}
+	if t, ok := u.Targets["openlist-tgdrive"]; ok {
+		return t, true
+	}
+	ids := make([]string, 0, len(u.Targets))
+	for id := range u.Targets {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return u.Targets[ids[0]], true
+}
+
+func remoteDestPath(remoteDest string) string {
+	remoteDest = strings.TrimSpace(remoteDest)
+	if idx := strings.IndexByte(remoteDest, ':'); idx >= 0 {
+		return strings.Trim(strings.TrimSpace(remoteDest[idx+1:]), "/")
+	}
+	return strings.Trim(remoteDest, "/")
+}
+
 func sanitizeOpenListMessage(msg string) string {
 	msg = strings.TrimSpace(msg)
 	if len(msg) > 120 {

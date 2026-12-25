@@ -5,7 +5,7 @@ compatibility: Requires GotoRelay MCP v2 server (local Bearer or remote OAuth ga
 metadata:
   author: GotoRelay
   version: "2.0.0"
-  status: verified-local-read-only
+  status: production-v2-full
 ---
 
 # gotorelay-recording
@@ -18,8 +18,8 @@ metadata:
 
 ## 安全边界
 
-默认只读模式仅调用 `relay_recording` 与 `relay_tasks`。不得披露真实凭据、Cookie 或签名 URL。区分观测时间、freshness、缺失与真实失败，没有证据不推断成功。
+本插件已启用 MCP v2 全量 11 工具（7 只读 + `relay_mutate` + `vps_config`/`vps_service`/`vps_exec_safe`）。不得披露真实凭据、Cookie 或签名 URL。区分观测时间、freshness、缺失与真实失败，没有证据不推断成功。若服务端降级为只读模式，则仅调用 `relay_recording` 与 `relay_tasks`。
 
-## 可选写操作模式
+## 写操作规范（`relay_mutate`）
 
-当 `relay_mutate` 已注册时，按 [动作矩阵](../../workflows/operation-matrix.md) 执行 `probe_showroom`、`probe_streamlink`、`verify_account`、`add_recorder_room`、`update_streamlink_target`、`set_streamlink_settings`。证据仅覆盖实际探测，live 与 recording 不同；配置保存不代表外部录制器自动 reload（如需重启服务请按权限通过 `vps_service` 单独操作）。
+按 [动作矩阵](../../workflows/operation-matrix.md) 执行 `probe_showroom`、`probe_streamlink`、`verify_account`、`add_recorder_room`、`update_streamlink_target`、`set_streamlink_settings`。高危动作须遵循服务端 `confirm: true` 门禁。证据仅覆盖实际探测，live 与 recording 不同；配置保存不代表外部录制器自动 reload（如需重启服务请按权限通过 `vps_service` 单独操作）。

@@ -11,6 +11,7 @@ import (
 )
 
 var (
+	ErrPublicStoryRateLimited = errors.New("public Instagram Story provider rate limited")
 	publicStoryHandle         = regexp.MustCompile(`^[a-zA-Z0-9_.]{1,30}$`)
 	numericCompositeStoryIDRe = regexp.MustCompile(`^[0-9]+_[0-9]+$`)
 )
@@ -42,6 +43,9 @@ func (c *Client) ListPublicStories(ctx context.Context, username string, limit i
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+		if errors.Is(err, ErrPublicStoryRateLimited) {
+			return nil, ErrPublicStoryRateLimited
 		}
 		return nil, errors.New("third-party public Instagram Story lookup failed")
 	}

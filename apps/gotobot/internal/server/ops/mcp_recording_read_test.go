@@ -282,3 +282,30 @@ func TestMCPChannelStages(t *testing.T) {
 		}
 	}
 }
+
+func TestShowroomPipelineMCP(t *testing.T) {
+	for _, stamp := range []string{"1797045004", `"2026-12-12T00:00:00Z"`} {
+		path := writeShowroomFixture(t, `{"version":1,"updated_at":`+stamp+`,"items":[{"file_name":"a.mp4","current_stage":"bilibili","telegram":{"status":"disabled"}},{"file_name":"b.mp4","current_stage":"required_complete","telegram":{"status":"disabled"}}]}`)
+		stores := recordingFixture()
+		stores.ShowroomDelivery = NewShowroomDeliveryReader(path, time.Now)
+		_, page, err := NewRecordingReader(stores).ListShowroomDeliveries(context.Background(), "", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows := page.Items.([]ShowroomDeliveryView)
+		if len(rows) != 2 {
+			t.Errorf("timestamp %s: got %d records", stamp, len(rows))
+			continue
+		}
+		stages := map[string]bool{}
+		for _, row := range rows {
+			stages[row.CurrentStage] = true
+			if row.Channels["telegram"].Status != "disabled" {
+				t.Error("disabled channel lost")
+			}
+		}
+		if !stages["bilibili"] || !stages["required_complete"] {
+			t.Error("pipeline stage lost")
+		}
+	}
+}

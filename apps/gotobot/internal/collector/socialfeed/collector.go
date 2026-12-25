@@ -149,7 +149,7 @@ func (c *Collector) Fetch(ctx context.Context, stored collectors.CollectorState)
 				}
 			}
 			return collectors.FetchResult{}, &collectors.CollectorError{
-				StatusCode: sourceErr.StatusCode, RetryAfter: sourceErr.RetryAfter, Err: errors.New(code)}
+				StatusCode: sourceErr.StatusCode, RetryAfter: sourceErr.RetryAfter, Detail: sourceErr.Detail, Err: errors.New(code)}
 		}
 		if status := DiscoveryFailureStatus(err); status != 0 {
 			code := "source_discovery_http_failure"
@@ -168,7 +168,7 @@ func (c *Collector) Fetch(ctx context.Context, stored collectors.CollectorState)
 				}
 			}
 			return collectors.FetchResult{}, &collectors.CollectorError{
-				StatusCode: status, RetryAfter: DiscoveryRetryAfter(err), Err: errors.New(code)}
+				StatusCode: status, RetryAfter: DiscoveryRetryAfter(err), Detail: DiscoveryFailureDetail(err), Err: errors.New(code)}
 		}
 		if c.platform == "instagram" && err.Error() == "instagram_story_fetch_failed" {
 			return collectors.FetchResult{}, errors.New("instagram_story_fetch_failed")

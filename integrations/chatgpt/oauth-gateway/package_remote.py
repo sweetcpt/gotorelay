@@ -37,7 +37,7 @@ def make_package(url: str, output: Path, fixture: bool = False) -> str:
         "type": "streamable-http", "url": url,
         "extensions": {"com.openai": {"auth": {
             "type": "oauth", "client": {"mode": "dcr"},
-            "resource": url, "baseScopes": ["mcp:read"],
+            "resource": url, "baseScopes": ["mcp:read", "mcp:write"],
         }}},
     }
     mcp = {"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",

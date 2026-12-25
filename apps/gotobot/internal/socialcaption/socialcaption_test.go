@@ -92,14 +92,17 @@ func TestRenderDropsNumericPlaceholderBody(t *testing.T) {
 
 func TestPlatformAndSubtypeTags(t *testing.T) {
 	cases := []struct {
-		site, platform, kind string
-		story                bool
+		site, platform, kind  string
+		story                 bool
 		wantPlatform, wantSub string
 	}{
 		{"instagram", "INS", "instagram_story", true, "INS", "ins快拍"},
 		{"instagram", "INS", "post", false, "INS", "ins帖子"},
 		{"x", "X", "", false, "X", "x动态"},
 		{"tiktok", "TikTok", "", false, "TikTok", "tiktok视频"},
+		{"vt.tiktok.com", "TikTok", "tiktok_live_recording", false, "TikTok", "tiktok直播"},
+		{"youtu.be", "YouTube", "youtube_live", false, "YouTube", "youtube直播"},
+		{"instagramlive", "INS", "instagram_live", false, "INS", "ins直播"},
 	}
 	for _, c := range cases {
 		if p := PlatformTag(c.site); p != c.wantPlatform {

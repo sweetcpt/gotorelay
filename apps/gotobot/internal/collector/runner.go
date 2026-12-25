@@ -34,6 +34,10 @@ type CollectorError struct {
 	StatusCode int
 	RetryAfter time.Duration
 	Err        error
+	// Detail is an optional bounded, sanitized failure summary (stage/status/
+	// kind) that adapters may attach. It must never contain secrets or raw
+	// external process output.
+	Detail string
 }
 
 func (e *CollectorError) Error() string {
@@ -162,8 +166,10 @@ func (r *Runner) runCollector(ctx context.Context, collector Collector) RunRepor
 	state.LastSuccessAt = now
 	if len(replayErrs) > 0 {
 		state.LastError = failureCode(report.Error)
+		state.LastErrorDetail = failureDetail(report.Error)
 	} else {
 		state.LastError = ""
+		state.LastErrorDetail = ""
 	}
 	state.NextAllowedAt = time.Time{}
 	state.ConsecutiveFail = 0
@@ -222,6 +228,7 @@ func (r *Runner) recordFailure(previous CollectorState, sourceKey string, now ti
 	previous.SourceKey = sourceKey
 	previous.ConsecutiveFail++
 	previous.LastError = failureCode(cause)
+	previous.LastErrorDetail = failureDetail(cause)
 	event := RetryEvent{StatusCode: 0, Temporary: true}
 	var collectorErr *CollectorError
 	if errors.As(cause, &collectorErr) {
@@ -276,6 +283,29 @@ func failureCode(cause error) string {
 		return "cancelled"
 	}
 	return "source_failure"
+}
+
+// failureDetail returns a bounded, sanitized failure summary for durable
+// diagnostics. It prefers an adapter-provided SafeDetail() and otherwise emits
+// only the bounded failure code plus HTTP status — never raw upstream text.
+func failureDetail(cause error) string {
+	if cause == nil {
+		return ""
+	}
+	type safeDetailer interface{ SafeDetail() string }
+	if d, ok := cause.(safeDetailer); ok {
+		if s := strings.TrimSpace(d.SafeDetail()); s != "" {
+			return s
+		}
+	}
+	var collectorErr *CollectorError
+	if errors.As(cause, &collectorErr) {
+		if s := strings.TrimSpace(collectorErr.Detail); s != "" {
+			return s
+		}
+		return fmt.Sprintf("stage=poll code=%s status=%d", failureCode(cause), collectorErr.StatusCode)
+	}
+	return "stage=poll code=" + failureCode(cause)
 }
 
 // NextAllowedAt exposes the runner's actual cooldown gate for safe observation.

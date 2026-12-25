@@ -31,6 +31,7 @@ import (
 	"gotobot/internal/scheduler/queue"
 	"gotobot/internal/scheduler/taskqueue"
 	"gotobot/internal/scheduler/tasks"
+	"gotobot/internal/socialcaption"
 )
 
 type RecentStore interface {
@@ -1046,6 +1047,7 @@ func (w *Worker) deliverResult(ctx context.Context, task *tasks.Task, result dow
 					}
 				}
 				if deliveryErr == nil {
+					stopUploadProgress := w.startUploadProgress(deliveryCtx, *task, delivery.Target, tasks.PlatformTelegram, resultTotalBytes(result))
 					if attachInstagramCaption {
 						deliveryErr = w.uploadInstagramImages(deliveryCtx, deliveryTask, instagramImages, text)
 					} else if attachXCaption {
@@ -1053,6 +1055,7 @@ func (w *Worker) deliverResult(ctx context.Context, task *tasks.Task, result dow
 					} else {
 						deliveryErr = w.uploadResult(deliveryCtx, deliveryTask, result)
 					}
+					stopUploadProgress()
 					if deliveryErr != nil && textPublished && !deliveryruntime.IsUncertain(deliveryErr) {
 						// The caption was already accepted. Retrying the whole
 						// delivery would post that text a second time.
@@ -1116,7 +1119,9 @@ func (w *Worker) deliverResult(ctx context.Context, task *tasks.Task, result dow
 					// temporary JPEG without decoding the video in the Go heap.
 					request.CoverPath, cleanupCover = w.tikTokBilibiliCover(deliveryCtx, files[0])
 				}
+				stopUploadProgress := w.startUploadProgress(deliveryCtx, *task, task.Target, platform, filesTotalBytes(files))
 				uploadResult, err := w.uploaders.Upload(deliveryCtx, request)
+				stopUploadProgress()
 				cleanupCover()
 				// A known BV or remote path survives a failed readback. It is a
 				// reconciliation candidate, not a successful receipt.
@@ -1916,9 +1921,9 @@ func (w *Worker) handleForwardTask(ctx context.Context, task tasks.Task) {
 
 func (w *Worker) reportDownloadProgress(ctx context.Context, task tasks.Task) {
 	const (
-		initialDelay     = 12 * time.Second
-		progressInterval = 15 * time.Second
-		minDeltaBytes    = 8 * 1024 * 1024
+		initialDelay     = 2 * time.Second
+		progressInterval = 5 * time.Second
+		minDeltaBytes    = 512 * 1024
 		barWidth         = 20
 		barStepBytes     = 100 * 1024 * 1024
 	)
@@ -1980,6 +1985,85 @@ func (w *Worker) sendDownloadProgress(ctx context.Context, task tasks.Task, last
 	}
 }
 
+func filesTotalBytes(paths []string) int64 {
+	var total int64
+	for _, p := range paths {
+		if info, err := os.Stat(p); err == nil && !info.IsDir() {
+			total += info.Size()
+		}
+	}
+	return total
+}
+
+func resultTotalBytes(result download.Result) int64 {
+	var total int64
+	for _, f := range result.Files {
+		if f.Size > 0 {
+			total += f.Size
+			continue
+		}
+		if info, err := os.Stat(f.Path); err == nil && !info.IsDir() {
+			total += info.Size()
+		}
+	}
+	return total
+}
+
+func (w *Worker) startUploadProgress(ctx context.Context, task tasks.Task, target tasks.Target, platform tasks.Platform, totalBytes int64) func() {
+	if w.notifier == nil || silentSocialTask(task) {
+		return func() {}
+	}
+	const (
+		initialDelay   = 4 * time.Second
+		uploadInterval = 6 * time.Second
+	)
+	upCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	started := time.Now()
+	go func() {
+		defer close(done)
+		timer := time.NewTimer(initialDelay)
+		defer timer.Stop()
+		var (
+			ticker *time.Ticker
+			tickCh <-chan time.Time
+		)
+		emit := func() {
+			elapsed := time.Since(started).Round(time.Second)
+			var msg string
+			if totalBytes > 0 {
+				msg = fmt.Sprintf("上传进度：正在上传到 %s（%.1f MB，已耗时 %s）", platform, float64(totalBytes)/(1024*1024), elapsed)
+			} else {
+				msg = fmt.Sprintf("上传进度：正在上传到 %s（已耗时 %s）", platform, elapsed)
+			}
+			if w.events != nil {
+				w.sendPrivateTaskProgress(upCtx, task, w.taskEventMessage(task, msg))
+			} else if !target.Empty() {
+				w.sendTaskProgress(upCtx, task, target, msg)
+			}
+		}
+		for {
+			select {
+			case <-upCtx.Done():
+				if ticker != nil {
+					ticker.Stop()
+				}
+				return
+			case <-timer.C:
+				ticker = time.NewTicker(uploadInterval)
+				tickCh = ticker.C
+				emit()
+			case <-tickCh:
+				emit()
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}
+
 func dirSize(root string) (int64, error) {
 	var total int64
 	err := filepath.Walk(root, func(path string, info os.FileInfo, walkErr error) error {
@@ -2019,7 +2103,15 @@ func (w *Worker) handleTagTask(ctx context.Context, task tasks.Task) {
 	for i := start; i <= task.Count; i++ {
 		w.sendProgressToActiveDeliveries(ctx, task, "正在处理第 "+fmt.Sprintf("%d/%d", i, task.Count)+" 项")
 
+		dlProgCtx, stopDLProg := context.WithCancel(ctx)
+		dlProgDone := make(chan struct{})
+		go func() {
+			defer close(dlProgDone)
+			w.reportDownloadProgress(dlProgCtx, task)
+		}()
 		result, err := w.downloader.DownloadTagItem(w.observeExecution(ctx, &task, "download", nil), task, i)
+		stopDLProg()
+		<-dlProgDone
 		if err != nil {
 			if w.maybeRetryDownload(ctx, task, err) {
 				return
@@ -2480,9 +2572,6 @@ func buildDirectMediaCaption(task tasks.Task, path string) string {
 		return strings.TrimSpace(task.Text)
 	}
 	source := task.RoutingSource()
-	site := notifyfmt.PlatformName(source.Site)
-	var lines []string
-	var tags []string
 	person := sanitizeUploadSegment(strings.TrimPrefix(source.Account, "@"))
 	for _, d := range task.Deliveries {
 		if name := sanitizeUploadSegment(d.SourceDisplayName); name != "" {
@@ -2490,22 +2579,15 @@ func buildDirectMediaCaption(task tasks.Task, path string) string {
 			break
 		}
 	}
-	if person != "" {
-		tags = append(tags, "#"+person)
-	} else if isTelegramBotTask(task) {
-		tags = append(tags, "#tgbot")
-	}
-	if site != "" {
-		if tag := sanitizeUploadSegment(site); tag != "" {
-			tags = append(tags, "#"+tag)
-		}
-	}
-	if len(tags) > 0 {
-		lines = append(lines, strings.Join(tags, " "))
+	platform := socialcaption.PlatformTag(source.Site)
+	subtype := socialcaption.SubtypeTag(platform, "", false)
+	if subtype == "" && platform != "" {
+		subtype = strings.ToLower(platform)
 	}
 	base := strings.TrimSpace(strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)))
+	body := ""
 	if !isPlaceholderMediaBase(base) {
-		lines = append(lines, base)
+		body = base
 	}
 	src := strings.TrimSpace(task.URL)
 	if src == "" {
@@ -2519,10 +2601,15 @@ func buildDirectMediaCaption(task tasks.Task, path string) string {
 	if src == "" && strings.HasPrefix(strings.TrimSpace(task.Text), "http") {
 		src = strings.TrimSpace(task.Text)
 	}
-	if src != "" {
-		lines = append(lines, src)
-	}
-	return strings.Join(lines, "\n")
+	return socialcaption.Render(socialcaption.Input{
+		Person:       person,
+		Platform:     platform,
+		Subtype:      subtype,
+		URL:          src,
+		Body:         body,
+		PublishedAt:  task.CreatedAt,
+		IncludeTgbot: true,
+	})
 }
 
 func (w *Worker) splitAndUpload(ctx context.Context, task tasks.Task, path string, size int64, forceDocument bool) (resultErr error) {

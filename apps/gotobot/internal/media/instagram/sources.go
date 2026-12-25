@@ -356,6 +356,42 @@ func resolveInstavideodl(ctx context.Context, targetURL, proxy string) ResolveRe
 // --- Source 2: snapinsta ---
 
 func resolveSnapinsta(ctx context.Context, targetURL, proxy string) ResolveResult {
+	return publicStoryLimits.resolve(ctx, targetURL, proxy, (*http.Client).Do)
+}
+
+// Public Story clients share provider quotas across monitored accounts.
+var publicStoryLimits storyCooldowns
+
+type storyCooldowns struct {
+	mu    sync.Mutex
+	until map[string]time.Time
+}
+
+func (c *storyCooldowns) blocked(endpoint string, now time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return now.Before(c.until[endpoint])
+}
+
+func (c *storyCooldowns) pause(endpoint, header string, now time.Time) {
+	until := now.Add(15 * time.Minute)
+	if seconds, err := strconv.ParseUint(strings.TrimSpace(header), 10, 32); err == nil && seconds > 0 {
+		until = now.Add(time.Duration(seconds) * time.Second)
+	} else if date, err := http.ParseTime(header); err == nil && date.After(now) {
+		until = date
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.until == nil {
+		c.until = make(map[string]time.Time)
+	}
+	if until.After(c.until[endpoint]) {
+		c.until[endpoint] = until
+	}
+}
+
+func (c *storyCooldowns) resolve(ctx context.Context, targetURL, proxy string, do func(*http.Client, *http.Request) (*http.Response, error)) ResolveResult {
+	info := ClassifyTarget(targetURL)
 	endpoints := []string{
 		"https://snapinsta.com.br/api/download.php",
 		"https://base44.app/api/apps/6a5d6264bd9a67071621e0cb/functions/visolixDownload",
@@ -363,7 +399,12 @@ func resolveSnapinsta(ctx context.Context, targetURL, proxy string) ResolveResul
 	reqBody, _ := json.Marshal(map[string]string{"url": targetURL})
 
 	var errs []string
+	limited := false
 	for _, endpoint := range endpoints {
+		if info.Kind == KindStoryFull && c.blocked(endpoint, time.Now()) {
+			limited = true
+			continue
+		}
 		for _, att := range proxyAttempts(proxy) {
 			client, err := newHTTPClient(att.proxy, 45*time.Second, false)
 			if err != nil {
@@ -380,10 +421,16 @@ func resolveSnapinsta(ctx context.Context, targetURL, proxy string) ResolveResul
 			req.Header.Set("Origin", "https://snapinsta.com.br")
 			req.Header.Set("Referer", "https://snapinsta.com.br/")
 
-			resp, err := client.Do(req)
+			resp, err := do(client, req)
 			if err != nil {
 				errs = append(errs, fmt.Sprintf("%s (%s): %v", endpoint, att.mode, err))
 				continue
+			}
+			if info.Kind == KindStoryFull && resp.StatusCode == http.StatusTooManyRequests {
+				_ = resp.Body.Close()
+				c.pause(endpoint, resp.Header.Get("Retry-After"), time.Now())
+				limited = true
+				break
 			}
 			body, readErr := readBounded(resp.Body)
 			ct := resp.Header.Get("Content-Type")
@@ -420,6 +467,10 @@ func resolveSnapinsta(ctx context.Context, targetURL, proxy string) ResolveResul
 				continue
 			}
 			if len(payload.Media) == 0 {
+				if info.Kind == KindStoryFull {
+					errs = append(errs, "snapinsta returned unverified empty story list")
+					continue
+				}
 				return ResolveResult{Source: SourceSnapinsta, Status: "empty", Mode: att.mode, Error: "snapinsta returned 0 media items"}
 			}
 			var items []MediaItem
@@ -445,12 +496,24 @@ func resolveSnapinsta(ctx context.Context, targetURL, proxy string) ResolveResul
 				})
 			}
 			out := completeResolverItems(SourceSnapinsta, att.mode, items, len(payload.Media))
-			if info := ClassifyTarget(targetURL); info.Kind == KindStoryFull || info.Kind == KindStoryItem {
+			if info.Kind == KindStoryFull || info.Kind == KindStoryItem {
 				out.StoryScope = StoryScopeStory
 				out.Username = info.Username
 			}
+			// An HTTP success may still be unusable for discovery. Try the
+			// other endpoint before giving up on this provider.
+			if info.Kind == KindStoryFull {
+				checked := prepareResolvedResult(info, out)
+				if checked.Status != "ok" {
+					errs = append(errs, checked.Error)
+					continue
+				}
+			}
 			return out
 		}
+	}
+	if limited {
+		return ResolveResult{Source: SourceSnapinsta, Status: "rate_limited"}
 	}
 	return ResolveResult{Source: SourceSnapinsta, Status: "error", Mode: "none", Error: strings.Join(errs, "; ")}
 }

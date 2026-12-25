@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"gotobot/internal/media"
-	"gotobot/internal/store/state"
 	storepkg "gotobot/internal/store"
+	"gotobot/internal/store/state"
 )
 
 // CollectorState is independent from task delivery state. A cursor advances
@@ -27,6 +27,10 @@ type CollectorState struct {
 	LastError       string    `json:"last_error,omitempty"`
 	NextAllowedAt   time.Time `json:"next_allowed_at,omitempty"`
 	ConsecutiveFail int       `json:"consecutive_failures,omitempty"`
+	// LastErrorDetail is a bounded, sanitized summary of the most recent
+	// discovery/poll failure: stage, HTTP status and a classification. It never
+	// carries Cookie/Token/Secret values or raw process stderr.
+	LastErrorDetail string    `json:"last_error_detail,omitempty"`
 	UpdatedAt       time.Time `json:"updated_at"`
 }
 

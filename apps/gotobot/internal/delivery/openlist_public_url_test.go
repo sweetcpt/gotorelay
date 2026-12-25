@@ -112,3 +112,23 @@ func TestOpenListPublicBaseURLFallback(t *testing.T) {
 		t.Fatalf("escaped web url = %q", got)
 	}
 }
+
+func TestOpenListPlaybackTargetNoCrossRemoteFallback(t *testing.T) {
+	gdriveOnly := NewOpenListUploader("", nil, OpenListTargetConfig{
+		ID: "gdrive", BaseURL: "https://api.example.com", PublicBaseURL: "https://play.example.com",
+		MountPath: "/GoogleDrive", Token: "test-token",
+	})
+	if _, ok := gdriveOnly.playbackTarget("teldrive:/NSFW/autovideo"); ok {
+		t.Fatal("expected teldrive remote not to fall back to unrelated gdrive target")
+	}
+	if got, ok := gdriveOnly.playbackTarget("gdrive:/Archive"); !ok || got.ID != "gdrive" {
+		t.Fatalf("expected explicit gdrive remote to match, got ok=%t id=%q", ok, got.ID)
+	}
+	withTGDrive := NewOpenListUploader("", nil,
+		OpenListTargetConfig{ID: "gdrive", MountPath: "/GoogleDrive"},
+		OpenListTargetConfig{ID: "openlist-tgdrive", MountPath: "/TelDrive"},
+	)
+	if got, ok := withTGDrive.playbackTarget("teldrive:/NSFW/autovideo"); !ok || got.ID != "openlist-tgdrive" {
+		t.Fatalf("expected teldrive to match openlist-tgdrive, got ok=%t id=%q", ok, got.ID)
+	}
+}

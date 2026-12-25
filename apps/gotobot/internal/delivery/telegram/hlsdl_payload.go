@@ -93,6 +93,7 @@ func newHLSDLManager() *hlsdlManager {
 var (
 	unsafeFilenameChars = regexp.MustCompile(`[\\/:*?"<>|\x00-\x1f]+`)
 	ytdlpProgressRe     = regexp.MustCompile(`\[download\]\s+(\d+(?:\.\d+)?%)(?:\s+of\s+~?\s*([^\s]+))?(?:\s+at\s+([^\s]+))?(?:\s+ETA\s+([^\s]+))?`)
+	ffmpegProgressRe    = regexp.MustCompile(`size=\s*(\d+(?:\.\d+)?\s*[KMGTP]?i?B).*?time=(\d{2}:\d{2}:\d{2}(?:\.\d+)?)(?:.*?speed=\s*([^\s]+))?`)
 	rcloneProgressRe    = regexp.MustCompile(`(\d+(?:\.\d+)?\s*[KMGTPE]?i?B\s*/\s*\d+(?:\.\d+)?\s*[KMGTPE]?i?B,\s*\d+%,\s*[^,\n]+,\s*ETA\s+[^\s,\n]+)`)
 	rcloneRemoteRe      = regexp.MustCompile(`^[A-Za-z0-9_.-]+:[^\s]*$`)
 )
@@ -421,6 +422,7 @@ func buildRcloneMoveArgs(localPath, remoteDest, configPath string) []string {
 		"--low-level-retries", "5",
 		"--stats", "5s",
 		"--stats-one-line",
+		"--stats-log-level", "NOTICE",
 	)
 	return args
 }
@@ -635,20 +637,101 @@ func collectHLSDLUploadFiles(tmpDir string) ([]string, int64, error) {
 
 func parseYTDLPProgressLine(line string) string {
 	m := ytdlpProgressRe.FindStringSubmatch(line)
-	if len(m) < 2 {
+	if len(m) >= 2 {
+		parts := []string{m[1]}
+		if len(m) > 2 && m[2] != "" {
+			parts = append(parts, m[2])
+		}
+		if len(m) > 3 && m[3] != "" {
+			parts = append(parts, m[3])
+		}
+		if len(m) > 4 && m[4] != "" {
+			parts = append(parts, "ETA "+m[4])
+		}
+		return strings.Join(parts, " · ")
+	}
+	return parseFFmpegProgressLine(line)
+}
+
+func parseFFmpegProgressLine(line string) string {
+	m := ffmpegProgressRe.FindStringSubmatch(line)
+	if len(m) < 3 {
 		return ""
 	}
-	parts := []string{m[1]}
-	if len(m) > 2 && m[2] != "" {
-		parts = append(parts, m[2])
+	sizeStr := strings.Join(strings.Fields(m[1]), "")
+	timeStr := m[2]
+	if dot := strings.IndexByte(timeStr, '.'); dot > 0 {
+		timeStr = timeStr[:dot]
 	}
-	if len(m) > 3 && m[3] != "" {
+	parts := []string{"已写入 " + sizeStr, timeStr}
+	if len(m) > 3 && m[3] != "" && m[3] != "N/A" {
 		parts = append(parts, m[3])
 	}
-	if len(m) > 4 && m[4] != "" {
-		parts = append(parts, "ETA "+m[4])
-	}
 	return strings.Join(parts, " · ")
+}
+
+func (t *lineProgressTracker) LastSent() time.Time {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.lastSent
+}
+
+func hlsdlDirSize(root string) int64 {
+	var total int64
+	_ = filepath.Walk(root, func(_ string, info os.FileInfo, err error) error {
+		if err != nil || info == nil || info.IsDir() {
+			return nil
+		}
+		total += info.Size()
+		return nil
+	})
+	return total
+}
+
+func startHLSDLDirProgressTicker(ctx context.Context, dir string, interval time.Duration, skipIfRecent func() time.Time, onUpdate func(summary string)) func() {
+	if interval <= 0 || onUpdate == nil {
+		return func() {}
+	}
+	tickCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		var lastBytes int64
+		lastTime := time.Now()
+		for {
+			select {
+			case <-tickCtx.Done():
+				return
+			case now := <-ticker.C:
+				if skipIfRecent != nil {
+					if recent := skipIfRecent(); !recent.IsZero() && now.Sub(recent) < interval {
+						continue
+					}
+				}
+				size := hlsdlDirSize(dir)
+				if size <= 0 {
+					continue
+				}
+				dt := now.Sub(lastTime).Seconds()
+				summary := "已写入 " + formatHLSDLSize(size)
+				if lastBytes > 0 && size > lastBytes && dt > 0.5 {
+					rate := int64(float64(size-lastBytes) / dt)
+					if rate > 0 {
+						summary += " · " + formatHLSDLSize(rate) + "/s"
+					}
+				}
+				lastBytes = size
+				lastTime = now
+				onUpdate(summary)
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
 }
 
 func parseRcloneProgressLine(line string) string {
@@ -816,7 +899,86 @@ func refreshOpenListCache(ctx context.Context, client *http.Client, apiBase, tok
 	return nil
 }
 
-func (h *Handler) postUploadOpenList(ctx context.Context, taskID, remoteDest string, files []string) string {
+func fetchOpenListFileSign(ctx context.Context, client *http.Client, apiBase, token, openListFilePath string) (string, error) {
+	apiBase = strings.TrimRight(strings.TrimSpace(apiBase), "/")
+	if apiBase == "" || strings.TrimSpace(openListFilePath) == "" {
+		return "", nil
+	}
+	payload, err := json.Marshal(struct {
+		Path     string `json:"path"`
+		Password string `json:"password"`
+	}{
+		Path: openListFilePath,
+	})
+	if err != nil {
+		return "", err
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, hlsdlOpenListReqTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, apiBase+"/api/fs/get", bytes.NewReader(payload))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if t := strings.TrimSpace(token); t != "" {
+		req.Header.Set("Authorization", t)
+	}
+	if client == nil {
+		client = &http.Client{Timeout: hlsdlOpenListReqTimeout}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("OpenList API HTTP %d", resp.StatusCode)
+	}
+	var result struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+		Data    struct {
+			Sign string `json:"sign"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return "", err
+	}
+	if result.Code != 200 {
+		return "", fmt.Errorf("OpenList API code=%d msg=%s", result.Code, result.Message)
+	}
+	return strings.TrimSpace(result.Data.Sign), nil
+}
+
+func buildOpenListDirectURL(publicBase, openListFilePath, sign string) string {
+	publicBase = strings.TrimRight(strings.TrimSpace(publicBase), "/")
+	sign = strings.TrimSpace(sign)
+	if publicBase == "" || strings.TrimSpace(openListFilePath) == "" || sign == "" {
+		return ""
+	}
+	var segments []string
+	segments = append(segments, "d")
+	for _, seg := range strings.Split(strings.Trim(openListFilePath, "/"), "/") {
+		if seg != "" {
+			segments = append(segments, url.PathEscape(seg))
+		}
+	}
+	return publicBase + "/" + strings.Join(segments, "/") + "?sign=" + url.QueryEscape(sign)
+}
+
+func (h *Handler) postUploadOpenList(ctx context.Context, taskID, remoteDest string, files []string) (string, string) {
+	if len(files) == 0 {
+		return "", ""
+	}
+	filename := filepath.Base(files[0])
+	if h.openListLinks != nil {
+		webURL, directURL, err := h.openListLinks.ResolvePlaybackLinks(ctx, remoteDest, filename)
+		if err != nil {
+			log.Printf("[hlsdl %s] 复用 OpenList 目标解析直链失败", taskID)
+		} else if webURL != "" || directURL != "" {
+			return webURL, directURL
+		}
+	}
 	apiBase := strings.TrimSpace(os.Getenv("HLSDL_OPENLIST_API"))
 	token := strings.TrimSpace(os.Getenv("HLSDL_OPENLIST_TOKEN"))
 	publicURL := strings.TrimSpace(os.Getenv("HLSDL_OPENLIST_PUBLIC_URL"))
@@ -825,21 +987,83 @@ func (h *Handler) postUploadOpenList(ctx context.Context, taskID, remoteDest str
 		apiBase = defaultOpenListAPIBase()
 	}
 	openListDir := openListDirForRemoteDest(remoteDest, mountPrefix)
+	openListFilePath := strings.TrimRight(openListDir, "/") + "/" + filename
+	if openListDir == "/" {
+		openListFilePath = "/" + filename
+	}
+	sign := ""
 	if apiBase != "" {
 		if err := refreshOpenListCache(ctx, nil, apiBase, token, openListDir); err != nil {
 			log.Printf("[hlsdl %s] 刷新 OpenList 缓存失败 (%s): %v", taskID, openListDir, err)
 		} else {
 			log.Printf("[hlsdl %s] 已刷新 OpenList 目录缓存: %s", taskID, openListDir)
 		}
+		if s, err := fetchOpenListFileSign(ctx, nil, apiBase, token, openListFilePath); err != nil {
+			log.Printf("[hlsdl %s] 获取 OpenList 直链签名失败", taskID)
+		} else {
+			sign = s
+		}
 	}
-	if publicURL == "" || len(files) == 0 {
-		return ""
+	if publicURL == "" {
+		return "", ""
 	}
-	return buildOpenListPlaybackURL(publicURL, openListDir, filepath.Base(files[0]))
+	webURL := buildOpenListPlaybackURL(publicURL, openListDir, filename)
+	directURL := buildOpenListDirectURL(publicURL, openListFilePath, sign)
+	return webURL, directURL
+}
+
+func buildHLSDLArchiveCard(taskID string, p HLSDLParsedPayload, totalBytes int64, dlElapsed, upElapsed, totalElapsed time.Duration, remoteDest string, filenames []string, remuxedAny bool, webURL, directURL string) ArchiveCard {
+	faststartStatus := "已是 faststart"
+	if remuxedAny {
+		faststartStatus = "已重封装"
+	}
+	var b, plain strings.Builder
+	b.WriteString("🎬 " + hlsdlTitleCode(escapeBotHTML(p.Title)))
+	b.WriteString("\n任务编号：<code>" + escapeBotHTML(taskID) + "</code>")
+	b.WriteString(fmt.Sprintf("\n大小：%s（下载 %s / 上传 %s / 总计 %s）", formatHLSDLSize(totalBytes), dlElapsed, upElapsed, totalElapsed))
+	b.WriteString("\nfaststart：" + faststartStatus)
+	destLabel := strings.TrimRight(remoteDest, "/") + "/" + strings.Join(filenames, ", ")
+	b.WriteString("\n目标：<code>" + escapeBotHTML(destLabel) + "</code>")
+
+	plain.WriteString("🎬 " + p.Title)
+	plain.WriteString("\n任务编号：" + taskID)
+	plain.WriteString(fmt.Sprintf("\n大小：%s（下载 %s / 上传 %s / 总计 %s）", formatHLSDLSize(totalBytes), dlElapsed, upElapsed, totalElapsed))
+	plain.WriteString("\nfaststart：" + faststartStatus)
+	plain.WriteString("\n目标：" + destLabel)
+
+	if strings.TrimSpace(webURL) != "" {
+		b.WriteString("\n网页入口：<a href=\"" + escapeBotHTMLAttr(strings.TrimSpace(webURL)) + "\">OpenList 网页</a>")
+		plain.WriteString("\n网页入口：" + strings.TrimSpace(webURL))
+	}
+	if strings.TrimSpace(directURL) != "" {
+		b.WriteString("\nVLC 直链：<a href=\"" + escapeBotHTMLAttr(strings.TrimSpace(directURL)) + "\">VLC 直链</a>")
+		plain.WriteString("\nVLC 直链：" + strings.TrimSpace(directURL))
+	}
+	const footer = "\n\n#tgbot #hlsdl_tg"
+	b.WriteString(footer)
+	plain.WriteString(footer)
+	return ArchiveCard{
+		Text:      b.String(),
+		PlainText: plain.String(),
+		WebURL:    strings.TrimSpace(webURL),
+		DirectURL: strings.TrimSpace(directURL),
+	}
 }
 
 func hlsdlTitleCode(title string) string {
 	return "<code>" + title + "</code>"
+}
+
+// hlsdlFallbackDetail converts an ArchiveCard into clean detail text for
+// notifyHLSDL so the fallback path neither double-escapes HTML entities nor
+// appends duplicate bottom hashtags alongside notifyfmt.TaskStage's header.
+func hlsdlFallbackDetail(card ArchiveCard) string {
+	detail := strings.TrimSpace(card.PlainText)
+	if detail == "" {
+		detail = strings.TrimSpace(card.Text)
+	}
+	detail = strings.TrimSuffix(detail, "\n\n#tgbot #hlsdl_tg")
+	return strings.TrimSpace(detail)
 }
 
 func (h *Handler) notifyHLSDL(chat tasks.Target, taskID, action, detail string) {
@@ -1142,11 +1366,16 @@ func (h *Handler) runHLSDLJob(jobCtx context.Context, cancel context.CancelFunc,
 		},
 	}
 	ytCtx, ytCancel := context.WithTimeout(jobCtx, hlsdlCommandTimeout)
+	stopDLTicker := startHLSDLDirProgressTicker(ytCtx, tmpDir, hlsdlProgressInterval, dlTracker.LastSent, func(summary string) {
+		mgr.updateJob(taskID, "下载中", summary)
+		h.notifyHLSDL(chat, taskID, "下载进度："+summary, "")
+	})
 	ytRes, err := processrun.RunWithOptions(ytCtx, processrun.Options{
 		CombinedOutput:   true,
 		MaxCombinedBytes: 64 * 1024,
 		OnOutput:         dlTracker.WriteChunk,
 	}, "yt-dlp", args...)
+	stopDLTicker()
 	ytCancel()
 	dlElapsed := time.Since(startAll).Round(time.Second)
 	if err != nil {
@@ -1179,7 +1408,13 @@ func (h *Handler) runHLSDLJob(jobCtx context.Context, cancel context.CancelFunc,
 		}
 		mgr.updateJob(taskID, "重封装中", "")
 		log.Printf("[hlsdl %s] 开始无损重封装 MP4: %s", taskID, filepath.Base(localPath))
+		h.notifyHLSDL(chat, taskID, "开始重封装（无损 faststart）", "")
+		stopRemuxTicker := startHLSDLDirProgressTicker(jobCtx, tmpDir, hlsdlProgressInterval, nil, func(summary string) {
+			mgr.updateJob(taskID, "重封装中", summary)
+			h.notifyHLSDL(chat, taskID, "重封装进度："+summary, "")
+		})
 		finalPath, remuxed, err := remuxHLSDLFile(jobCtx, processrun.RunWithOptions, taskID, localPath, tmpDir)
+		stopRemuxTicker()
 		if err != nil {
 			if mgr.isCanceled(taskID) || errors.Is(jobCtx.Err(), context.Canceled) {
 				log.Printf("[hlsdl %s] 重封装已取消", taskID)
@@ -1246,16 +1481,23 @@ func (h *Handler) runHLSDLJob(jobCtx context.Context, cancel context.CancelFunc,
 	upElapsed := time.Since(upStart).Round(time.Second)
 	totalElapsed := time.Since(startAll).Round(time.Second)
 
-	playURL := h.postUploadOpenList(jobCtx, taskID, remoteDest, files)
-	log.Printf("[hlsdl %s] 下载并上传完成: size=%s dl=%s up=%s dest=%s", taskID, formatHLSDLSize(totalBytes), dlElapsed, upElapsed, remoteDest)
+	webURL, directURL := h.postUploadOpenList(jobCtx, taskID, remoteDest, files)
+	log.Printf("[hlsdl %s] 下载并上传完成: size=%s dl=%s up=%s remuxed=%t hasWeb=%t hasDirect=%t", taskID, formatHLSDLSize(totalBytes), dlElapsed, upElapsed, remuxedAny, webURL != "", directURL != "")
 
 	var names []string
 	for _, f := range files {
 		names = append(names, filepath.Base(f))
 	}
-	detail := fmt.Sprintf("🎬 %s\n大小：%s（下载 %s / 上传 %s / 总计 %s）\n目标：%s/<code>%s</code>", hlsdlTitleCode(p.Title), formatHLSDLSize(totalBytes), dlElapsed, upElapsed, totalElapsed, strings.TrimRight(remoteDest, "/"), strings.Join(names, ", "))
-	if playURL != "" {
-		detail += "\n▶️ " + formatHLSDLPlaybackHTML(playURL)
+	card := buildHLSDLArchiveCard(taskID, p, totalBytes, dlElapsed, upElapsed, totalElapsed, remoteDest, names, remuxedAny, webURL, directURL)
+	if sender, ok := h.notifier.(ArchiveCardSender); ok && chat.ID != 0 {
+		notifyCtx, notifyCancel := context.WithTimeout(context.Background(), hlsdlNotifyTimeout)
+		err := sender.SendArchiveCard(notifyCtx, chat, card)
+		notifyCancel()
+		if err != nil {
+			log.Printf("[hlsdl %s] 发送 HLSDL 完成卡片失败，回退进度通知", taskID)
+			h.notifyHLSDL(chat, taskID, "任务完成", hlsdlFallbackDetail(card))
+		}
+		return
 	}
-	h.notifyHLSDL(chat, taskID, "任务完成", detail)
+	h.notifyHLSDL(chat, taskID, "任务完成", hlsdlFallbackDetail(card))
 }

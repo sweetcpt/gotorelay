@@ -116,13 +116,13 @@ func PlatformName(site string) string {
 	normalized = strings.TrimPrefix(normalized, "www.")
 	normalized = strings.TrimSuffix(normalized, ".com")
 	switch normalized {
-	case "tiktok":
+	case "tiktok", "vt.tiktok", "vm.tiktok", "m.tiktok", "tiktoklive":
 		return "TikTok"
-	case "instagram", "ins":
+	case "instagram", "ins", "ig", "l.instagram", "instagramlive", "inslive":
 		return "INS"
-	case "x", "twitter":
+	case "x", "twitter", "mobile.twitter":
 		return "X"
-	case "youtube", "yt":
+	case "youtube", "yt", "youtu.be", "m.youtube", "music.youtube", "youtubelive":
 		return "YouTube"
 	case "joylink":
 		return "joylink"

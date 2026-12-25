@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"gotobot/internal/media"
 	"gotobot/internal/media/processrun"
 	"gotobot/internal/store/state"
 )
@@ -144,7 +145,7 @@ func (r FFmpegRecorder) segmentArgs(info StreamInfo, pattern string, startNumber
 }
 
 func (r FFmpegRecorder) concatArgs(listPath, outputPath string) []string {
-	return []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-f", "concat", "-safe", "0", "-i", listPath, "-c", "copy", outputPath}
+	return media.LosslessConcatArgs(listPath, outputPath)
 }
 
 func collectSegments(pattern string) ([]string, error) {

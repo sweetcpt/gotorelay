@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"gotobot/internal/collector"
 	"gotobot/internal/collector/socialfeed"
 	instagrammedia "gotobot/internal/media/instagram"
 )
@@ -17,6 +18,9 @@ func (l publicStoryLister) List(ctx context.Context, target string, limit int) (
 		return nil, errors.New("expected a public Instagram Stories URL")
 	}
 	stories, err := l.client.ListPublicStories(ctx, info.Username, limit)
+	if errors.Is(err, instagrammedia.ErrPublicStoryRateLimited) {
+		return nil, &collectors.CollectorError{StatusCode: 429, Err: instagrammedia.ErrPublicStoryRateLimited}
+	}
 	if err != nil {
 		return nil, err
 	}

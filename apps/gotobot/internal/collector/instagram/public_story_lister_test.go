@@ -2,6 +2,8 @@ package instagram
 
 import (
 	"context"
+	"errors"
+	"gotobot/internal/collector"
 	"strings"
 	"testing"
 
@@ -43,5 +45,33 @@ func TestThirdPartyStoryModeDoesNotFallBackToGalleryDL(t *testing.T) {
 	cfg.Streams = []string{StreamStories, StreamFeedReels}
 	if _, err := NewCollector(cfg); err == nil || !strings.Contains(err.Error(), "only the Stories stream") {
 		t.Fatalf("unsupported feed can silently fall back: %v", err)
+	}
+}
+
+func TestPublicStoryProviderLimitReachesCollector(t *testing.T) {
+	c := instagrammedia.NewClient("", 0)
+	c.ResolveSource = func(_ context.Context, source, _, _ string) instagrammedia.ResolveResult {
+		if source == instagrammedia.SourceSnapinsta {
+			return instagrammedia.ResolveResult{Status: "rate_limited"}
+		}
+		return instagrammedia.ResolveResult{Status: "error", Error: "private fixture"}
+	}
+	stream, err := NewCollector(Config{AccountID: "demo", TargetURL: "https://www.instagram.com/demo/", PublicStories: c, Limit: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = stream.Fetch(t.Context(), collectors.CollectorState{})
+	var ce *collectors.CollectorError
+	if !errors.As(err, &ce) || ce.StatusCode != 429 || strings.Contains(err.Error(), "private fixture") {
+		t.Fatalf("missing safe 429: %v", err)
+	}
+	c.ResolveSource = func(_ context.Context, source, _, _ string) instagrammedia.ResolveResult {
+		if source == instagrammedia.SourceSnapinsta {
+			return instagrammedia.ResolveResult{Status: "rate_limited"}
+		}
+		return instagrammedia.ResolveResult{Status: "empty", VerifiedEmpty: true}
+	}
+	if _, err = stream.Fetch(t.Context(), collectors.CollectorState{}); err != nil {
+		t.Fatalf("verified alternative rejected: %v", err)
 	}
 }

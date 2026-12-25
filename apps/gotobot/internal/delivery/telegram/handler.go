@@ -42,6 +42,12 @@ type Reactor interface {
 	SendReaction(ctx context.Context, chat tasks.Target, msgID int, emoji string) error
 }
 
+// OpenListLinkResolver resolves the OpenList browser web entry and signed /d/
+// direct URL for a file uploaded out-of-band (for example by HLSDL rclone move).
+type OpenListLinkResolver interface {
+	ResolvePlaybackLinks(ctx context.Context, remoteDest, filename string) (webURL, directURL string, err error)
+}
+
 const (
 	// archiveOpenListTargetID is the dedicated OpenList destination created for
 	// /get gd and /get gd-only. It is deliberately separate from the existing
@@ -51,21 +57,22 @@ const (
 )
 
 type Handler struct {
-	cfg          config.Config
-	queue        *queue.Queue
-	auth         *security.Service
-	whitelist    WhitelistWriter
-	recent       RecentLister
-	ledger       *tasks.Ledger
-	runtimeCfg   *state.RuntimeConfigStore
-	resolver     UsernameResolver
-	planner      tasks.Planner
-	submitter    taskqueue.Submitter
-	reactor      Reactor
-	notifier     Notifier
-	lifecycleCtx context.Context
-	hlsdlOnce    sync.Once
-	hlsdl        *hlsdlManager
+	cfg           config.Config
+	queue         *queue.Queue
+	auth          *security.Service
+	whitelist     WhitelistWriter
+	recent        RecentLister
+	ledger        *tasks.Ledger
+	runtimeCfg    *state.RuntimeConfigStore
+	resolver      UsernameResolver
+	planner       tasks.Planner
+	submitter     taskqueue.Submitter
+	reactor       Reactor
+	notifier      Notifier
+	openListLinks OpenListLinkResolver
+	lifecycleCtx  context.Context
+	hlsdlOnce     sync.Once
+	hlsdl         *hlsdlManager
 }
 
 // SetPlanner installs an optional route planner before Telegram tasks enter
@@ -89,6 +96,12 @@ func (h *Handler) SetLifecycleContext(ctx context.Context) {
 // SetReactor installs the best-effort message-reaction transport.
 func (h *Handler) SetReactor(reactor Reactor) {
 	h.reactor = reactor
+}
+
+// SetOpenListLinkResolver installs the shared OpenList target/credential
+// resolver so HLSDL reuses existing OpenList targets for signed /d/ links.
+func (h *Handler) SetOpenListLinkResolver(resolver OpenListLinkResolver) {
+	h.openListLinks = resolver
 }
 
 // react applies a reaction to the originating message; any failure is logged and

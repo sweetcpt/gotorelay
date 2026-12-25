@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.3.3 (2026-12-26)
+
+- 修复 Go 录制与 SHOWROOM 房间目录共存时的启动失败，恢复看板投影，并兼容上传器的回执位置与 Unix 秒时间戳。
+- Instagram Stories 在首个接口返回未确认的空结果或无效媒体时尝试备用接口，保留身份与有效期校验。
+- 整合直播录制适配、Telegram 与 OpenList 交付卡片、下载进度及 SQLite 执行记录修复。
+- 同步 ChatGPT 插件的 OAuth 能力声明、工具参数结构和服务发现，写操作仍受服务端配置和授权范围限制。
+
 ## v0.3.2 (2026-12-23)
 
 - **HLS 直链（`.m3u8`）直投 Telegram**（[PR #37](https://github.com/sweetcpt/gotorelay/pull/37)）：

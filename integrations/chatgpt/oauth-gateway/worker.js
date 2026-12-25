@@ -6,7 +6,7 @@ const READ = "mcp:read", WRITE = "mcp:write";
 const READ_TOOLS = new Set([...baseline.tools.map(t => t.name), ...(diagnostic.tools ? Object.keys(diagnostic.tools) : []),
   "relay_overview", "relay_tasks", "relay_monitor", "relay_recording", "relay_config", "relay_logs", "vps_monitor"]);
 const WRITE_TOOLS = new Set(["relay_mutate", "vps_config", "vps_service", "vps_exec_safe"]);
-const METHODS = new Set(["initialize", "notifications/initialized", "server/discover", "ping", "tools/list", "tools/call"]);
+const METHODS = new Set(["initialize", "notifications/initialized", "server/discover", "ping", "tools/list", "tools/call", "resources/list", "resources/templates/list", "prompts/list"]);
 const LIMIT = 1024 * 1024;
 const text = (message, status = 400) => new Response(message, {status, headers: {"Cache-Control":"no-store", "Content-Type":"text/plain; charset=utf-8"}});
 const escape = s => String(s).replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";");
@@ -170,28 +170,58 @@ const defaultHandler = {
     }
   }
 };
+function normalizeSchema(node) {
+  if (!node || typeof node !== "object" || Array.isArray(node)) return node;
+  const out = { ...node };
+  if (Array.isArray(out.type)) {
+    const nonNull = out.type.filter(t => t !== "null");
+    if (nonNull.length === 1) out.type = nonNull[0];
+  }
+  if (out.type === "object" && (!out.properties || typeof out.properties !== "object")) {
+    out.properties = {};
+  }
+  if (out.properties && typeof out.properties === "object") {
+    const props = {};
+    for (const [k, v] of Object.entries(out.properties)) props[k] = normalizeSchema(v);
+    out.properties = props;
+  }
+  if (out.items && typeof out.items === "object") {
+    out.items = normalizeSchema(out.items);
+  }
+  return out;
+}
 const apiHandler = {
   async fetch(req, env, ctx) {
-    if (!allowed(env,ctx.props?.userId)) return text("Forbidden",403);
-    if (new URL(req.url).href !== env.PUBLIC_MCP_URL) return text("Not found",404);
+    const reqUrl = new URL(req.url);
+    const hasSessionId = req.headers.has("Mcp-Session-Id");
+    const hasOrigin = req.headers.has("Origin");
+    const rawCT = req.headers.get("Content-Type")?.split(";")[0].trim() || "";
+    const logApi = (status, reason, rpcMethod = null) => {
+      console.log(JSON.stringify({tag:"mcp-api", method:req.method,  status, reason, rpcMethod:METHODS.has(rpcMethod)?rpcMethod:null, hasSessionId, hasOrigin}));
+    };
+    if (!allowed(env,ctx.props?.userId)) { logApi(403, "owner_denied"); return text("Forbidden",403); }
+    if (reqUrl.href !== env.PUBLIC_MCP_URL) { logApi(404, "url_mismatch"); return text("Not found",404); }
     const origin = req.headers.get("Origin");
-    if (origin && !isAllowedOrigin(origin, env)) return text("Forbidden origin",403);
-    if (req.method !== "POST") return new Response(null,{status:405,headers:{Allow:"POST","Cache-Control":"no-store"}});
-    if (req.headers.has("Mcp-Session-Id")) return text("Stateless endpoint",400);
-    if (req.headers.get("Content-Type")?.split(";")[0].trim() !== "application/json") return text("JSON required",415);
+    if (origin && !isAllowedOrigin(origin, env)) { logApi(403, "origin_denied"); return text("Forbidden origin",403); }
+    if (req.method !== "POST") { logApi(405, "method_not_post"); return new Response(null,{status:405,headers:{Allow:"POST","Cache-Control":"no-store"}}); }
+    if (hasSessionId) { logApi(400, "has_session_id"); return text("Stateless endpoint",400); }
+    if (rawCT !== "application/json") { logApi(415, "bad_content_type"); return text("JSON required",415); }
     let body, msg;
-    try { body = await boundedBody(req); msg = JSON.parse(body); } catch { return text("Invalid or oversized JSON",400); }
+    try { body = await boundedBody(req); msg = JSON.parse(body); } catch { logApi(400, "bad_json"); return text("Invalid or oversized JSON",400); }
     if (!msg || Array.isArray(msg) || msg.jsonrpc !== "2.0" || !METHODS.has(msg.method) ||
-        Object.keys(msg).some(k => !["jsonrpc","id","method","params"].includes(k))) return text("Unsupported request",400);
+        Object.keys(msg).some(k => !["jsonrpc","id","method","params"].includes(k))) { logApi(400, "unsupported_request", typeof msg?.method === "string" ? msg.method : null); return text("Unsupported request",400); }
     const scopes = ctx.auth?.scope;
-    if (!Array.isArray(scopes) || !scopes.includes(READ)) return text("Forbidden",403);
+    if (!Array.isArray(scopes) || !scopes.includes(READ)) { logApi(403, "missing_read_scope", msg.method); return text("Forbidden",403); }
     if (msg.method === "tools/call") {
       if (!msg.params || typeof msg.params !== "object" || Array.isArray(msg.params) ||
-          Object.keys(msg.params).some(k => !["name","arguments","_meta"].includes(k)))
+          Object.keys(msg.params).some(k => !["name","arguments","_meta"].includes(k))) {
+        logApi(400, "bad_tool_params", msg.method);
         return text("Unsupported tool parameters",400);
+      }
       const name = msg.params?.name;
-      if (!READ_TOOLS.has(name) && !WRITE_TOOLS.has(name)) return text("Unknown tool",403);
+      if (!READ_TOOLS.has(name) && !WRITE_TOOLS.has(name)) { logApi(403, "unknown_tool", msg.method); return text("Unknown tool",403); }
       if (WRITE_TOOLS.has(name) && (!writeEnabled(env) || !scopes.includes(WRITE))) {
+        logApi(403, "insufficient_write_scope", msg.method);
         const wwwAuth = 'Bearer error="insufficient_scope", scope="mcp:read mcp:write", resource_metadata="' + resourceMetadataURL(env.PUBLIC_MCP_URL) + '"';
         return authErrorResponse(403, wwwAuth, "Insufficient scope; reconnect with write permission.", msg.id ?? null);
       }
@@ -202,24 +232,40 @@ const apiHandler = {
       "CF-Access-Client-Secret":env.CF_ACCESS_CLIENT_SECRET});
     const version = req.headers.get("MCP-Protocol-Version");
     if (version) headers.set("MCP-Protocol-Version",version);
+    if (req.headers.has('Mcp-Method')) headers.set('Mcp-Method', msg.method);
+    if (msg.method === 'tools/call' && req.headers.has('Mcp-Name')) headers.set('Mcp-Name', msg.params.name);
     let response;
     // Re-encode the validated object rather than forwarding the original JSON
     // (duplicate keys and case-insensitive Go fields must not change the call).
     try { response = await fetch(env.UPSTREAM_MCP_URL,{method:"POST",headers,body:JSON.stringify(msg),redirect:"manual"}); }
-    catch { return text("Upstream unavailable",502); }
-    if (!response.ok) return text("Upstream request failed",502);
-    if (response.status === 202 || response.status === 204) return new Response(null,{status:response.status,headers:{"Cache-Control":"no-store"}});
-    if (!response.headers.get("Content-Type")?.startsWith("application/json")) return text("Expected stateless JSON upstream",502);
+    catch { logApi(502, "upstream_fetch_error", msg.method); return text("Upstream unavailable",502); }
+    if (!response.ok) {
+      if ((response.status === 400 || response.status === 404) && response.headers.get("Content-Type")?.startsWith("application/json")) {
+        try {
+          const errBody = JSON.parse(await boundedBody(response, LIMIT));
+          if (errBody && errBody.jsonrpc === "2.0" && errBody.error && typeof errBody.error.code === "number") {
+            logApi(response.status, "upstream_rpc_error_" + errBody.error.code, msg.method);
+            return Response.json({jsonrpc:"2.0",id:msg.id ?? null,error:{code:errBody.error.code,message:"Upstream request failed"}}, {status: response.status, headers: {"Cache-Control": "no-store"}});
+          }
+        } catch {}
+      }
+      logApi(502, "upstream_status_" + response.status, msg.method);
+      return text("Upstream request failed",502);
+    }
+    if (response.status === 202 || response.status === 204) { logApi(response.status, "ok_empty", msg.method); return new Response(null,{status:response.status,headers:{"Cache-Control":"no-store"}}); }
+    if (!response.headers.get("Content-Type")?.startsWith("application/json")) { logApi(502, "upstream_not_json", msg.method); return text("Expected stateless JSON upstream",502); }
     try {
       const result = JSON.parse(await boundedBody(response, 4*LIMIT));
       if (msg.method === "tools/list" && Array.isArray(result.result?.tools)) {
         result.result.tools = result.result.tools.filter(t => READ_TOOLS.has(t.name) || (writeEnabled(env) && WRITE_TOOLS.has(t.name))).map(t => {
           const scheme = [{type:"oauth2",scopes:WRITE_TOOLS.has(t.name)?[READ,WRITE]:[READ]}];
-          return {...t,securitySchemes:scheme,_meta:{...t._meta,securitySchemes:scheme}};
+          const inputSchema = t.inputSchema ? normalizeSchema(t.inputSchema) : t.inputSchema;
+          return {...t, ...(inputSchema ? {inputSchema} : {}), securitySchemes:scheme, _meta:{...t._meta, securitySchemes:scheme}};
         });
       }
+      logApi(200, "ok", msg.method);
       return Response.json(result,{headers:{"Cache-Control":"no-store"}});
-    } catch { return text("Invalid upstream response",502); }
+    } catch { logApi(502, "upstream_invalid_json", msg.method); return text("Invalid upstream response",502); }
   }
 };
 export default {
@@ -237,13 +283,38 @@ export default {
       clientRegistrationCallback:({clientMetadata:m}) => Array.isArray(m.redirect_uris) && m.redirect_uris.length >= 1 && m.redirect_uris.length <= 10 && m.redirect_uris.every(u => typeof u === "string" && isAllowedRedirectUri(u, env)) ? undefined : {description:"Unapproved callback"},
       tokenExchangeCallback:({userId,scope}) => { if (!allowed(env,userId) || (!writeEnabled(env)&&scope.includes(WRITE))) throw new OAuthError("invalid_grant"); }
     });
+    const reqPath = new URL(req.url).pathname;
+    if (reqPath === "/.well-known/oauth-protected-resource" && req.method === "GET") {
+      return Response.json({
+        resource: url.href,
+        authorization_servers: [url.origin],
+        scopes_supported: writeEnabled(env) ? [READ, WRITE] : [READ],
+        bearer_methods_supported: ["header"],
+        resource_name: "GotoRelay"
+      }, { status: 200, headers: { "Cache-Control": "no-store" } });
+    }
     const res = await provider.fetch(req,env,ctx);
-    if (new URL(req.url).pathname === "/mcp" && res.status === 401) {
+    console.log(JSON.stringify({tag:"gw", method:req.method, status:res.status}));
+    if (reqPath === "/.well-known/oauth-protected-resource/mcp" && req.method === "GET" && res.status === 200) {
+      try {
+        const meta = await res.clone().json();
+        meta.scopes_supported = writeEnabled(env) ? [READ, WRITE] : [READ];
+        const headers = new Headers(res.headers);
+        headers.delete("Content-Length");
+        return Response.json(meta, { status: 200, headers });
+      } catch {
+        return res;
+      }
+    }
+    if (reqPath === "/mcp" && res.status === 401) {
       const resourceMeta = resourceMetadataURL(url);
       const scopeStr = writeEnabled(env) ? `${READ} ${WRITE}` : READ;
       let wwwAuth = res.headers.get("WWW-Authenticate") || `Bearer error="invalid_token", scope="${scopeStr}", resource_metadata="${resourceMeta}"`;
       if (!wwwAuth.includes("resource_metadata=")) {
         wwwAuth += `, resource_metadata="${resourceMeta}"`;
+      }
+      if (writeEnabled(env) && wwwAuth.includes(`scope="${READ}"`)) {
+        wwwAuth = wwwAuth.replace(`scope="${READ}"`, `scope="${scopeStr}"`);
       }
       return authErrorResponse(401, wwwAuth, "Authentication required; reconnect OAuth.");
     }

@@ -234,30 +234,31 @@ type Config struct {
 // native Go collector runtime. CredentialRef/AccessTokenRef/RefreshTokenRef
 // are resolved only at startup through internal/security/credentials.
 type CollectorSourceConfig struct {
-	Platform                  string   `yaml:"platform"`
-	AccountID                 string   `yaml:"account_id"`
-	RoomID                    string   `yaml:"room_id"`
-	RoomIDs                   []string `yaml:"room_ids"`
-	TargetURL                 string   `yaml:"target_url"`
-	StatusURL                 string   `yaml:"status_url"`
-	StatusPath                string   `yaml:"status_path"`
-	BaseURL                   string   `yaml:"base_url"`
-	ListPath                  string   `yaml:"list_path"`
-	RSSURLTemplate            string   `yaml:"rss_url_template"`
-	CredentialRef             string   `yaml:"credential_ref"`
-	CookieRef                 string   `yaml:"cookie_ref"`
-	UsernameRef               string   `yaml:"username_ref"`
-	PasswordRef               string   `yaml:"password_ref"`
-	APIBaseURL                string   `yaml:"api_base_url"`
-	UserAgent                 string   `yaml:"user_agent"`
-	ProtocolVersion           string   `yaml:"protocol_version"`
-	SessionStateFile          string   `yaml:"session_state_file"`
-	LegacyTikTokStateFile     string   `yaml:"legacy_tiktok_state_file"`
-	StartDate                 string   `yaml:"start_date"`
-	MonitorLive               bool     `yaml:"monitor_live"`
-	Proxy                     string   `yaml:"proxy"`
-	InheritMELinkCredentials  bool     `yaml:"inherit_melink_credentials"`
-	Enabled                   bool     `yaml:"enabled"`
+	Platform                 string   `yaml:"platform"`
+	AccountID                string   `yaml:"account_id"`
+	RoomID                   string   `yaml:"room_id"`
+	RoomIDs                  []string `yaml:"room_ids"`
+	TargetURL                string   `yaml:"target_url"`
+	StatusURL                string   `yaml:"status_url"`
+	StatusPath               string   `yaml:"status_path"`
+	BaseURL                  string   `yaml:"base_url"`
+	ListPath                 string   `yaml:"list_path"`
+	RSSURLTemplate           string   `yaml:"rss_url_template"`
+	CredentialRef            string   `yaml:"credential_ref"`
+	CookieRef                string   `yaml:"cookie_ref"`
+	CookieFallback           bool     `yaml:"cookie_fallback"`
+	UsernameRef              string   `yaml:"username_ref"`
+	PasswordRef              string   `yaml:"password_ref"`
+	APIBaseURL               string   `yaml:"api_base_url"`
+	UserAgent                string   `yaml:"user_agent"`
+	ProtocolVersion          string   `yaml:"protocol_version"`
+	SessionStateFile         string   `yaml:"session_state_file"`
+	LegacyTikTokStateFile    string   `yaml:"legacy_tiktok_state_file"`
+	StartDate                string   `yaml:"start_date"`
+	MonitorLive              bool     `yaml:"monitor_live"`
+	Proxy                    string   `yaml:"proxy"`
+	InheritMELinkCredentials bool     `yaml:"inherit_melink_credentials"`
+	Enabled                  bool     `yaml:"enabled"`
 	// ManualReplay keeps an otherwise paused source available for an explicit,
 	// operator-confirmed historical replay without starting periodic polling.
 	ManualReplay              bool          `yaml:"manual_replay"`
@@ -513,8 +514,18 @@ func loadFromBytes(data []byte, path string, opts LoadOptions) (Config, error) {
 			cfg.ShowroomAcfunRulesFile = filepath.Join(base, "acfun", "rules.json")
 		}
 	}
-	if strings.TrimSpace(cfg.ShowroomDeliveryFile) == "" && strings.TrimSpace(cfg.ShowroomDashboardFile) != "" {
-		cfg.ShowroomDeliveryFile = filepath.Join(filepath.Dir(cfg.ShowroomDashboardFile), ".showroom-delivery-pipeline-v1.json")
+	if strings.TrimSpace(cfg.ShowroomDeliveryFile) == "" {
+		// The uploader writes next to its config, while dashboard.json may live under state/.
+		const name = ".showroom-delivery-pipeline-v1.json"
+		if strings.TrimSpace(cfg.ShowroomDashboardFile) != "" {
+			cfg.ShowroomDeliveryFile = filepath.Join(filepath.Dir(cfg.ShowroomDashboardFile), name)
+		}
+		if strings.TrimSpace(cfg.ShowroomConfigFile) != "" && !configFileExists(cfg.ShowroomDeliveryFile) {
+			candidate := filepath.Join(filepath.Dir(cfg.ShowroomConfigFile), name)
+			if configFileExists(candidate) {
+				cfg.ShowroomDeliveryFile = candidate
+			}
+		}
 	}
 	if cfg.GeneralCookies == "" {
 		for _, candidate := range []string{

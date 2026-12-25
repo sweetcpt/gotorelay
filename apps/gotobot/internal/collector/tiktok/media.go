@@ -18,8 +18,8 @@ import (
 	"time"
 
 	"gotobot/internal/collector"
-	"gotobot/internal/security/cookiepool"
 	"gotobot/internal/media/processrun"
+	"gotobot/internal/security/cookiepool"
 )
 
 const (
@@ -292,7 +292,7 @@ func (d *MediaDownloader) Download(ctx context.Context, sourceURL, destination s
 		// bounded diagnostic instead of the third-party resolver failures.
 		d.reportCookie(ctx, lease, cookiepool.ClassifyFailure(err.Error()), cookiepool.RetryAfterFromText(err.Error()))
 		if resolverErr != nil {
-			return errors.New("TikTok third-party resolution/direct download and yt-dlp fallback failed")
+			return fmt.Errorf("TikTok download failed (stage=yt-dlp fallback after resolver/direct failure): %w", err)
 		}
 		return err
 	}
