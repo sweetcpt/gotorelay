@@ -5,7 +5,7 @@ compatibility: Requires GotoRelay MCP v2 server (local Bearer or remote OAuth ga
 metadata:
   author: GotoRelay
   version: "2.0.0"
-  status: verified-local-read-only
+  status: production-v2-full
 ---
 
 # gotorelay-operations
@@ -19,12 +19,12 @@ metadata:
 
 ## 安全边界
 
-默认只读模式仅注册 7 个只读工具（6 业务查询 + `vps_monitor`）。不得暴露真实凭据、Cookie、Token、密码或签名 URL；非凭据业务字段（如任务/路由/配置白名单）可正常排障展示。分页沿用原条件；区分观测时间、freshness、缺失与真实失败，没有证据不推断成功。
+本插件已启用 MCP v2 全量 **11 工具**（7 只读：`relay_overview`、`relay_tasks`、`relay_monitor`、`relay_recording`、`relay_config`、`relay_logs`、`vps_monitor`；1 统一写：`relay_mutate`；3 受控运维：`vps_config`、`vps_service`、`vps_exec_safe`）。不得暴露真实凭据、Cookie、Token、密码或签名 URL；非凭据业务字段（如任务/路由/配置白名单）可正常排障展示。分页沿用原条件；区分观测时间、freshness、缺失与真实失败，没有证据不推断成功。若服务端处于只读模式，仅使用 7 只读工具。
 
-## 写操作与 VPS 运维模式（opt-in）
+## 写操作与 VPS 受控运维规范
 
-当服务端启用写权限与 `mcp_owner_direct_mode` 时，按 [动作矩阵](../../workflows/operation-matrix.md) 使用：
-- `relay_mutate`：统一执行业务配置写动作（`set_upload_priority`、`create_route`、`update_route`、`set_delivery_rule`、`set_notification_rule`、`set_target_enabled`、`set_account_enabled`、`set_integration_enabled`），日常动作默认一步直通；可用 `mode=preview` 预览、`mode=get_operation/list_operations` 回查。
+按 [动作矩阵](../../workflows/operation-matrix.md) 使用：
+- `relay_mutate`：统一执行业务配置写动作（`set_upload_priority`、`create_route`、`update_route`、`set_delivery_rule`、`set_notification_rule`、`set_target_enabled`、`set_account_enabled`、`set_integration_enabled`），日常动作默认一步直通，高危动作强制 `confirm: true` 门禁（未确认前返回预览与 `CONFIRMATION_REQUIRED`）；可用 `mode=preview` 预览、`mode=get_operation/list_operations` 回查。
 - `vps_config`：按白名单分组读写 `config.yaml`（`action=get|patch|rollback`），写前校验并自动备份，严禁读写凭据字段。
 - `vps_service`：对白名单 systemd 服务执行 `status`、`logs`（自动脱敏）与 `restart`。
 - `vps_exec_safe`：仅在服务端显式开启 `mcp_vps_exec_safe_enabled` 时可用，仅允许无 Shell 元字符的白名单只读诊断命令（`sqlite3` 强制 `-readonly`）。

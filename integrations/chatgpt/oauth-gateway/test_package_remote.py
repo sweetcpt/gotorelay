@@ -31,7 +31,7 @@ class PackageTest(unittest.TestCase):
                 server = mcp["mcpServers"]["gotorelay"]
                 self.assertEqual(server.pop("extensions"), {"com.openai": {"auth": {
                     "type": "oauth", "client": {"mode": "dcr"},
-                    "resource": url, "baseScopes": ["mcp:read"],
+                    "resource": url, "baseScopes": ["mcp:read", "mcp:write"],
                 }}})
                 self.assertEqual(server, {"type": "streamable-http", "url": url})
                 for name, instance, expected in [

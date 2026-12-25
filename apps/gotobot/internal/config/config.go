@@ -514,8 +514,18 @@ func loadFromBytes(data []byte, path string, opts LoadOptions) (Config, error) {
 			cfg.ShowroomAcfunRulesFile = filepath.Join(base, "acfun", "rules.json")
 		}
 	}
-	if strings.TrimSpace(cfg.ShowroomDeliveryFile) == "" && strings.TrimSpace(cfg.ShowroomDashboardFile) != "" {
-		cfg.ShowroomDeliveryFile = filepath.Join(filepath.Dir(cfg.ShowroomDashboardFile), ".showroom-delivery-pipeline-v1.json")
+	if strings.TrimSpace(cfg.ShowroomDeliveryFile) == "" {
+		// The uploader writes next to its config, while dashboard.json may live under state/.
+		const name = ".showroom-delivery-pipeline-v1.json"
+		if strings.TrimSpace(cfg.ShowroomDashboardFile) != "" {
+			cfg.ShowroomDeliveryFile = filepath.Join(filepath.Dir(cfg.ShowroomDashboardFile), name)
+		}
+		if strings.TrimSpace(cfg.ShowroomConfigFile) != "" && !configFileExists(cfg.ShowroomDeliveryFile) {
+			candidate := filepath.Join(filepath.Dir(cfg.ShowroomConfigFile), name)
+			if configFileExists(candidate) {
+				cfg.ShowroomDeliveryFile = candidate
+			}
+		}
 	}
 	if cfg.GeneralCookies == "" {
 		for _, candidate := range []string{

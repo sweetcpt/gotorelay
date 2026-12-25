@@ -10,8 +10,7 @@
     "mcp",
     "gotorelay",
     "media-automation",
-    "self-hosted",
-    "read-only"
+    "self-hosted"
   ],
   "extensions": {
     "com.openai": {
@@ -22,7 +21,8 @@
         "developerName": "GotoRelay",
         "category": "Productivity",
         "capabilities": [
-          "Read"
+          "Read",
+          "Write"
         ]
       }
     }

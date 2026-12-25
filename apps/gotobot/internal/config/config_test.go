@@ -470,3 +470,29 @@ func TestLoadShowroomOpenListDelegationConfig(t *testing.T) {
 		t.Fatal("showroom_openlist_via_gotobot was not loaded")
 	}
 }
+
+func TestShowroomPipelineLocation(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "bot.yaml")
+	body := "showroom_config_file: " + filepath.Join(dir, "config.json") + "\nshowroom_dashboard_file: " + filepath.Join(dir, "state", "dashboard.json") + "\n"
+	check := func(extra, want string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(body+extra), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.ShowroomDeliveryFile != want {
+			t.Errorf("wrong delivery file: got %q want %q", filepath.Base(filepath.Dir(cfg.ShowroomDeliveryFile)), filepath.Base(filepath.Dir(want)))
+		}
+	}
+	const name = ".showroom-delivery-pipeline-v1.json"
+	producer := filepath.Join(dir, name)
+	if err := os.WriteFile(producer, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check("", producer)
+	check("showroom_delivery_file: explicit.json\n", "explicit.json")
+}
