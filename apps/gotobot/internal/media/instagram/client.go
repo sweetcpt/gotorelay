@@ -116,6 +116,7 @@ func (c *Client) Resolve(ctx context.Context, rawURL string) (ResolveResult, err
 	sources := c.orderedSources(info)
 	var errs []string
 	storyEmptyConfirmed := false
+	storyLimited := false
 
 	for _, source := range sources {
 		res := c.callSource(ctx, source, target)
@@ -128,6 +129,10 @@ func (c *Client) Resolve(ctx context.Context, rawURL string) (ResolveResult, err
 				c.Balancer.RecordSuccess(source)
 			}
 			return res, nil
+		}
+		if info.Kind == KindStoryFull && res.Status == "rate_limited" {
+			storyLimited = true
+			continue
 		}
 		if info.Kind == KindStoryFull && res.Status == "empty" {
 			if res.VerifiedEmpty {
@@ -143,6 +148,9 @@ func (c *Client) Resolve(ctx context.Context, rawURL string) (ResolveResult, err
 
 	if info.Kind == KindStoryFull && storyEmptyConfirmed {
 		return ResolveResult{Status: "empty", Mode: "direct", VerifiedEmpty: true, Error: "no active public stories"}, nil
+	}
+	if storyLimited {
+		return ResolveResult{}, ErrPublicStoryRateLimited
 	}
 	return ResolveResult{}, fmt.Errorf("all instagram sources failed: %s", strings.Join(errs, "; "))
 }

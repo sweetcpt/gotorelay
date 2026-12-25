@@ -103,7 +103,7 @@ def check_skill_tree() -> None:
     packaged = {p.name for p in skills_dir.iterdir() if p.is_dir()}
     drafts = {p.name for p in drafts_dir.iterdir() if p.is_dir()} if drafts_dir.exists() else set()
     check(packaged == EXECUTABLE_SKILLS,
-          "skills/ 包含四项已本地验收的只读 Skill")
+          "skills/ 包含四项 MCP v2 Skill")
     check(drafts == PENDING_SKILLS,
           "drafts/skills/ 无尚未接通的查询 Skill")
     check(not (packaged & PENDING_SKILLS),
@@ -128,8 +128,12 @@ def check_skill_tree() -> None:
             check(not re.search(r"[A-Za-z]:[\\/]", sk + yaml_text),
                   f"{name}: 未硬编码本机绝对路径")
             if name in EXECUTABLE_SKILLS:
-                check(fields.get("nested_status") == "verified-local-read-only",
-                      f"{name}: 标记为可执行只读子集")
+                capabilities = load_json("plugin.json")["extensions"]["com.openai"]["interface"]["capabilities"]
+                check(capabilities == ["Read", "Write"], f"{name}: 插件声明与 v2 读写能力一致")
+                check("只读" in body and "operation-matrix.md" in body and "confirm: true" in body,
+                      f"{name}: 保留只读降级、操作矩阵和高风险确认要求")
+                check(fields.get("nested_status") == "production-v2-full",
+                      f"{name}: 标记为可执行 v2 工具集")
                 check(any(tool in body for tool in FROZEN_TOOLS),
                       f"{name}: 正文引用冻结工具")
                 check(not values, f"{name}: 未猜 server identity/value，依赖留空")
