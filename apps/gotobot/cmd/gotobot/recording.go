@@ -29,7 +29,11 @@ func configuredRecorder(cfg config.Config, db *store.Store, planner tasks.Planne
 	default:
 		return nil, errors.New("showroom_recording_owner must be external or go")
 	}
-	if cfg.ShowroomConfigFile != "" || (cfg.StreamlinkConfigFile != "" && cfg.StreamlinkRecordingOwner != "go") {
+	// A Showroom config file is the read-only room/delivery catalogue (also used
+	// by the configured-rooms MCP view); it does NOT imply an external recording
+	// owner. Only an external Streamlink owner still conflicts with native
+	// recording. This lets showroom_recording_owner=go coexist with the room list.
+	if cfg.StreamlinkConfigFile != "" && cfg.StreamlinkRecordingOwner != "go" {
 		return nil, errors.New("legacy recorder configuration present: stop and retire external owners before native recording")
 	}
 	if !filepath.IsAbs(cfg.TempDir) || cfg.StreamlinkPath == "" {

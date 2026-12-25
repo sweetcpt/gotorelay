@@ -659,7 +659,18 @@ func (d *Downloader) acquireCookieLease(ctx context.Context, strategy site.Strat
 		if d.cfg.InstagramPoolManifest != "" {
 			return cookiepool.Lease{}, nil
 		}
-		return d.cookiePool.AcquireSingle(ctx, scopeID)
+		// Cookie is OFF by default for Instagram downloads: the native public
+		// resolver handles them cookie-free. Only fall back to a session when
+		// EXACTLY ONE healthy session is assigned; multiple sessions must never
+		// be selected silently (account-switch / risk exposure).
+		lease, ok, err := d.cookiePool.AcquireSingleIfUnique(ctx, scopeID)
+		if err != nil {
+			return cookiepool.Lease{}, err
+		}
+		if !ok {
+			return cookiepool.Lease{}, nil
+		}
+		return lease, nil
 	}
 	if scopeID == "download.acfun" && !d.cookiePool.HasAssignments(scopeID) {
 		return cookiepool.Lease{}, nil

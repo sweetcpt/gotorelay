@@ -3,6 +3,7 @@ package socialfeed
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -73,9 +74,54 @@ type cookieFailure struct {
 
 func (e *cookieFailure) Error() string { return "source discovery failed" }
 
+// SafeDetail returns a bounded, sanitized failure summary for durable
+// diagnostics: stage, classification and HTTP status. It
+// never includes Cookie/Token/Secret values or raw external process stderr.
+func (e *cookieFailure) SafeDetail() string {
+	if e == nil {
+		return ""
+	}
+	parts := []string{"stage=discovery", "kind=" + safeFailureKind(e.outcome)}
+	if e.statusCode != 0 {
+		parts = append(parts, fmt.Sprintf("status=%d", e.statusCode))
+	}
+	return strings.Join(parts, " ")
+}
+
 func newCookieFailure(raw string) error {
 	outcome := cookiepool.ClassifyFailure(raw)
-	return &cookieFailure{outcome: outcome, statusCode: discoveryHTTPStatus(outcome, raw), retryAfter: cookiepool.RetryAfterFromText(raw)}
+	return &cookieFailure{
+		outcome:    outcome,
+		statusCode: discoveryHTTPStatus(outcome, raw),
+		retryAfter: cookiepool.RetryAfterFromText(raw),
+	}
+}
+
+// DiscoveryFailureDetail exposes a bounded, sanitized discovery failure summary
+// (never raw upstream text) so callers can persist observable diagnostics.
+func DiscoveryFailureDetail(err error) string {
+	if err == nil {
+		return ""
+	}
+	var failure *cookieFailure
+	if errors.As(err, &failure) {
+		return failure.SafeDetail()
+	}
+	return ""
+}
+
+func safeFailureKind(outcome string) string {
+	outcome = strings.ToLower(strings.TrimSpace(outcome))
+	var b strings.Builder
+	for _, r := range outcome {
+		if (r >= 'a' && r <= 'z') || r == '_' {
+			b.WriteRune(r)
+		}
+	}
+	if b.Len() == 0 {
+		return "unclassified"
+	}
+	return b.String()
 }
 
 func sanitizedDiscoveryFailure(err error) error {

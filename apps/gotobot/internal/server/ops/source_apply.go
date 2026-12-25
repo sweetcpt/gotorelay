@@ -129,7 +129,7 @@ func sourceApplyPlatform(platform string) (string, string, []string) {
 		return "showroom-recorder", "restart", []string{"no active ffmpeg recording", "no upload"}
 	case "streamlink":
 		return "streamlink-recorder", "hot_reload", []string{"warning: target edits stop that target"}
-	case "melink", "joylink", "tiktok", "tiktoklive":
+	case "melink", "joylink", "tiktok", "tiktoklive", "youtubelive", "instagramlive":
 		return "tgbot", "restart", []string{"drain queue required", "server login state verified by helper"}
 	default:
 		return "", "", nil

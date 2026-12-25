@@ -133,6 +133,7 @@ func TestBuildYTDLPArgsAndRcloneArgsWithConfig(t *testing.T) {
 		"--low-level-retries", "5",
 		"--stats", "5s",
 		"--stats-one-line",
+		"--stats-log-level", "NOTICE",
 	}
 	if !reflect.DeepEqual(rcArgs, wantRC) {
 		t.Fatalf("rclone args mismatch:\ngot:  %#v\nwant: %#v", rcArgs, wantRC)
@@ -496,5 +497,69 @@ func TestFormatHLSDLPlaybackHTML(t *testing.T) {
 	}
 	if formatHLSDLPlaybackHTML("   ") != "" {
 		t.Fatalf("empty playURL should produce empty html")
+	}
+}
+
+func TestBuildOpenListDirectURLAndHLSDLArchiveCard(t *testing.T) {
+	direct := buildOpenListDirectURL("https://pan.example.com/", "/TelDrive/NSFW/autovideo/clip 1.mp4", "sig=a+b")
+	wantDirect := "https://pan.example.com/d/TelDrive/NSFW/autovideo/clip%201.mp4?sign=sig%3Da%2Bb"
+	if direct != wantDirect {
+		t.Fatalf("direct url = %q, want %q", direct, wantDirect)
+	}
+	if buildOpenListDirectURL("https://pan.example.com", "/a.mp4", "") != "" {
+		t.Fatalf("missing sign must return empty direct url")
+	}
+
+	p := HLSDLParsedPayload{Title: "Demo <1080p>"}
+	card := buildHLSDLArchiveCard("hlsdl-1", p, 10<<20, 2*time.Second, 3*time.Second, 5*time.Second, "teldrive:/NSFW/autovideo", []string{"clip.mp4"}, true, "https://pan.example.com/TelDrive/NSFW/autovideo/clip.mp4", direct)
+	for _, want := range []string{
+		"<code>Demo &lt;1080p&gt;</code>",
+		"任务编号：<code>hlsdl-1</code>",
+		"faststart：已重封装",
+		`网页入口：<a href="https://pan.example.com/TelDrive/NSFW/autovideo/clip.mp4">OpenList 网页</a>`,
+		`VLC 直链：<a href="https://pan.example.com/d/TelDrive/NSFW/autovideo/clip%201.mp4?sign=sig%3Da%2Bb">VLC 直链</a>`,
+		"\n\n#tgbot #hlsdl_tg",
+	} {
+		if !strings.Contains(card.Text, want) {
+			t.Fatalf("card missing %q: %q", want, card.Text)
+		}
+	}
+	if !strings.HasSuffix(card.Text, "\n\n#tgbot #hlsdl_tg") {
+		t.Fatalf("card must end with bottom tags: %q", card.Text)
+	}
+	if card.WebURL == "" || card.DirectURL != direct {
+		t.Fatalf("card button URLs unexpected: web=%q direct=%q", card.WebURL, card.DirectURL)
+	}
+
+	already := buildHLSDLArchiveCard("hlsdl-2", p, 10<<20, 1*time.Second, 1*time.Second, 2*time.Second, "teldrive:/NSFW/autovideo", []string{"clip.mp4"}, false, "", "")
+	if !strings.Contains(already.Text, "faststart：已是 faststart") {
+		t.Fatalf("expected already-faststart status: %q", already.Text)
+	}
+}
+
+func TestParseFFmpegProgressLineFallback(t *testing.T) {
+	line := "frame=45210 fps= 60 q=-1.0 size=  734003KiB time=00:25:13.40 bitrate=3974.1kbits/s speed=1.95x"
+	got := parseYTDLPProgressLine(line)
+	want := "已写入 734003KiB · 00:25:13 · 1.95x"
+	if got != want {
+		t.Fatalf("ffmpeg progress = %q, want %q", got, want)
+	}
+	if parseYTDLPProgressLine("size=N/A time=N/A bitrate=N/A speed=N/A") != "" {
+		t.Fatalf("expected empty summary for N/A line")
+	}
+}
+
+func TestHLSDLFallbackDetailUsesPlainTextWithoutDuplicateTags(t *testing.T) {
+	p := HLSDLParsedPayload{Title: "Demo <1080p>"}
+	card := buildHLSDLArchiveCard("hlsdl-fb", p, 10<<20, time.Second, 2*time.Second, 3*time.Second, "teldrive:/NSFW/autovideo", []string{"clip.mp4"}, true, "https://pan.example.com/a", "https://pan.example.com/d/a?sign=1&b=2")
+	got := hlsdlFallbackDetail(card)
+	if strings.Contains(got, "#tgbot") || strings.Contains(got, "#hlsdl_tg") {
+		t.Fatalf("fallback detail must strip bottom tags: %q", got)
+	}
+	if strings.Contains(got, "&amp;") || strings.Contains(got, "&lt;") || strings.Contains(got, "<a href=") {
+		t.Fatalf("fallback detail must not contain pre-escaped HTML: %q", got)
+	}
+	if !strings.Contains(got, "Demo <1080p>") || !strings.Contains(got, "sign=1&b=2") {
+		t.Fatalf("fallback detail lost raw title or url: %q", got)
 	}
 }

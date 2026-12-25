@@ -31,10 +31,11 @@ type LiveProbe interface {
 type LiveCommandRunner func(context.Context, string, []string, time.Duration) (string, error)
 
 type YTDLPLiveProbe struct {
-	Path       string
-	CookieFile string
-	Timeout    time.Duration
-	Runner     LiveCommandRunner
+	Path           string
+	CookieFile     string
+	CookieFallback bool
+	Timeout        time.Duration
+	Runner         LiveCommandRunner
 }
 
 func (p YTDLPLiveProbe) CurrentLive(ctx context.Context, targetURL string) (*LiveEntry, error) {
@@ -50,21 +51,29 @@ func (p YTDLPLiveProbe) CurrentLive(ctx context.Context, targetURL string) (*Liv
 	if timeout <= 0 {
 		timeout = 90 * time.Second
 	}
-	args := []string{"--ignore-config", "--dump-single-json", "--skip-download", "--no-playlist", "--socket-timeout", "20", "--no-warnings"}
-	if cookieFile := strings.TrimSpace(p.CookieFile); cookieFile != "" {
-		args = append(args, "--cookies", cookieFile)
-	}
-	args = append(args, "--", youtubeLiveURL(targetURL))
+	baseArgs := []string{"--ignore-config", "--dump-single-json", "--skip-download", "--no-playlist", "--socket-timeout", "20", "--no-warnings"}
+	target := youtubeLiveURL(targetURL)
 	runner := p.Runner
 	if runner == nil {
 		runner = runLiveCommand
 	}
-	output, err := runner(ctx, path, args, timeout)
+	output, err := runner(ctx, path, append(append([]string{}, baseArgs...), "--", target), timeout)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, errors.New("yt-dlp live probe failed")
+		cookieFile := strings.TrimSpace(p.CookieFile)
+		if !p.CookieFallback || cookieFile == "" {
+			return nil, errors.New("yt-dlp live probe failed (stage=probe_no_cookie)")
+		}
+		withCookie := append(append([]string{}, baseArgs...), "--cookies", cookieFile, "--", target)
+		output, err = runner(ctx, path, withCookie, timeout)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, errors.New("yt-dlp live probe failed (stage=probe_cookie_fallback)")
+		}
 	}
 	var raw struct {
 		ID          string  `json:"id"`

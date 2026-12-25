@@ -43,13 +43,13 @@ func PlatformTag(site string) string {
 	key = strings.TrimPrefix(key, "www.")
 	key = strings.TrimSuffix(key, ".com")
 	switch key {
-	case "instagram", "ig", "ins":
+	case "instagram", "ig", "ins", "l.instagram", "instagramlive", "inslive":
 		return "INS"
-	case "twitter", "x":
+	case "twitter", "x", "mobile.twitter":
 		return "X"
-	case "tiktok":
+	case "tiktok", "vt.tiktok", "vm.tiktok", "m.tiktok", "tiktoklive":
 		return "TikTok"
-	case "youtube", "yt":
+	case "youtube", "yt", "youtu.be", "m.youtube", "music.youtube", "youtubelive":
 		return "YouTube"
 	case "xiaohongshu", "xhs", "redbook":
 		return "小红书"
@@ -66,17 +66,28 @@ func PlatformTag(site string) string {
 
 // SubtypeTag maps a platform and kind to the unified subtype hashtag body.
 func SubtypeTag(platform, kind string, isStory bool) string {
+	k := strings.ToLower(strings.TrimSpace(kind))
+	isLive := strings.Contains(k, "live")
 	switch strings.ToUpper(strings.TrimSpace(platform)) {
 	case "INS":
-		if isStory || strings.Contains(strings.ToLower(kind), "story") {
+		if isLive {
+			return "ins直播"
+		}
+		if isStory || strings.Contains(k, "story") {
 			return "ins快拍"
 		}
 		return "ins帖子"
 	case "X":
 		return "x动态"
 	case "TIKTOK":
+		if isLive {
+			return "tiktok直播"
+		}
 		return "tiktok视频"
 	case "YOUTUBE":
+		if isLive {
+			return "youtube直播"
+		}
 		return "youtube视频"
 	default:
 		return ""

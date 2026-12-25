@@ -119,9 +119,17 @@ func testRecordingRestart(t *testing.T, site string, allow bool, policy tasks.De
 	if calls != 1 {
 		t.Fatalf("capture count %d", calls)
 	}
+	// A read-only Showroom room-config file is allowed alongside native ownership.
 	cfg.ShowroomConfigFile = "legacy"
+	if _, err := configuredRecorder(cfg, nil, nil, nil); err != nil {
+		t.Fatalf("read-only showroom config must not block native recording: %v", err)
+	}
+	// An external Streamlink owner is a real dual-owner conflict and must fail.
+	cfg.ShowroomConfigFile = ""
+	cfg.StreamlinkConfigFile = "legacy"
+	cfg.StreamlinkRecordingOwner = ""
 	if _, err := configuredRecorder(cfg, nil, nil, nil); err == nil {
-		t.Fatal("dual owners admitted")
+		t.Fatal("dual streamlink owners admitted")
 	}
 }
 

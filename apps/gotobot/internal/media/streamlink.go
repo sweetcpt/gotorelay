@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -85,7 +86,10 @@ type DiskProbe func(path string) (int64, error)
 
 type StreamlinkRecorder struct {
 	Executable string
-	DataDir    string
+	// YTDLPPath is used as a lightweight fallback when Executable (e.g. a
+	// legacy venv streamlink binary) is missing or not on PATH.
+	YTDLPPath string
+	DataDir   string
 	// OutputDir, when configured, is the same private root the task janitor
 	// manages. Legacy layouts can use "temp" instead of the default "tmp".
 	OutputDir        string
@@ -116,8 +120,8 @@ func (r StreamlinkRecorder) Record(ctx context.Context, req StreamlinkRequest) (
 	if err := ctx.Err(); err != nil {
 		return CompletedRecording{}, err
 	}
-	if strings.TrimSpace(r.Executable) == "" || !filepath.IsAbs(r.DataDir) || r.Sink == nil {
-		return CompletedRecording{}, errors.New("recording executable, absolute data directory and durable sink are required")
+	if (strings.TrimSpace(r.Executable) == "" && strings.TrimSpace(r.YTDLPPath) == "") || !filepath.IsAbs(r.DataDir) || r.Sink == nil {
+		return CompletedRecording{}, errors.New("recording executable (or yt-dlp fallback), absolute data directory and durable sink are required")
 	}
 	if err := ValidateStreamlinkRequest(req); err != nil {
 		return CompletedRecording{}, err
@@ -227,9 +231,19 @@ func (r StreamlinkRecorder) Record(ctx context.Context, req StreamlinkRequest) (
 	if runner == nil {
 		runner = processrun.RunWithOptions
 	}
-	_, runErr := runner(commandCtx, processrun.Options{
-		ResourceWeight: streamlinkWeight, MaxStdoutBytes: 4 * 1024, MaxStderrBytes: 32 * 1024,
-	}, r.Executable, append([]string{"--output", path}, args...)...)
+	var runErr error
+	if r.hasExecutable() {
+		_, runErr = runner(commandCtx, processrun.Options{
+			ResourceWeight: streamlinkWeight, MaxStdoutBytes: 4 * 1024, MaxStderrBytes: 32 * 1024,
+		}, r.Executable, append([]string{"--output", path}, args...)...)
+	} else if ytdlp := strings.TrimSpace(r.YTDLPPath); ytdlp != "" {
+		ytArgs := []string{"--ignore-config", "--no-warnings", "--no-playlist", "--hls-use-mpegts", "-f", "best", "-o", path, "--", strings.TrimSpace(req.URL)}
+		_, runErr = runner(commandCtx, processrun.Options{
+			ResourceWeight: streamlinkWeight, MaxStdoutBytes: 4 * 1024, MaxStderrBytes: 32 * 1024,
+		}, ytdlp, ytArgs...)
+	} else {
+		runErr = errors.New("streamlink executable not found and no yt-dlp fallback configured")
+	}
 	if runErr == nil && req.Options.RemuxToMP4 {
 		runErr = checkDisk(dir, probe, reserve)
 		if runErr == nil {
@@ -241,7 +255,7 @@ func (r StreamlinkRecorder) Record(ctx context.Context, req StreamlinkRequest) (
 					exe = "ffmpeg"
 				}
 				dest := filepath.Join(dir, stem+".mp4")
-				_, remuxErr := runner(commandCtx, processrun.Options{ResourceWeight: 60, MaxStdoutBytes: 4096, MaxStderrBytes: 32768}, exe, "-nostdin", "-hide_banner", "-loglevel", "error", "-n", "-i", path, "-map", "0", "-c", "copy", "-movflags", "+faststart", dest)
+				_, remuxErr := runner(commandCtx, processrun.Options{ResourceWeight: 60, MaxStdoutBytes: 4096, MaxStderrBytes: 32768}, exe, LosslessRemuxArgs(path, dest)...)
 				// Match the legacy TS fallback on a failed remux. Never delete the
 				// original or publish partial output after cancellation or low disk.
 				if remuxErr == nil {
@@ -327,6 +341,22 @@ func ValidateStreamlinkRequest(req StreamlinkRequest) error {
 		return errors.New("unsupported recording protocol")
 	}
 	return nil
+}
+
+func (r StreamlinkRecorder) hasExecutable() bool {
+	exe := strings.TrimSpace(r.Executable)
+	if exe == "" {
+		return false
+	}
+	if r.Runner != nil {
+		return true
+	}
+	if filepath.IsAbs(exe) {
+		info, err := os.Stat(exe)
+		return err == nil && !info.IsDir()
+	}
+	_, err := exec.LookPath(exe)
+	return err == nil
 }
 
 func validIdentifier(s string) bool {

@@ -100,7 +100,8 @@ func (c *StreamCollector) Fetch(ctx context.Context, stored collectors.Collector
 			if errors.As(err, &classified) {
 				return collectors.FetchResult{}, &collectors.CollectorError{
 					StatusCode: classified.StatusCode, RetryAfter: classified.RetryAfter,
-					Err: errors.New("instagram_stream_discovery_failed"),
+					Detail: classified.Detail,
+					Err:    errors.New("instagram_stream_discovery_failed"),
 				}
 			}
 			return collectors.FetchResult{}, fmt.Errorf("Instagram %s discovery failed", stream)

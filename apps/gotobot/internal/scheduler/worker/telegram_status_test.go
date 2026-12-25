@@ -94,21 +94,27 @@ func TestDirectMediaCaptionOrdersTgbotTagAndDropsPlaceholderNames(t *testing.T) 
 		URL:    "https://www.tiktok.com/@demo/video/123",
 	}
 	caption := buildDirectMediaCaption(task, filepath.Join(t.TempDir(), "source.mp4"))
-	lines := strings.Split(caption, "\n")
-	if len(lines) != 2 || lines[0] != "#tgbot #TikTok" || lines[1] != task.URL {
-		t.Fatalf("caption = %q, want #tgbot #TikTok then URL", caption)
+	want := "#TikTok · <a href=\"" + task.URL + "\">原链接</a>\n\n#tgbot #tiktok视频"
+	if caption != want {
+		t.Fatalf("caption = %q, want %q", caption, want)
 	}
 	if strings.Contains(strings.ToLower(caption), "source") {
 		t.Fatalf("placeholder source leaked into caption: %q", caption)
 	}
-	if got := buildDirectMediaCaption(task, filepath.Join(t.TempDir(), "None_None_1.mp4")); got != "#tgbot #TikTok\n"+task.URL {
-		t.Fatalf("none placeholder caption = %q", got)
+	if got := buildDirectMediaCaption(task, filepath.Join(t.TempDir(), "None_None_1.mp4")); got != want {
+		t.Fatalf("none placeholder caption = %q, want %q", got, want)
 	}
 	withPerson := task
 	withPerson.Deliveries = []tasks.Delivery{{SourceDisplayName: "作者"}}
 	personCaption := buildDirectMediaCaption(withPerson, filepath.Join(t.TempDir(), "clip.mp4"))
-	if !strings.HasPrefix(personCaption, "#作者 #TikTok\nclip\n") {
-		t.Fatalf("person caption = %q", personCaption)
+	for _, part := range []string{
+		`#作者 #TikTok · <a href="` + task.URL + `">原链接</a>`,
+		"<blockquote expandable>clip</blockquote>",
+		"\n\n#tgbot #tiktok视频",
+	} {
+		if !strings.Contains(personCaption, part) {
+			t.Fatalf("person caption missing %q: %q", part, personCaption)
+		}
 	}
 }
 

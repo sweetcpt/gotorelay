@@ -10,9 +10,9 @@ import (
 	"testing"
 
 	"gotobot/internal/config"
-	"gotobot/internal/security/cookiepool"
 	"gotobot/internal/config/site"
 	"gotobot/internal/scheduler/tasks"
+	"gotobot/internal/security/cookiepool"
 )
 
 func TestTaskDirectoriesStayInsideConfiguredTempRoot(t *testing.T) {
@@ -144,7 +144,7 @@ func TestValidateInstagramDownloadOutputKeepsCompleteMixedCarousel(t *testing.T)
 	}
 }
 
-func TestInstagramDownloadPicksDeterministicCookieWhenMultipleAssigned(t *testing.T) {
+func TestInstagramDownloadCookieOffWhenMultipleSessionsAssigned(t *testing.T) {
 	root := t.TempDir()
 	first := filepath.Join(root, "one.cookies")
 	second := filepath.Join(root, "two.cookies")
@@ -167,10 +167,35 @@ func TestInstagramDownloadPicksDeterministicCookieWhenMultipleAssigned(t *testin
 	d.SetCookiePool(pool)
 	lease, err := d.acquireCookieLease(context.Background(), site.Strategy{URL: "https://www.instagram.com/p/post/"})
 	if err != nil {
-		t.Fatalf("multiple Instagram sessions must deterministically select one: %v", err)
+		t.Fatalf("multiple Instagram sessions must not fail; cookie stays off: %v", err)
 	}
-	if lease.CookieID != "instagram:one" {
-		t.Fatalf("lease cookie = %q, want instagram:one", lease.CookieID)
+	if lease.CookieID != "" {
+		t.Fatalf("cookie must stay OFF with multiple sessions, got %q", lease.CookieID)
+	}
+}
+
+func TestInstagramDownloadUsesCookieWhenExactlyOneSession(t *testing.T) {
+	root := t.TempDir()
+	only := filepath.Join(root, "only.cookies")
+	if err := os.WriteFile(only, []byte("# Netscape HTTP Cookie File\n.instagram.com\tTRUE\t/\tTRUE\t4102444800\tsessionid\ttest\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	files := []cookiepool.File{{ID: "instagram:only", Path: only, Present: true}}
+	pool, err := cookiepool.New(filepath.Join(root, "cookie-usage.json"), []cookiepool.Scope{{ID: "download.instagram", Domains: []string{"instagram.com"}}}, func() ([]cookiepool.File, error) { return files, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.SetScopes("instagram:only", []string{"download.instagram"}); err != nil {
+		t.Fatal(err)
+	}
+	d := New(config.Config{})
+	d.SetCookiePool(pool)
+	lease, err := d.acquireCookieLease(context.Background(), site.Strategy{URL: "https://www.instagram.com/p/post/"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lease.CookieID != "instagram:only" {
+		t.Fatalf("unique session must be used, got %q", lease.CookieID)
 	}
 }
 

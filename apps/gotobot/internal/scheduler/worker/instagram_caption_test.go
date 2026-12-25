@@ -106,11 +106,14 @@ func TestFormatInstagramDeliveryTextTruncatesLongCaption(t *testing.T) {
 func TestBuildDirectMediaCaptionSkipsNumericPlaceholder(t *testing.T) {
 	task := tasks.Task{ID: "plain", Kind: tasks.KindGet, UserID: 42, URL: "https://example.test/item", Source: tasks.RouteSource{Site: "tiktok"}}
 	got := buildDirectMediaCaption(task, filepath.Join(t.TempDir(), "01.jpg"))
-	if strings.Contains(got, "\n01\n") || strings.Contains(got, "\n01") {
+	if strings.Contains(got, "<blockquote") {
 		t.Fatalf("numeric placeholder leaked: %q", got)
 	}
-	if !strings.Contains(got, "https://example.test/item") {
-		t.Fatalf("source url missing: %q", got)
+	if !strings.Contains(got, `<a href="https://example.test/item">原链接</a>`) {
+		t.Fatalf("source compact link missing: %q", got)
+	}
+	if !strings.HasSuffix(got, "\n\n#tgbot #tiktok视频") {
+		t.Fatalf("bottom #tgbot tag missing: %q", got)
 	}
 }
 

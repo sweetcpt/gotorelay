@@ -472,6 +472,69 @@ func (p *Pool) AcquireSingle(ctx context.Context, scopeID string) (Lease, error)
 	return Lease{ScopeID: scopeID, CookieID: cookieID, Path: file.Path}, nil
 }
 
+// AcquireSingleIfUnique returns a lease only when EXACTLY ONE healthy,
+// compatible physical session is assigned to the scope. Callers use this to
+// keep cookie use OFF by default: zero sessions fall through to a cookie-free
+// path, and more than one must not silently pick an arbitrary account (switch
+// risk). It never advances the round-robin cursor.
+func (p *Pool) AcquireSingleIfUnique(ctx context.Context, scopeID string) (Lease, bool, error) {
+	if p == nil {
+		return Lease{}, false, errors.New("cookie pool is unavailable")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return Lease{}, false, err
+	}
+	files, err := p.resolve()
+	if err != nil {
+		return Lease{}, false, fmt.Errorf("list cookie files: %w", err)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	scopeID = strings.TrimSpace(scopeID)
+	scope, found := p.scopes[scopeID]
+	if !found {
+		return Lease{}, false, fmt.Errorf("cookie usage scope %q is not configured", scopeID)
+	}
+	ids := p.cookieIDsForScopeLocked(scopeID)
+	sort.Strings(ids)
+	fileByID := make(map[string]File, len(files))
+	for _, file := range files {
+		if file.Present {
+			fileByID[file.ID] = file
+		}
+	}
+	seenPaths := map[string]struct{}{}
+	healthy := make([]string, 0, 2)
+	now := p.currentTime()
+	for _, cookieID := range ids {
+		file, exists := fileByID[cookieID]
+		if !exists || !fileCompatible(file.Path, scope.Domains) {
+			continue
+		}
+		pathKey := filepath.Clean(file.Path)
+		if _, dup := seenPaths[pathKey]; dup {
+			continue
+		}
+		seenPaths[pathKey] = struct{}{}
+		state := p.state.Scopes[scopeID].Cookies[cookieID]
+		if state.Status == StatusDisabled {
+			continue
+		}
+		if state.Status == StatusCooling && state.CooldownUntil.After(now) {
+			continue
+		}
+		healthy = append(healthy, cookieID)
+	}
+	if len(healthy) != 1 {
+		return Lease{}, false, nil
+	}
+	file := fileByID[healthy[0]]
+	return Lease{ScopeID: scopeID, CookieID: healthy[0], Path: file.Path}, true, nil
+}
+
 func (p *Pool) Report(ctx context.Context, lease Lease, outcome string, retryAfter time.Duration) error {
 	if p == nil {
 		return errors.New("cookie pool is unavailable")

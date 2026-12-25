@@ -26,9 +26,21 @@ type RecordingCoordinator struct {
 	store    *SessionStore
 	manager  *SessionManager
 	complete CompletedRecordingHandler
+	platform string
+	kind     string
 
 	mu      sync.Mutex
 	running map[string]context.CancelFunc
+}
+
+// SetIdentity overrides the emitted source platform and post kind when reusing
+// the coordinator for YouTube Live or Instagram Live recordings.
+func (c *RecordingCoordinator) SetIdentity(platform, kind string) {
+	if c == nil {
+		return
+	}
+	c.platform = strings.ToLower(strings.TrimSpace(platform))
+	c.kind = strings.TrimSpace(kind)
 }
 
 func NewRecordingCoordinator(parent context.Context, store *SessionStore, recorder SegmentRecorder, complete CompletedRecordingHandler) (*RecordingCoordinator, error) {
@@ -132,9 +144,17 @@ func (c *RecordingCoordinator) submitCompleted(session RecordingSession) {
 	if session.Status != SessionCompletedWaitingTask || strings.TrimSpace(session.MP4Path) == "" {
 		return
 	}
+	platform := c.platform
+	if platform == "" {
+		platform = "tiktoklive"
+	}
+	kind := c.kind
+	if kind == "" {
+		kind = "tiktok_live_recording"
+	}
 	post := collectors.CollectedPost{
-		Source:       collectors.SourceIdentity{Platform: "tiktoklive", Account: session.AccountID, ContentID: session.LiveID},
-		Kind:         "tiktok_live_recording",
+		Source:       collectors.SourceIdentity{Platform: platform, Account: session.AccountID, ContentID: session.LiveID},
+		Kind:         kind,
 		Text:         session.Title,
 		PublishedAt:  session.StartedAt,
 		DiscoveredAt: time.Now().UTC(),

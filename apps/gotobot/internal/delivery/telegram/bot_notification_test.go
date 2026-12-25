@@ -167,3 +167,36 @@ func TestBotNotificationRequiresReceiptAndDoesNotRetry(t *testing.T) {
 		})
 	}
 }
+
+func TestBotNotificationHTMLAllowsSafeEntitiesAndEscapesUnsafeTags(t *testing.T) {
+	input := "编号：<code>abc-123</code>\n" +
+		`<a href="https://play.example.com/d/a.mp4?sign=s1&amp;x=2&q=&quot;ok&quot;">VLC 直链</a>` + "\n" +
+		`<a href="https://play.example.com/d/b.mp4?a=1&b=2">multi</a>` + "\n" +
+		`<a href="https://evil.example.com/<script>">angle</a>` + "\n" +
+		"<blockquote expandable>内容 &lt;raw&gt;</blockquote>\n" +
+		"<script>alert(1)</script>\n" +
+		`<a href="javascript:alert(1)">bad</a>`
+	got, mode := botNotificationHTML(input)
+	if mode != "HTML" {
+		t.Fatalf("parse mode = %q, want HTML", mode)
+	}
+	for _, want := range []string{
+		"<code>abc-123</code>",
+		`<a href="https://play.example.com/d/a.mp4?sign=s1&amp;x=2&amp;q=&quot;ok&quot;">VLC 直链</a>`,
+		`<a href="https://play.example.com/d/b.mp4?a=1&amp;b=2">multi</a>`,
+		`&lt;a href="https://evil.example.com/&lt;script&gt;"&gt;angle`,
+		"<blockquote expandable>内容 &amp;lt;raw&amp;gt;</blockquote>",
+		"&lt;script&gt;alert(1)&lt;/script&gt;",
+		`&lt;a href="javascript:alert(1)"&gt;bad`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("botNotificationHTML missing %q in %q", want, got)
+		}
+	}
+	if strings.Contains(got, "&amp;amp;") || strings.Contains(got, "&amp;quot;") {
+		t.Fatalf("botNotificationHTML double-escaped existing entity: %q", got)
+	}
+	if plain, plainMode := botNotificationHTML("纯文本通知"); plain != "纯文本通知" || plainMode != "" {
+		t.Fatalf("plain text mutated: %q mode=%q", plain, plainMode)
+	}
+}

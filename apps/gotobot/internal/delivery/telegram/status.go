@@ -67,8 +67,12 @@ func progressStageRank(line string) int {
 		return 26
 	case strings.HasPrefix(action, "下载完成"):
 		return 30
-	case strings.HasPrefix(action, "开始转发"):
+	case strings.Contains(action, "重封装"):
+		return 35
+	case strings.HasPrefix(action, "开始转发") || strings.HasPrefix(action, "开始上传"):
 		return 40
+	case strings.HasPrefix(action, "上传进度"):
+		return 45
 	default:
 		return 50
 	}
@@ -81,6 +85,10 @@ func progressStageKey(line string) string {
 		return "下载进度"
 	case strings.Contains(action, "重试"):
 		return "下载重试"
+	case strings.HasPrefix(action, "重封装进度"):
+		return "重封装进度"
+	case strings.HasPrefix(action, "上传进度"):
+		return "上传进度"
 	case strings.HasPrefix(action, "正在处理第"):
 		return "正在处理第"
 	case strings.HasPrefix(action, "正在上传分片"):

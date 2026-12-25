@@ -356,6 +356,11 @@ func resolveInstavideodl(ctx context.Context, targetURL, proxy string) ResolveRe
 // --- Source 2: snapinsta ---
 
 func resolveSnapinsta(ctx context.Context, targetURL, proxy string) ResolveResult {
+	return resolveSnapinstaWith(ctx, targetURL, proxy, (*http.Client).Do)
+}
+
+func resolveSnapinstaWith(ctx context.Context, targetURL, proxy string, do func(*http.Client, *http.Request) (*http.Response, error)) ResolveResult {
+	info := ClassifyTarget(targetURL)
 	endpoints := []string{
 		"https://snapinsta.com.br/api/download.php",
 		"https://base44.app/api/apps/6a5d6264bd9a67071621e0cb/functions/visolixDownload",
@@ -380,7 +385,7 @@ func resolveSnapinsta(ctx context.Context, targetURL, proxy string) ResolveResul
 			req.Header.Set("Origin", "https://snapinsta.com.br")
 			req.Header.Set("Referer", "https://snapinsta.com.br/")
 
-			resp, err := client.Do(req)
+			resp, err := do(client, req)
 			if err != nil {
 				errs = append(errs, fmt.Sprintf("%s (%s): %v", endpoint, att.mode, err))
 				continue
@@ -420,6 +425,10 @@ func resolveSnapinsta(ctx context.Context, targetURL, proxy string) ResolveResul
 				continue
 			}
 			if len(payload.Media) == 0 {
+				if info.Kind == KindStoryFull {
+					errs = append(errs, "snapinsta returned unverified empty story list")
+					continue
+				}
 				return ResolveResult{Source: SourceSnapinsta, Status: "empty", Mode: att.mode, Error: "snapinsta returned 0 media items"}
 			}
 			var items []MediaItem
@@ -445,9 +454,18 @@ func resolveSnapinsta(ctx context.Context, targetURL, proxy string) ResolveResul
 				})
 			}
 			out := completeResolverItems(SourceSnapinsta, att.mode, items, len(payload.Media))
-			if info := ClassifyTarget(targetURL); info.Kind == KindStoryFull || info.Kind == KindStoryItem {
+			if info.Kind == KindStoryFull || info.Kind == KindStoryItem {
 				out.StoryScope = StoryScopeStory
 				out.Username = info.Username
+			}
+			// An HTTP success may still be unusable for discovery. Try the
+			// other endpoint before giving up on this provider.
+			if info.Kind == KindStoryFull {
+				checked := prepareResolvedResult(info, out)
+				if checked.Status != "ok" {
+					errs = append(errs, checked.Error)
+					continue
+				}
 			}
 			return out
 		}

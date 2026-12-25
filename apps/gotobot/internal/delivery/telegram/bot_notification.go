@@ -136,29 +136,65 @@ func editBotNotification(ctx context.Context, client *http.Client, token string,
 }
 
 func botNotificationHTML(text string) (string, string) {
-	if !strings.Contains(text, "<code>") {
+	if !strings.Contains(text, "<code>") && !strings.Contains(text, "<a href=\"") &&
+		!strings.Contains(text, "<blockquote") {
 		return text, ""
 	}
 	var out strings.Builder
-	rest := text
-	for {
-		start := strings.Index(rest, "<code>")
-		if start < 0 {
-			out.WriteString(escapeBotHTML(rest))
-			break
-		}
-		out.WriteString(escapeBotHTML(rest[:start]))
-		rest = rest[start+len("<code>"):]
-		end := strings.Index(rest, "</code>")
-		if end < 0 {
+	i := 0
+	for i < len(text) {
+		rest := text[i:]
+		switch {
+		case strings.HasPrefix(rest, "<code>"):
 			out.WriteString("<code>")
-			out.WriteString(escapeBotHTML(rest))
-			break
+			i += len("<code>")
+		case strings.HasPrefix(rest, "</code>"):
+			out.WriteString("</code>")
+			i += len("</code>")
+		case strings.HasPrefix(rest, "<blockquote expandable>"):
+			out.WriteString("<blockquote expandable>")
+			i += len("<blockquote expandable>")
+		case strings.HasPrefix(rest, "<blockquote>"):
+			out.WriteString("<blockquote>")
+			i += len("<blockquote>")
+		case strings.HasPrefix(rest, "</blockquote>"):
+			out.WriteString("</blockquote>")
+			i += len("</blockquote>")
+		case strings.HasPrefix(rest, `<a href="`):
+			const prefix = `<a href="`
+			afterPrefix := rest[len(prefix):]
+			endQuote := strings.IndexByte(afterPrefix, '"')
+			if endQuote >= 0 && strings.HasPrefix(afterPrefix[endQuote:], `">`) {
+				rawHref := afterPrefix[:endQuote]
+				lowerHref := strings.ToLower(strings.TrimSpace(rawHref))
+				if !strings.ContainsAny(rawHref, "<>") &&
+					(strings.HasPrefix(lowerHref, "https://") || strings.HasPrefix(lowerHref, "http://")) {
+					out.WriteString(`<a href="`)
+					out.WriteString(normalizeBotHTMLHrefAmp(rawHref))
+					out.WriteString(`">`)
+					i += len(prefix) + endQuote + len(`">`)
+					continue
+				}
+			}
+			out.WriteString("&lt;")
+			i++
+		case strings.HasPrefix(rest, "</a>"):
+			out.WriteString("</a>")
+			i += len("</a>")
+		default:
+			ch := text[i]
+			switch ch {
+			case '&':
+				out.WriteString("&amp;")
+			case '<':
+				out.WriteString("&lt;")
+			case '>':
+				out.WriteString("&gt;")
+			default:
+				out.WriteByte(ch)
+			}
+			i++
 		}
-		out.WriteString("<code>")
-		out.WriteString(escapeBotHTML(rest[:end]))
-		out.WriteString("</code>")
-		rest = rest[end+len("</code>"):]
 	}
 	return out.String(), "HTML"
 }
@@ -172,6 +208,60 @@ func escapeBotHTML(value string) string {
 
 func escapeBotHTMLAttr(value string) string {
 	return strings.ReplaceAll(escapeBotHTML(value), `"`, "&quot;")
+}
+
+// normalizeBotHTMLHrefAmp escapes bare '&' characters in an href attribute
+// value without double-escaping existing HTML entities such as &amp; or &quot;.
+func normalizeBotHTMLHrefAmp(rawHref string) string {
+	if !strings.ContainsRune(rawHref, '&') {
+		return rawHref
+	}
+	var b strings.Builder
+	b.Grow(len(rawHref))
+	for i := 0; i < len(rawHref); i++ {
+		if rawHref[i] != '&' {
+			b.WriteByte(rawHref[i])
+			continue
+		}
+		if hasBotHTMLEntityPrefix(rawHref[i:]) {
+			b.WriteByte('&')
+			continue
+		}
+		b.WriteString("&amp;")
+	}
+	return b.String()
+}
+
+func hasBotHTMLEntityPrefix(s string) bool {
+	for _, ent := range []string{"&amp;", "&lt;", "&gt;", "&quot;", "&apos;"} {
+		if strings.HasPrefix(s, ent) {
+			return true
+		}
+	}
+	if strings.HasPrefix(s, "&#") {
+		if semi := strings.IndexByte(s, ';'); semi > 2 && semi <= 10 {
+			body := s[2:semi]
+			if strings.HasPrefix(body, "x") || strings.HasPrefix(body, "X") {
+				body = body[1:]
+				if len(body) > 0 {
+					for _, c := range body {
+						if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+							return false
+						}
+					}
+					return true
+				}
+			} else {
+				for _, c := range body {
+					if c < '0' || c > '9' {
+						return false
+					}
+				}
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // archiveCardChatID resolves a Bot API chat_id for the requesting Telegram
