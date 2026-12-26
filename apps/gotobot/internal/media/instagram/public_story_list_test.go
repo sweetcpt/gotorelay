@@ -145,3 +145,13 @@ func TestListPublicStoriesDoesNotAdvanceOnInvalidResults(t *testing.T) {
 		t.Fatal("incomplete provider response accepted")
 	}
 }
+
+func TestListPublicStoriesRejectsWrongOwnerEmpty(t *testing.T) {
+	c := NewClient("", 0)
+	c.ResolveSource = func(_ context.Context, _, _, _ string) ResolveResult {
+		return ResolveResult{Status: "empty", VerifiedEmpty: true, Username: "@other"}
+	}
+	if _, err := c.ListPublicStories(t.Context(), "demo", 4); err == nil {
+		t.Fatal("accepted another account's empty Story list")
+	}
+}

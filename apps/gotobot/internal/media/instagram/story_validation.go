@@ -63,7 +63,7 @@ func enrichResolvedItems(res *ResolveResult) {
 // post/profile media can never be delivered for a Story target.
 func prepareResolvedResult(info TargetInfo, res ResolveResult) ResolveResult {
 	enrichResolvedItems(&res)
-	if res.Status == "ok" && (info.Kind == KindStoryFull || info.Kind == KindStoryItem) {
+	if (res.Status == "ok" || (res.Status == "empty" && res.VerifiedEmpty)) && (info.Kind == KindStoryFull || info.Kind == KindStoryItem) {
 		if target := strings.TrimPrefix(strings.TrimSpace(info.Username), "@"); target != "" {
 			if owner := strings.TrimPrefix(strings.TrimSpace(res.Username), "@"); owner != "" && !strings.EqualFold(owner, target) {
 				return ResolveResult{
