@@ -159,3 +159,53 @@ func TestReplayCacheStorePreservesPublishedAtWhenSameKeyUpdateIsUndated(t *testi
 		t.Fatalf("published timestamp was overwritten: got %s, want %s", entries[0].Post.PublishedAt, published)
 	}
 }
+
+func TestReplayCacheListMarksCleanedMediaMissingWithoutFailingRoom(t *testing.T) {
+	mediaRoot := t.TempDir()
+	cache, err := NewReplayCacheStore(filepath.Join(t.TempDir(), "replay-cache.json"), mediaRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldFile := filepath.Join(mediaRoot, "old.jpg")
+	newFile := filepath.Join(mediaRoot, "new.jpg")
+	if err := os.WriteFile(oldFile, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(newFile, []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Date(2026, 8, 18, 10, 0, 0, 0, time.UTC)
+	oldPost := CollectedPost{
+		Source:      SourceIdentity{Platform: "joylink", Account: "46", ContentID: "1"},
+		PublishedAt: t0,
+		Media:       []MediaCandidate{{ID: "m1", Type: "image"}},
+	}
+	newPost := CollectedPost{
+		Source:      SourceIdentity{Platform: "joylink", Account: "46", ContentID: "2"},
+		PublishedAt: t0.Add(time.Minute),
+		Media:       []MediaCandidate{{ID: "m2", Type: "image"}},
+	}
+	if err := cache.Store(oldPost, []string{oldFile}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cache.Store(newPost, []string{newFile}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(oldFile); err != nil {
+		t.Fatal(err)
+	}
+
+	entries, err := cache.List("joylink", "46")
+	if err != nil {
+		t.Fatalf("List failed after retention cleanup: %v", err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("entries = %d, want 2", len(entries))
+	}
+	if !entries[0].MediaMissing || len(entries[0].MediaPaths) != 0 {
+		t.Fatalf("cleaned post = %+v, want MediaMissing=true and empty MediaPaths", entries[0])
+	}
+	if entries[1].MediaMissing || len(entries[1].MediaPaths) != 1 {
+		t.Fatalf("intact post = %+v, want MediaMissing=false and 1 media path", entries[1])
+	}
+}

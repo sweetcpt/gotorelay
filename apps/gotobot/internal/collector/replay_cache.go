@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"gotobot/internal/media"
-	"gotobot/internal/store/state"
 	storepkg "gotobot/internal/store"
+	"gotobot/internal/store/state"
 )
 
 // ReplayCachedPost is a cached source record together with the verified local
@@ -23,7 +23,14 @@ import (
 type ReplayCachedPost struct {
 	Post       CollectedPost `json:"post"`
 	MediaPaths []string      `json:"-"`
+	// MediaMissing reports that retention cleanup already removed at least one
+	// cached original. Such an entry carries no media paths and must not be
+	// delivered; it no longer prevents the rest of the history from loading.
+	MediaMissing bool `json:"-"`
 }
+
+// ErrReplayMediaMissing marks a cached original removed by retention cleanup.
+var ErrReplayMediaMissing = errors.New("cached original media is missing")
 
 // ReplayCacheRoom is the safe cache inventory exposed to the control plane.
 // It never contains message text, paths, media URLs, or credentials.
@@ -367,15 +374,7 @@ func (s *ReplayCacheStore) List(sourceKey, roomID string) ([]ReplayCachedPost, e
 			}
 			return left.Before(right)
 		})
-		entries := make([]ReplayCachedPost, 0, len(posts))
-		for _, post := range posts {
-			paths, err := s.mediaPaths(post)
-			if err != nil {
-				return nil, err
-			}
-			entries = append(entries, ReplayCachedPost{Post: post, MediaPaths: paths})
-		}
-		return entries, nil
+		return s.replayEntries(posts)
 	}
 	s.mu.RLock()
 	posts := make([]CollectedPost, 0)
@@ -402,9 +401,19 @@ func (s *ReplayCacheStore) List(sourceKey, roomID string) ([]ReplayCachedPost, e
 		}
 		return left.Before(right)
 	})
+	return s.replayEntries(posts)
+}
+
+// replayEntries resolves cached media for every post. A cleaned-up original
+// only marks its own entry; invalid or escaping paths still fail the listing.
+func (s *ReplayCacheStore) replayEntries(posts []CollectedPost) ([]ReplayCachedPost, error) {
 	entries := make([]ReplayCachedPost, 0, len(posts))
 	for _, post := range posts {
 		paths, err := s.mediaPaths(post)
+		if errors.Is(err, ErrReplayMediaMissing) {
+			entries = append(entries, ReplayCachedPost{Post: post, MediaMissing: true})
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -484,16 +493,22 @@ func (s *ReplayCacheStore) managedExistingPath(path string) (string, error) {
 		return "", fmt.Errorf("resolve managed media root: %w", err)
 	}
 	resolvedPath, err := filepath.EvalSymlinks(filepath.Clean(path))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", ErrReplayMediaMissing
+	}
 	if err != nil {
-		return "", errors.New("cached original media is missing")
+		return "", errors.New("cached original media is unreadable")
 	}
 	relative, err := filepath.Rel(resolvedRoot, resolvedPath)
 	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) || filepath.IsAbs(relative) {
 		return "", errors.New("cached media escaped managed cache")
 	}
 	info, err := os.Lstat(resolvedPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", ErrReplayMediaMissing
+	}
 	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return "", errors.New("cached original media is missing")
+		return "", errors.New("cached original media is not a regular file")
 	}
 	return resolvedPath, nil
 }
