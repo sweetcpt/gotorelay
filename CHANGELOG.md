@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.3.4 (2026-12-26)
+
+- 修复保留策略清理历史缓存原图后导致 `ReplayCacheStore.List` 整房失败并阻断 QQ LINK 轮询（`QQ cache read failed`）的问题；已清理原图的旧帖标记为 `MediaMissing` 并跳过投递，不伪造已送达状态，也不再拖垮整房与后续新内容。
+- 优化 Instagram 公开 Story 接口每日限流（HTTP 429 无 `Retry-After` 但响应体表明当日配额耗尽）的冷却时长至 6 小时，避免每 15 分钟重复撞限，同时保留备用接口即时回退。
+
 ## v0.3.3 (2026-12-26)
 
 - 修复 Go 录制与 SHOWROOM 房间目录共存时的启动失败，恢复看板投影，并兼容上传器的回执位置与 Unix 秒时间戳。

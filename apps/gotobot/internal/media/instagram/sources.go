@@ -373,12 +373,14 @@ func (c *storyCooldowns) blocked(endpoint string, now time.Time) bool {
 	return now.Before(c.until[endpoint])
 }
 
-func (c *storyCooldowns) pause(endpoint, header string, now time.Time) {
+func (c *storyCooldowns) pause(endpoint, header string, body []byte, now time.Time) {
 	until := now.Add(15 * time.Minute)
 	if seconds, err := strconv.ParseUint(strings.TrimSpace(header), 10, 32); err == nil && seconds > 0 {
 		until = now.Add(time.Duration(seconds) * time.Second)
 	} else if date, err := http.ParseTime(header); err == nil && date.After(now) {
 		until = date
+	} else if isDailyQuotaBody(body) {
+		until = now.Add(6 * time.Hour)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -388,6 +390,19 @@ func (c *storyCooldowns) pause(endpoint, header string, now time.Time) {
 	if until.After(c.until[endpoint]) {
 		c.until[endpoint] = until
 	}
+}
+
+func isDailyQuotaBody(body []byte) bool {
+	if len(body) == 0 {
+		return false
+	}
+	text := strings.ToLower(string(body))
+	for _, needle := range []string{"por hoje", "volte amanh", "daily limit", "per day"} {
+		if strings.Contains(text, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *storyCooldowns) resolve(ctx context.Context, targetURL, proxy string, do func(*http.Client, *http.Request) (*http.Response, error)) ResolveResult {
@@ -427,8 +442,9 @@ func (c *storyCooldowns) resolve(ctx context.Context, targetURL, proxy string, d
 				continue
 			}
 			if info.Kind == KindStoryFull && resp.StatusCode == http.StatusTooManyRequests {
+				limitBody, _ := readBounded(resp.Body)
 				_ = resp.Body.Close()
-				c.pause(endpoint, resp.Header.Get("Retry-After"), time.Now())
+				c.pause(endpoint, resp.Header.Get("Retry-After"), limitBody, time.Now())
 				limited = true
 				break
 			}

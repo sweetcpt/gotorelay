@@ -90,6 +90,7 @@ type Runtime struct {
 	now               func() time.Time
 	permissionKnown   bool
 	permissionAllowed bool
+	mediaMissing      int
 }
 
 func New(cfg Config, path string, history History, sender Sender) (*Runtime, error) {
@@ -221,6 +222,7 @@ func (r *Runtime) Tick(ctx context.Context) error {
 			}
 		}
 	}
+	missing := 0
 	for platform, rooms := range r.cfg.Rooms {
 		for _, room := range rooms {
 			posts, err := r.history.List(platform, room)
@@ -260,6 +262,13 @@ func (r *Runtime) Tick(ctx context.Context) error {
 				if _, ok := r.state.Entries[key]; ok {
 					continue
 				}
+				// Retention already removed this post's originals. It cannot be
+				// sent faithfully, so leave it unqueued (never marked delivered)
+				// instead of stalling every room in the group.
+				if p.MediaMissing {
+					missing++
+					continue
+				}
 				ops, err := plan(p)
 				if err != nil {
 					return err
@@ -267,6 +276,12 @@ func (r *Runtime) Tick(ctx context.Context) error {
 				r.state.Entries[key] = &Entry{Key: key, At: p.Post.PublishedAt, Operations: ops}
 			}
 		}
+	}
+	if missing != r.mediaMissing {
+		if missing > 0 {
+			log.Printf("QQ LINK: %d new cached posts skipped; original media already cleaned", missing)
+		}
+		r.mediaMissing = missing
 	}
 	if err := r.save(); err != nil {
 		return err

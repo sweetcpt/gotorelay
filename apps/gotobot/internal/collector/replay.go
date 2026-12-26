@@ -303,6 +303,10 @@ func (c *ReplayCoordinator) run(ctx context.Context, id string, target tasks.Tar
 					err = ErrReplayMissingPublishedTimestamp
 					break
 				}
+				if entry.MediaMissing {
+					err = ErrReplayMediaMissing
+					break
+				}
 				if err = c.markDelivering(id); err != nil {
 					break
 				}

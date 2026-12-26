@@ -303,3 +303,25 @@ func TestSourceHeadBaselineAllowsDelayedNewPosts(t *testing.T) {
 		t.Fatalf("delayed new source ID lost or history sent: %d", len(s.calls))
 	}
 }
+
+func TestCleanedHistoricalMediaDoesNotStallQQDelivery(t *testing.T) {
+	now := time.Now().UTC()
+	cleaned := post(now.Add(time.Second), "101")
+	cleaned.Post.Media = []collectors.MediaCandidate{{ID: "m1", Type: "image"}}
+	cleaned.MediaMissing = true
+	intact := post(now.Add(2*time.Second), "102")
+
+	c := &cacheStub{entries: []collectors.ReplayCachedPost{cleaned, intact}}
+	s := &senderStub{}
+	r := runtimeFor(t, c, s)
+	r.now = func() time.Time { return now }
+	if err := r.Tick(context.Background()); err != nil {
+		t.Fatalf("Tick failed with cleaned media entry: %v", err)
+	}
+	if len(s.calls) != 1 {
+		t.Fatalf("sent %d operations, want 1 intact post", len(s.calls))
+	}
+	if _, queued := r.state.Entries[cleaned.Post.ExternalKey()]; queued {
+		t.Fatal("cleaned media post must not be marked queued or delivered")
+	}
+}
