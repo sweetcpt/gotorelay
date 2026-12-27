@@ -2,8 +2,8 @@
 
 ## v0.3.7 (2026-12-27)
 
-- 统一更新 Go 网络依赖、MCP SDK、OAuth 网关和 CI 工具，合并重复的依赖升级。
-- 同步 Python 媒体工具版本检查和依赖清单，保留旧版 SHOWROOM 上传器验证过的 biliup 版本。
+- 统一更新 Go 网络依赖（`x/crypto`、`x/net`、`x/sys`、`x/term`、`coder/websocket`）、OAuth Provider（`1.5.0`）、CI Actions（`setup-go`、`setup-node`）和兼容的 Python 依赖（`PyYAML 6.0.5`、`pytz 2026.6`、`urllib3 2.8.1`、`yt-dlp 2026.12.12`）。
+- 同步 `scoped_media_guest.py` 的 `yt-dlp` 运行时版本校验，并保留以下经 CI 验证不兼容或风险过高的既有版本：`biliup 1.2.1`（旧版 SHOWROOM 上传器）、`gallery-dl 1.32.3`（1.32.22 破坏 Instagram 快拍提取测试）、`go-sdk 1.8.0`（1.9.1 改变错误状态下的结构化输出契约）、`miniflare 4.20260730.0` 与 `wrangler 4.168.0`（Miniflare 5 破坏现有构造器测试 API）。
 
 ## v0.3.6 (2026-12-27)
 
