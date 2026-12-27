@@ -132,3 +132,22 @@ func TestOpenListPlaybackTargetNoCrossRemoteFallback(t *testing.T) {
 		t.Fatalf("expected teldrive to match openlist-tgdrive, got ok=%t id=%q", ok, got.ID)
 	}
 }
+
+func TestOpenListPublicBaseURLRejectsLoopback(t *testing.T) {
+	for _, bad := range []string{"http://127.0.0.1:5244", "http://localhost:5244", "http://0.0.0.0:5244", "http://[::1]:5244", "http://sub.localhost:5244"} {
+		target := OpenListTargetConfig{BaseURL: bad}
+		if got := publicBaseURL(target); got != "" {
+			t.Fatalf("expected empty for %q, got %q", bad, got)
+		}
+		if got := openListWebURL(target, "/a.mp4"); got != "" {
+			t.Fatalf("expected empty web for %q, got %q", bad, got)
+		}
+		if got := openListDirectURL(target, "/a.mp4", "sig"); got != "" {
+			t.Fatalf("expected empty direct for %q, got %q", bad, got)
+		}
+	}
+	target := OpenListTargetConfig{BaseURL: "http://127.0.0.1:5244", PublicBaseURL: "https://alist.example.com/"}
+	if got := openListWebURL(target, "/Archive/a b.mp4"); got != "https://alist.example.com/Archive/a%20b.mp4" {
+		t.Fatalf("unexpected web url: %q", got)
+	}
+}
