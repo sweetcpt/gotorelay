@@ -46,6 +46,7 @@ type Client struct {
 	sender               *message.Sender
 	api                  *tg.Client
 	peerCache            PeerCache
+	selfID               atomic.Int64
 	peerAccountID        string
 	peerAccountBot       bool
 	runtimePeerCache     PeerCache
@@ -165,8 +166,13 @@ func (c *Client) Run(ctx context.Context) error {
 
 		// Bind persisted access hashes to the authenticated identity, not
 		// a config filename, token, or an unauthenticated session hint.
+		self, selfErr := client.Self(ctx)
+		if selfErr == nil && self != nil {
+			c.selfID.Store(self.ID)
+			defer c.selfID.Store(0)
+		}
 		if c.runtimePeerCache != nil {
-			self, err := client.Self(ctx)
+			err := selfErr
 			if err != nil {
 				return fmt.Errorf("resolve authenticated Telegram account: %w", err)
 			}
@@ -866,6 +872,10 @@ func (c *Client) SendExternalURL(ctx context.Context, target tasks.Target, url s
 	return ClassifyPublishError(err)
 }
 
+func shouldIgnoreIncomingMessage(msg *tg.Message, from tasks.Target, selfID int64) bool {
+	return msg == nil || msg.Out || (selfID > 0 && from.ID == selfID)
+}
+
 func (c *Client) handleNewMessage(ctx context.Context, entities tg.Entities, update *tg.UpdateNewMessage) error {
 	msg, ok := update.Message.(*tg.Message)
 	if !ok {
@@ -873,6 +883,9 @@ func (c *Client) handleNewMessage(ctx context.Context, entities tg.Entities, upd
 	}
 
 	from := targetFromMessageSender(entities, msg)
+	if shouldIgnoreIncomingMessage(msg, from, c.selfID.Load()) {
+		return nil
+	}
 	incoming := IncomingMessage{
 		ID:   msg.ID,
 		Text: strings.TrimSpace(msg.Message),
