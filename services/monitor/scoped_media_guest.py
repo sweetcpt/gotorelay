@@ -21,7 +21,7 @@ import tarfile
 import tempfile
 import threading
 
-VERSIONS = {"gallery-dl": "1.32.3", "yt-dlp": "2026.10.26"}
+VERSIONS = {"gallery-dl": "1.32.3", "yt-dlp": "2026.12.12"}
 MAX_FILES = 32
 FORMAT = {".jpg", ".jpeg", ".png", ".mp4"}
 

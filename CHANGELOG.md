@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.3.7 (2026-12-27)
+
+- 统一更新 Go 网络依赖（`x/crypto`、`x/net`、`x/sys`、`x/term`、`coder/websocket`）、OAuth Provider（`1.5.0`）、CI Actions（`setup-go`、`setup-node`）和兼容的 Python 依赖（`PyYAML 6.0.5`、`pytz 2026.6`、`urllib3 2.8.1`、`yt-dlp 2026.12.12`）。
+- 同步 `scoped_media_guest.py` 的 `yt-dlp` 运行时版本校验，并保留以下经 CI 验证不兼容或风险过高的既有版本：`biliup 1.2.1`（旧版 SHOWROOM 上传器）、`gallery-dl 1.32.3`（1.32.22 破坏 Instagram 快拍提取测试）、`go-sdk 1.8.0`（1.9.1 改变错误状态下的结构化输出契约）、`miniflare 4.20260730.0` 与 `wrangler 4.168.0`（Miniflare 5 破坏现有构造器测试 API）。
+
 ## v0.3.6 (2026-12-27)
 
 - 录制异常退出时检查保留文件的音视频流、记录文件大小与脱敏原因，并在下一次 SHOWROOM 轮询复核直播状态。中断文件仍需核对后才能交付。
