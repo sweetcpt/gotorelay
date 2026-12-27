@@ -116,7 +116,7 @@ func capturePath(r media.CompletedRecording) string {
 }
 
 func (s *Store) InterruptRecording(ctx context.Context, r media.CompletedRecording) error {
-	_, err := s.write.ExecContext(ctx, `UPDATE recording_sessions SET state='interrupted' WHERE site=? AND account=? AND content_id=? AND file_path=? AND state='capturing'`, r.Site, r.Account, r.ContentID, capturePath(r))
+	_, err := s.write.ExecContext(ctx, `UPDATE recording_sessions SET state='interrupted',file_size=? WHERE site=? AND account=? AND content_id=? AND file_path=? AND state='capturing'`, r.Size, r.Site, r.Account, r.ContentID, capturePath(r))
 	return err
 }
 

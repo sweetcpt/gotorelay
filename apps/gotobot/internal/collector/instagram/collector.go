@@ -156,6 +156,10 @@ func (l combinedLister) List(ctx context.Context, targetURL string, limit int) (
 		if errors.Is(err, socialfeed.ErrInstagramDiscoveryAlreadyClaimed) {
 			return nil, socialfeed.ErrInstagramDiscoveryAlreadyClaimed
 		}
+		var lookup *instagrammedia.StoryLookupError
+		if errors.As(err, &lookup) {
+			return nil, &collectors.CollectorError{Detail: lookup.Error(), Err: lookup}
+		}
 		var classified *collectors.CollectorError
 		if errors.As(err, &classified) {
 			switch classified.StatusCode {

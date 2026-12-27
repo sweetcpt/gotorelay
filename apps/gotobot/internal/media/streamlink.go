@@ -231,14 +231,15 @@ func (r StreamlinkRecorder) Record(ctx context.Context, req StreamlinkRequest) (
 	if runner == nil {
 		runner = processrun.RunWithOptions
 	}
+	var output processrun.Result
 	var runErr error
 	if r.hasExecutable() {
-		_, runErr = runner(commandCtx, processrun.Options{
+		output, runErr = runner(commandCtx, processrun.Options{
 			ResourceWeight: streamlinkWeight, MaxStdoutBytes: 4 * 1024, MaxStderrBytes: 32 * 1024,
 		}, r.Executable, append([]string{"--output", path}, args...)...)
 	} else if ytdlp := strings.TrimSpace(r.YTDLPPath); ytdlp != "" {
 		ytArgs := []string{"--ignore-config", "--no-warnings", "--no-playlist", "--hls-use-mpegts", "-f", "best", "-o", path, "--", strings.TrimSpace(req.URL)}
-		_, runErr = runner(commandCtx, processrun.Options{
+		output, runErr = runner(commandCtx, processrun.Options{
 			ResourceWeight: streamlinkWeight, MaxStdoutBytes: 4 * 1024, MaxStderrBytes: 32 * 1024,
 		}, ytdlp, ytArgs...)
 	} else {
@@ -272,6 +273,15 @@ func (r StreamlinkRecorder) Record(ctx context.Context, req StreamlinkRequest) (
 		return result, commandCause
 	}
 	if runErr != nil {
+		if output.ExitCode > 0 {
+			reason := captureExitReason(output.Stderr + " " + output.Stdout)
+			media := "absent"
+			if fi, statErr := os.Lstat(path); statErr == nil && fi.Mode().IsRegular() && fi.Size() > 0 {
+				result.Size = fi.Size()
+				media = probePartialCapture(ctx, runner, path)
+			}
+			return result, fmt.Errorf("%w: exit=%d reason=%s media=%s bytes=%d; review required", ErrCaptureInterrupted, output.ExitCode, reason, media, result.Size)
+		}
 		return result, fmt.Errorf("streamlink recording failed: %w", runErr)
 	}
 	if err := checkDisk(dir, probe, reserve); err != nil {
@@ -291,6 +301,55 @@ func (r StreamlinkRecorder) Record(ctx context.Context, req StreamlinkRequest) (
 		}
 	}
 	return result, r.submitRecording(ctx, result)
+}
+
+var ErrCaptureInterrupted = errors.New("recording interrupted")
+
+// Classify bounded tool output without logging private URLs or headers.
+func captureExitReason(raw string) string {
+	s := strings.ToLower(raw)
+	switch {
+	case strings.Contains(s, "timed out"), strings.Contains(s, "timeout"):
+		return "timeout"
+	case strings.Contains(s, "no playable streams"), strings.Contains(s, "no streams found"):
+		return "no_streams"
+	case strings.Contains(s, "no space left"):
+		return "disk_full"
+	case strings.Contains(s, "connection reset"), strings.Contains(s, "broken pipe"):
+		return "connection_lost"
+	case strings.Contains(s, "403 forbidden"):
+		return "denied"
+	}
+	return "unknown"
+}
+
+// Stream presence is evidence for review, never proof of completion.
+func probePartialCapture(ctx context.Context, runner CommandRunner, path string) string {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	res, err := runner(ctx, processrun.Options{ResourceWeight: 10, MaxStdoutBytes: 1024, MaxStderrBytes: 1024}, "ffprobe", "-v", "error", "-protocol_whitelist", "file", "-f", "mpegts", "-show_entries", "stream=codec_type", "-of", "csv=p=0", path)
+	if err != nil {
+		return "unverified"
+	}
+	audio, video := false, false
+	for _, kind := range strings.Fields(res.Stdout) {
+		switch kind {
+		case "audio":
+			audio = true
+		case "video":
+			video = true
+		}
+	}
+	if audio && video {
+		return "audio_video"
+	}
+	if video {
+		return "video_only"
+	}
+	if audio {
+		return "audio_only"
+	}
+	return "unverified"
 }
 
 // ResumeRecording verifies the staged artifact before submitting it again.

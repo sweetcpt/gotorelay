@@ -95,6 +95,34 @@ func (c *Client) orderedSources(info TargetInfo) []string {
 	return base
 }
 
+// StoryLookupError contains only fixed provider names and outcome codes.
+type StoryLookupError struct{ detail string }
+
+func (e *StoryLookupError) Error() string { return "Instagram Story status unconfirmed: " + e.detail }
+
+func storyOutcome(source string, res ResolveResult) string {
+	switch source {
+	case SourceSnapinsta, SourceIndown, SourceSaveclip, SourceInstavideodl:
+	default:
+		source = "other"
+	}
+	s := strings.ToLower(res.Error)
+	reason := "unavailable"
+	switch {
+	case res.Status == "empty":
+		reason = "unconfirmed"
+	case strings.Contains(s, "timeout"), strings.Contains(s, "timed out"), strings.Contains(s, "deadline exceeded"):
+		reason = "timeout"
+	case strings.Contains(s, "different instagram user"):
+		reason = "owner_mismatch"
+	case strings.Contains(s, "post or unverifiable"):
+		reason = "not_story"
+	case strings.Contains(s, "http 403"):
+		reason = "denied"
+	}
+	return source + "=" + reason
+}
+
 // Resolve resolves any supported public Instagram URL (post, reel, carousel,
 // story, highlight, or share link) across the 4 pure-HTTP sources without cookies.
 func (c *Client) Resolve(ctx context.Context, rawURL string) (ResolveResult, error) {
@@ -143,6 +171,12 @@ func (c *Client) Resolve(ctx context.Context, rawURL string) (ResolveResult, err
 		if c.Balancer != nil {
 			c.Balancer.RecordFailure(source)
 		}
+		if info.Kind == KindStoryFull {
+			if len(errs) < 4 {
+				errs = append(errs, storyOutcome(source, res))
+			}
+			continue
+		}
 		errs = append(errs, fmt.Sprintf("%s: %s", source, res.Error))
 	}
 
@@ -151,6 +185,9 @@ func (c *Client) Resolve(ctx context.Context, rawURL string) (ResolveResult, err
 	}
 	if storyLimited {
 		return ResolveResult{}, ErrPublicStoryRateLimited
+	}
+	if info.Kind == KindStoryFull {
+		return ResolveResult{}, &StoryLookupError{detail: strings.Join(errs, ",")}
 	}
 	return ResolveResult{}, fmt.Errorf("all instagram sources failed: %s", strings.Join(errs, "; "))
 }
@@ -211,6 +248,12 @@ func (c *Client) download(ctx context.Context, rawURL, outputDir string, withMet
 		if res.Status != "ok" || len(res.Items) == 0 {
 			if c.Balancer != nil && !(info.Kind == KindStoryFull && res.Status == "empty") {
 				c.Balancer.RecordFailure(source)
+			}
+			if info.Kind == KindStoryFull {
+				if len(errs) < 4 {
+					errs = append(errs, storyOutcome(source, res))
+				}
+				continue
 			}
 			errs = append(errs, fmt.Sprintf("%s: %s", source, res.Error))
 			continue

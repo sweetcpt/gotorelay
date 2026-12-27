@@ -47,6 +47,10 @@ func (c *Client) ListPublicStories(ctx context.Context, username string, limit i
 		if errors.Is(err, ErrPublicStoryRateLimited) {
 			return nil, ErrPublicStoryRateLimited
 		}
+		var lookup *StoryLookupError
+		if errors.As(err, &lookup) {
+			return nil, lookup
+		}
 		return nil, errors.New("third-party public Instagram Story lookup failed")
 	}
 	if result.Status == "empty" && result.VerifiedEmpty {

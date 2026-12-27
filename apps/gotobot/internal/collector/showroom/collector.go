@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -128,6 +129,7 @@ func (c *Collector) Fetch(ctx context.Context, stored collectors.CollectorState)
 		return collectors.FetchResult{}, err
 	}
 	if !online {
+		c.observeAfterExit("")
 		state = liveCursor{}
 		return collectors.FetchResult{Cursor: encodeCursor(state)}, nil
 	}
@@ -140,6 +142,7 @@ func (c *Collector) Fetch(ctx context.Context, stored collectors.CollectorState)
 		hash := sha256.Sum256([]byte(c.roomID + "\x00" + started))
 		liveID = "live-" + hex.EncodeToString(hash[:8])
 	}
+	c.observeAfterExit(liveID)
 	if state.LiveID != "" && state.LiveID != liveID {
 		state.Reminded = false
 	}
@@ -165,6 +168,14 @@ func (c *Collector) Fetch(ctx context.Context, stored collectors.CollectorState)
 	title := stringValue(raw, "title", "room_name", "live_title")
 	post := collectors.CollectedPost{Source: collectors.SourceIdentity{Platform: "showroom", Account: c.roomID, ContentID: liveID}, Kind: "live_start", Text: title, URL: recordURL, PublishedAt: parseTime(stringValue(raw, "started_at", "startedAt", "start_time")), Metadata: map[string]string{"room_id": c.roomID, "live_id": liveID}, DiscoveredAt: time.Now().UTC()}
 	return collectors.FetchResult{Cursor: encodeCursor(state), Posts: []collectors.CollectedPost{post}}, nil
+}
+
+func (c *Collector) observeAfterExit(id string) {
+	if observer, ok := c.recorder.(interface{ observeAfterExit(string, string) string }); ok {
+		if status := observer.observeAfterExit(c.roomID, id); status != "" {
+			log.Printf("Showroom interrupted recording follow-up: %s", status)
+		}
+	}
 }
 
 type liveCursor struct {
