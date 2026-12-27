@@ -183,6 +183,10 @@ func safeCollectorStateError(value string) string {
 	if value == "" {
 		return ""
 	}
+	switch value {
+	case ErrCodeStoryUnconfirmed, "transport_failure", "replay_blocked", "replay_delivery_failed", "cancelled", "http_401", "http_403", "http_429", "http_5xx":
+		return value
+	}
 	if strings.Contains(value, "401") {
 		return "http_401"
 	}

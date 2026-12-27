@@ -236,3 +236,58 @@ func TestFailureCodeTypedStoryUnconfirmed(t *testing.T) {
 		t.Fatalf("shortCollectorError(unconfirmed) = %q, want story unconfirmed summary", got)
 	}
 }
+
+func TestSafeCollectorStateErrorPreservesStoryUnconfirmed(t *testing.T) {
+	for _, code := range []string{ErrCodeStoryUnconfirmed, "transport_failure", "http_429", "http_401", "http_403"} {
+		if got := safeCollectorStateError(code); got != code {
+			t.Fatalf("safeCollectorStateError(%q) = %q", code, got)
+		}
+	}
+	if got := safeCollectorStateError("unexpected raw error"); got != "source_failure" {
+		t.Fatalf("got %q, want source_failure", got)
+	}
+}
+
+func TestRunnerStoryUnconfirmedPreservesFailureCountAndCursor(t *testing.T) {
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	lastOK := now.Add(-48 * time.Hour)
+	store, err := NewStateStore(t.TempDir() + "/state.json")
+	if err != nil {
+		t.Fatalf("NewStateStore: %v", err)
+	}
+	_ = store.Save(CollectorState{
+		SourceKey:       "instagram:test_user",
+		Cursor:          "cur-123",
+		BaselineReady:   true,
+		ConsecutiveFail: 300,
+		LastSuccessAt:   lastOK,
+	})
+	var events []string
+	col := fakeCollector{
+		key: "instagram:test_user",
+		err: &CollectorError{Code: ErrCodeStoryUnconfirmed, Detail: "providers=timeout"},
+	}
+	runner := NewRunner(store, RetryPolicy{BaseDelay: 5 * time.Minute, MaxDelay: time.Hour}, func() time.Time { return now }, col)
+	runner.SetHandler(&recordingHandler{})
+	runner.EventDispatcher = func(_ context.Context, eventType, _ string) error {
+		events = append(events, eventType)
+		return nil
+	}
+	_ = runner.RunOnce(context.Background())
+	st := store.Get("instagram:test_user")
+	if st.ConsecutiveFail != 300 {
+		t.Fatalf("ConsecutiveFail = %d, want 300", st.ConsecutiveFail)
+	}
+	if !st.LastSuccessAt.Equal(lastOK) {
+		t.Fatalf("LastSuccessAt changed: %v", st.LastSuccessAt)
+	}
+	if st.Cursor != "cur-123" {
+		t.Fatalf("Cursor changed: %q", st.Cursor)
+	}
+	if st.LastError != ErrCodeStoryUnconfirmed {
+		t.Fatalf("LastError = %q, want %q", st.LastError, ErrCodeStoryUnconfirmed)
+	}
+	if len(events) != 2 || events[1] != "story.unconfirmed" {
+		t.Fatalf("events = %v, want [fetch.start story.unconfirmed]", events)
+	}
+}
