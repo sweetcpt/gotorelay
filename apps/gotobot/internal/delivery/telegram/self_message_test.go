@@ -2,12 +2,15 @@ package telegram
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/gotd/td/tg"
 
 	"gotobot/internal/scheduler/tasks"
+	"gotobot/internal/security"
+	"gotobot/internal/store/state"
 )
 
 func TestShouldIgnoreIncomingMessage(t *testing.T) {
@@ -35,7 +38,11 @@ func TestShouldIgnoreIncomingMessage(t *testing.T) {
 
 func TestHandleNewMessageIgnoresSelfAndKeepsAuth(t *testing.T) {
 	const botID, unauthID int64 = 777000111, 888000222
-	c := &Client{handler: NewHandler(NewWhitelistStore(""), nil, nil)}
+	whitelist, err := state.NewWhitelistStore(filepath.Join(t.TempDir(), "whitelist.json"), []int64{3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &Client{handler: &Handler{auth: security.New(whitelist)}}
 	c.selfID.Store(botID)
 	entities := tg.Entities{Users: map[int64]*tg.User{
 		botID:    {ID: botID, Bot: true},
