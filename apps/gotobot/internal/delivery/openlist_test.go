@@ -377,3 +377,109 @@ func TestOpenListInterruptedUploadIsUncertainAndNotRetriedInline(t *testing.T) {
 		t.Fatalf("interrupted upload must require reconciliation; got %v", err)
 	}
 }
+
+func TestResolvePlaybackLinksRetryAndDiagnostics(t *testing.T) {
+	t.Run("retries refresh once when object initially missing", func(t *testing.T) {
+		listCalls := 0
+		getCalls := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/fs/list":
+				listCalls++
+				_, _ = w.Write([]byte(`{"code":200,"message":"success","data":{"content":[]}}`))
+			case "/api/fs/get":
+				getCalls++
+				if getCalls == 1 {
+					_, _ = w.Write([]byte(`{"code":404,"message":"object not found"}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"code":200,"message":"success","data":{"name":"clip.mp4","path":"/archive/clip.mp4","size":10,"sign":"abc"}}`))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		u := NewOpenListUploader("", nil, OpenListTargetConfig{
+			ID:            "openlist-tgdrive",
+			BaseURL:       srv.URL,
+			PublicBaseURL: "https://play.example.com",
+			MountPath:     "/archive",
+			Token:         "test-token",
+		})
+		webURL, directURL, err := u.ResolvePlaybackLinks(context.Background(), "teldrive:", "clip.mp4")
+		if err != nil {
+			t.Fatalf("unexpected error after retry: %v", err)
+		}
+		if listCalls != 2 || getCalls != 2 {
+			t.Fatalf("expected 2 list and 2 get calls, got list=%d get=%d", listCalls, getCalls)
+		}
+		if webURL != "https://play.example.com/archive/clip.mp4" || !strings.Contains(directURL, "sign=abc") {
+			t.Fatalf("unexpected links: web=%q direct=%q", webURL, directURL)
+		}
+	})
+
+	t.Run("classifies refresh vs missing_file vs missing_sign", func(t *testing.T) {
+		cases := []struct {
+			name      string
+			listCode  int
+			getBody   string
+			wantStage string
+		}{
+			{
+				name:      "refresh_failure_not_swallowed",
+				listCode:  http.StatusBadGateway,
+				getBody:   `{"code":404,"message":"object not found"}`,
+				wantStage: "refresh",
+			},
+			{
+				name:      "missing_file_after_refresh",
+				listCode:  http.StatusOK,
+				getBody:   `{"code":404,"message":"object not found"}`,
+				wantStage: "missing_file",
+			},
+			{
+				name:      "missing_sign",
+				listCode:  http.StatusOK,
+				getBody:   `{"code":200,"message":"success","data":{"name":"clip.mp4","path":"/archive/clip.mp4","size":10,"sign":""}}`,
+				wantStage: "missing_sign",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Path {
+					case "/api/fs/list":
+						w.WriteHeader(tc.listCode)
+						if tc.listCode == http.StatusOK {
+							_, _ = w.Write([]byte(`{"code":200,"message":"success","data":{"content":[]}}`))
+						} else {
+							_, _ = w.Write([]byte(`{"code":502,"message":"bad gateway"}`))
+						}
+					case "/api/fs/get":
+						_, _ = w.Write([]byte(tc.getBody))
+					default:
+						http.NotFound(w, r)
+					}
+				}))
+				defer srv.Close()
+
+				u := NewOpenListUploader("", nil, OpenListTargetConfig{
+					ID:            "openlist-tgdrive",
+					BaseURL:       srv.URL,
+					PublicBaseURL: "https://play.example.com",
+					MountPath:     "/archive",
+					Token:         "test-token",
+				})
+				_, directURL, err := u.ResolvePlaybackLinks(context.Background(), "teldrive:", "clip.mp4")
+				var pbErr *PlaybackLinkError
+				if !errors.As(err, &pbErr) || pbErr.Stage != tc.wantStage {
+					t.Fatalf("err = %v, want PlaybackLinkError stage %q", err, tc.wantStage)
+				}
+				if directURL != "" {
+					t.Fatalf("expected empty directURL, got %q", directURL)
+				}
+			})
+		}
+	})
+}

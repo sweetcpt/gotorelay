@@ -936,6 +936,42 @@ func openListDirectURL(target OpenListTargetConfig, remotePath, sign string) str
 // entry and signed /d/ direct playback URL using the configured OpenList target
 // credentials. It prefers the "openlist-tgdrive" target when present and falls
 // back to the first configured target.
+// PlaybackLinkError classifies ResolvePlaybackLinks failures without swallowing
+// refresh errors or mixing lookup vs missing-object diagnostics.
+type PlaybackLinkError struct {
+	Stage   string // "refresh", "get", "missing_file", "missing_sign"
+	Dir     string
+	File    string
+	Err     error
+}
+
+func (e *PlaybackLinkError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.Err != nil {
+		return fmt.Sprintf("openlist playback %s failed for %s: %v", e.Stage, e.File, e.Err)
+	}
+	return fmt.Sprintf("openlist playback %s for %s", e.Stage, e.File)
+}
+
+func (e *PlaybackLinkError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
+func (u *OpenListUploader) refreshPlaybackDir(ctx context.Context, target OpenListTargetConfig, token, openListDir string) error {
+	_, err := u.callJSON(ctx, target, token, "/api/fs/list", map[string]any{
+		"path":     openListDir,
+		"refresh":  true,
+		"page":     1,
+		"per_page": 1,
+	}, nil)
+	return err
+}
+
 func (u *OpenListUploader) ResolvePlaybackLinks(ctx context.Context, remoteDest, filename string) (string, string, error) {
 	if u == nil {
 		return "", "", errors.New("openlist uploader is not configured")
@@ -961,19 +997,36 @@ func (u *OpenListUploader) ResolvePlaybackLinks(ctx context.Context, remoteDest,
 	remotePath := remoteDestPath(remoteDest)
 	openListDir := joinOpenListPOSIX(target.MountPath, remotePath)
 	filePath := joinOpenListPOSIX(openListDir, filename)
-	_, _ = u.callJSON(ctx, target, token, "/api/fs/list", map[string]any{
-		"path":     openListDir,
-		"refresh":  true,
-		"page":     1,
-		"per_page": 1,
-	}, nil)
 	webURL := openListWebURL(target, filePath)
+
+	refreshErr := u.refreshPlaybackDir(ctx, target, token, openListDir)
 	data, found, err := u.fsGet(ctx, target, token, filePath)
 	if err != nil {
-		return webURL, "", err
+		if refreshErr != nil {
+			return webURL, "", &PlaybackLinkError{Stage: "refresh", Dir: openListDir, File: filename, Err: fmt.Errorf("%w (lookup: %v)", refreshErr, err)}
+		}
+		return webURL, "", &PlaybackLinkError{Stage: "get", Dir: openListDir, File: filename, Err: err}
 	}
-	if !found || strings.TrimSpace(data.Sign) == "" {
-		return webURL, "", nil
+	if !found {
+		// Retry refresh once when the newly uploaded object is not yet visible.
+		if retryRefreshErr := u.refreshPlaybackDir(ctx, target, token, openListDir); retryRefreshErr != nil {
+			refreshErr = retryRefreshErr
+		} else {
+			refreshErr = nil
+		}
+		data, found, err = u.fsGet(ctx, target, token, filePath)
+		if err != nil {
+			return webURL, "", &PlaybackLinkError{Stage: "get", Dir: openListDir, File: filename, Err: err}
+		}
+		if !found {
+			if refreshErr != nil {
+				return webURL, "", &PlaybackLinkError{Stage: "refresh", Dir: openListDir, File: filename, Err: refreshErr}
+			}
+			return webURL, "", &PlaybackLinkError{Stage: "missing_file", Dir: openListDir, File: filename}
+		}
+	}
+	if strings.TrimSpace(data.Sign) == "" {
+		return webURL, "", &PlaybackLinkError{Stage: "missing_sign", Dir: openListDir, File: filename}
 	}
 	return webURL, openListDirectURL(target, filePath, data.Sign), nil
 }

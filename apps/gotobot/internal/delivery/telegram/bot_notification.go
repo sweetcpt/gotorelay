@@ -368,10 +368,8 @@ func ArchiveCardFromDelivery(task tasks.Task, delivery tasks.Delivery) ArchiveCa
 		}
 	} else {
 		if webURL != "" {
-			b.WriteString("目录入口：<a href=\"" + escapeBotHTMLAttr(webURL) + "\">OpenList 网页</a>\n")
-			plain.WriteString("目录入口：")
-			plain.WriteString(webURL)
-			plain.WriteString("\n")
+			b.WriteString(fmt.Sprintf("目录入口：<a href=\"%s\">OpenList 网页</a>（共 %d 个文件）\n", escapeBotHTMLAttr(webURL), len(delivery.OpenListFiles)))
+			plain.WriteString(fmt.Sprintf("目录入口：%s（共 %d 个文件）\n", webURL, len(delivery.OpenListFiles)))
 		}
 		b.WriteString("<blockquote expandable>")
 		for _, file := range delivery.OpenListFiles {

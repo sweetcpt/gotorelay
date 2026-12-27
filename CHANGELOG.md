@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.3.10 (2026-12-27)
+
+- 修复 `hlsdlDirSize` 对硬链接/符号链接的重复或无效体积统计，仅统计常规文件并按 `os.SameFile` 去重，补充单测。
+- 拆分 `OpenListUploader.ResolvePlaybackLinks` 的目录刷新重试与错误分类（新增 `PlaybackLinkError`，区分 `refresh` / `get` / `missing_file` / `missing_sign`），不再吞掉 `/api/fs/list` 刷新错误，补充边界单测。
+- 在 `services/monitor/test_scoped_media.py` 补充 Instagram Stories `seen` 字段为 `None` 及缺失的边界测试，保留原有媒体断言。
+- 新增 `TestBiliupCLIOfflineHelpFixtureContract`，在无 `biliup-rs` 二进制的环境下稳定校验 CLI 参数契约；隔离校验显示 `biliup 1.3.8` 在 Windows 无预编译 wheel 且触发源码编译失败，暂不升级生产与 `requirements.txt`（维持 `biliup==1.2.1`）。
+- 补齐 WebUI `CookiePool` 健康度标签：`cookieLoginStatusLabel` 增加 `pool_paused` / `pool_busy`，`usage_states` 展示连续失败次数、告警等级与脱敏原因（不暴露任何原始 Cookie 值）。
+- 优化 Telegram 多文件归档卡片文案，在目录入口显示 `（共 N 个文件）`，不影响 PR #48 的自发/出站过滤与鉴权逻辑。
+
 ## v0.3.7 (2026-12-27)
 
 - 统一更新 Go 网络依赖（`x/crypto`、`x/net`、`x/sys`、`x/term`、`coder/websocket`）、OAuth Provider（`1.5.0`）、CI Actions（`setup-go`、`setup-node`）和兼容的 Python 依赖（`PyYAML 6.0.5`、`pytz 2026.6`、`urllib3 2.8.1`、`yt-dlp 2026.12.12`）。
