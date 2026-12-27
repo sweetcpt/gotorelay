@@ -127,8 +127,16 @@ func (r *Runner) runCollector(ctx context.Context, collector Collector) RunRepor
 	result, err := collector.Fetch(ctx, state)
 	if err != nil {
 		report.Error = err
+		code := failureCode(err)
+		if code == ErrCodeStoryUnconfirmed {
+			if r.EventDispatcher != nil {
+				_ = r.EventDispatcher(notifyfmt.WithAlertIdentity(ctx, report.SourceKey, code), "story.unconfirmed", collectorEventMessage(report.SourceKey, "状态未确认："+shortCollectorError(err), "", r.Now(), r.ResolvePerson))
+			}
+			r.recordUnconfirmed(state, report.SourceKey, now, err)
+			return report
+		}
 		if r.EventDispatcher != nil {
-			_ = r.EventDispatcher(notifyfmt.WithAlertIdentity(ctx, report.SourceKey, failureCode(err)), "fetch.failed", collectorEventMessage(report.SourceKey, "抓取失败："+shortCollectorError(err), "", r.Now(), r.ResolvePerson))
+			_ = r.EventDispatcher(notifyfmt.WithAlertIdentity(ctx, report.SourceKey, code), "fetch.failed", collectorEventMessage(report.SourceKey, "抓取失败："+shortCollectorError(err), "", r.Now(), r.ResolvePerson))
 		}
 		r.recordFailure(state, report.SourceKey, now, err)
 		return report
@@ -229,6 +237,15 @@ func shortCollectorError(err error) string {
 		message = message[:120]
 	}
 	return message
+}
+
+func (r *Runner) recordUnconfirmed(previous CollectorState, sourceKey string, now time.Time, cause error) {
+	previous.SourceKey = sourceKey
+	previous.LastError = ErrCodeStoryUnconfirmed
+	previous.LastErrorDetail = failureDetail(cause)
+	delay := r.Policy.Delay(1, RetryEvent{StatusCode: 0, Temporary: true})
+	previous.NextAllowedAt = now.Add(delay)
+	_ = r.Store.Save(previous)
 }
 
 func (r *Runner) recordFailure(previous CollectorState, sourceKey string, now time.Time, cause error) {
