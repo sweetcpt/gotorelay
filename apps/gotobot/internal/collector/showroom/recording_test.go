@@ -103,3 +103,21 @@ func TestRecordingCoordinatorCloseCancelsActiveRecorderAndDuplicateStartDoesNotF
 		t.Fatal("coordinator close did not cancel active recorder")
 	}
 }
+
+func TestObserveInterruptedCaptureOnce(t *testing.T) {
+	for id, want := range map[string]string{"": "offline", "live": "still_live", "next": "new_session"} {
+		c, err := NewRecordingCoordinator(t.Context(), &fakeMediaRecorder{err: media.ErrCaptureInterrupted})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.wg.Add(1)
+		c.run("showroom\x00demo", media.StreamlinkRequest{Account: "demo", ContentID: "live"})
+		if got := c.observeAfterExit("demo", id); got != want {
+			t.Fatalf("got %q want %q", got, want)
+		}
+		if c.observeAfterExit("demo", id) != "" {
+			t.Fatal("duplicate follow-up")
+		}
+		c.Close()
+	}
+}

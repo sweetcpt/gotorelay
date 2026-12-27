@@ -24,11 +24,12 @@ type RecordingCoordinator struct {
 	cancel   context.CancelFunc
 	recorder media.Recorder
 
-	mu        sync.Mutex
-	active    map[string]bool
-	completed map[string]string
-	closed    bool
-	wg        sync.WaitGroup
+	mu          sync.Mutex
+	active      map[string]bool
+	completed   map[string]string
+	interrupted map[string]string
+	closed      bool
+	wg          sync.WaitGroup
 }
 
 func NewRecordingCoordinator(ctx context.Context, recorder media.Recorder) (*RecordingCoordinator, error) {
@@ -36,7 +37,7 @@ func NewRecordingCoordinator(ctx context.Context, recorder media.Recorder) (*Rec
 		return nil, errors.New("Showroom recording coordinator requires context and recorder")
 	}
 	owned, cancel := context.WithCancel(ctx)
-	return &RecordingCoordinator{ctx: owned, cancel: cancel, recorder: recorder, active: make(map[string]bool), completed: make(map[string]string)}, nil
+	return &RecordingCoordinator{ctx: owned, cancel: cancel, recorder: recorder, active: make(map[string]bool), completed: make(map[string]string), interrupted: make(map[string]string)}, nil
 }
 
 func (c *RecordingCoordinator) StartRecording(req media.StreamlinkRequest) error {
@@ -71,10 +72,32 @@ func (c *RecordingCoordinator) run(account string, req media.StreamlinkRequest) 
 	delete(c.active, account)
 	if err == nil {
 		c.completed[account] = req.ContentID
+	} else if errors.Is(err, media.ErrCaptureInterrupted) {
+		c.interrupted[account] = req.ContentID
 	}
 	c.mu.Unlock()
 	if err != nil && c.ctx.Err() == nil {
-		log.Printf("Showroom recording failed source=showroom:%s session=%s: %v", req.Account, req.ContentID, err)
+		log.Printf("Showroom recording failed: %v", err)
+	}
+}
+
+// Reuse the next successful poll. Offline does not prove the recording is complete.
+func (c *RecordingCoordinator) observeAfterExit(room, liveID string) string {
+	key := "showroom\x00" + strings.ToLower(room)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	previous := c.interrupted[key]
+	if previous == "" {
+		return ""
+	}
+	delete(c.interrupted, key)
+	switch liveID {
+	case "":
+		return "offline"
+	case previous:
+		return "still_live"
+	default:
+		return "new_session"
 	}
 }
 

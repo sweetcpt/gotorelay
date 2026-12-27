@@ -76,7 +76,10 @@ func TestStreamlinkRecordsAndPersistsVerifiedMedia(t *testing.T) {
 func TestStreamlinkFailedExitNeverPersistsAndKeepsPartial(t *testing.T) {
 	sink := &recordingSink{}
 	recorder := fixtureRecorder(t, sink)
-	recorder.Runner = func(_ context.Context, _ processrun.Options, _ string, args ...string) (processrun.Result, error) {
+	recorder.Runner = func(_ context.Context, _ processrun.Options, name string, args ...string) (processrun.Result, error) {
+		if name == "ffprobe" {
+			return processrun.Result{}, errors.New("probe unavailable")
+		}
 		if err := os.WriteFile(args[1], []byte("partial"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -208,5 +211,23 @@ func TestGenericCaptureProfileAndOptions(t *testing.T) {
 		if _, err := req.captureArgs(); err == nil {
 			t.Fatal("unsafe option accepted")
 		}
+	}
+}
+
+func TestInterruptedCaptureEvidence(t *testing.T) {
+	sink := &recordingSink{}
+	r := fixtureRecorder(t, sink)
+	r.Runner = func(_ context.Context, _ processrun.Options, name string, args ...string) (processrun.Result, error) {
+		if name == "ffprobe" {
+			return processrun.Result{Stdout: "video\naudio\n"}, nil
+		}
+		if err := os.WriteFile(args[1], []byte("partial"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return processrun.Result{ExitCode: 1, Stderr: "private fixture: read timed out"}, errors.New("exit status 1")
+	}
+	rec, err := r.Record(t.Context(), fixtureRequest())
+	if err == nil || !strings.Contains(err.Error(), "reason=timeout") || !strings.Contains(err.Error(), "media=audio_video") || strings.Contains(err.Error(), "private fixture") || rec.Size != 7 || sink.count() != 0 {
+		t.Fatalf("unexpected result: %v size=%d", err, rec.Size)
 	}
 }

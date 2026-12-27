@@ -75,3 +75,22 @@ func TestPublicStoryProviderLimitReachesCollector(t *testing.T) {
 		t.Fatalf("verified alternative rejected: %v", err)
 	}
 }
+
+func TestPublicStoryUnconfirmedIsNotEmpty(t *testing.T) {
+	c := instagrammedia.NewClient("", 0)
+	c.ResolveSource = func(_ context.Context, source, _, _ string) instagrammedia.ResolveResult {
+		if source == instagrammedia.SourceSnapinsta {
+			return instagrammedia.ResolveResult{Status: "empty"}
+		}
+		return instagrammedia.ResolveResult{Status: "error", Error: "private fixture: timeout"}
+	}
+	stream, err := NewCollector(Config{AccountID: "demo", TargetURL: "https://www.instagram.com/demo/", PublicStories: c, Limit: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = stream.Fetch(t.Context(), collectors.CollectorState{})
+	var ce *collectors.CollectorError
+	if !errors.As(err, &ce) || !strings.Contains(ce.Detail, "snapinsta=unconfirmed") || !strings.Contains(ce.Detail, "timeout") || strings.Contains(ce.Detail+err.Error(), "private fixture") || !strings.Contains(err.Error(), "未确认") {
+		t.Fatalf("missing safe reasons: %v", err)
+	}
+}
