@@ -92,7 +92,7 @@ jobs:
           }
           ffmpeg -version | Select-Object -First 1
           ffprobe -version | Select-Object -First 1
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: apps/gotobot/go.mod
           cache: true
@@ -104,7 +104,7 @@ jobs:
         with:
           python-version: '3.11'
       - name: Install Go test Python requirements
-        run: python -m pip install PyYAML==6.0.4
+        run: python -m pip install PyYAML==6.0.5
       - name: Run Go tests, vet, and data-directory checks
         shell: bash
         run: |
@@ -217,7 +217,7 @@ jobs:
       # Use an isolated cache key for -race so faster non-race Linux jobs cannot
       # save first and prevent race-instrumented GOCACHE objects from persisting.
       - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: apps/gotobot/go.mod
           cache: false
@@ -304,7 +304,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: apps/gotobot/go.mod
           cache: true
@@ -368,7 +368,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
-      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
       - name: Install isolated browser test dependencies
@@ -471,7 +471,7 @@ jobs:
           }
           ffmpeg -version | Select-Object -First 1
           ffprobe -version | Select-Object -First 1
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: apps/gotobot/go.mod
           cache: true
@@ -482,7 +482,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
-      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
       - name: Install official validation dependencies
