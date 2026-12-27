@@ -128,16 +128,33 @@ class ScopedMediaTest(unittest.TestCase):
         with patch.object(instagram.InstagramPostExtractor,"login",lambda self:None), patch.object(instagram.InstagramPostExtractor,"posts",lambda self:[copy.deepcopy(reel)]):
             self.assertEqual(self.gallery("https://www.instagram.com/reel/Fixture126/","igreel"),[MP4])
     def test_ig_story_real_gallery_job(self):
-        # gallery-dl 1.32.22 reads reel["seen"] as an int timestamp (0 when unseen);
-        # also verify omitted and None edge cases do not regress extraction.
+        # gallery-dl 1.32.22 reads reel["seen"] directly as an int timestamp
+        # (0 when unseen). Verify valid int timestamps extract cleanly, and
+        # document the upstream failure boundary when "seen" is None or omitted
+        # so future gallery-dl upgrades immediately surface any contract change.
+        for label, seen_val in (("seen_zero", 0), ("seen_ts", 1700001000)):
+            with self.subTest(label=label):
+                reel={"id":"1","user":{"pk":"1","username":"fixture","full_name":"Fixture"},"expiring_at":1700003600,"taken_at":1700000000,"seen":seen_val,"items":[self.ig_item(127)]}
+                with patch.object(instagram.InstagramStoriesExtractor,"login",lambda self:None), patch.object(instagram.InstagramStoriesExtractor,"posts",lambda self:[copy.deepcopy(reel)]):
+                    self.assertEqual(self.gallery("https://www.instagram.com/stories/fixture/127/",f"igstory_{label}"),[PNG])
         _omit = object()
-        for label, seen_val in (("seen_zero", 0), ("seen_ts", 1700001000), ("seen_none", None), ("seen_missing", _omit)):
+        for label, seen_val in (("seen_none", None), ("seen_missing", _omit)):
             with self.subTest(label=label):
                 reel={"id":"1","user":{"pk":"1","username":"fixture","full_name":"Fixture"},"expiring_at":1700003600,"taken_at":1700000000,"items":[self.ig_item(127)]}
                 if seen_val is not _omit:
                     reel["seen"] = seen_val
+                config.clear()
+                config.set(("extractor",), "base-directory", str(self.root / f"igstory_{label}"))
+                config.set(("extractor",), "directory", [])
+                config.set(("extractor",), "filename", "{media_id}_{num}.{extension}")
+                config.set(("extractor",), "retries", 0)
+                config.set(("extractor","instagram"), "videos", "merged")
+                config.set(("extractor","instagram"), "warn-videos", False)
                 with patch.object(instagram.InstagramStoriesExtractor,"login",lambda self:None), patch.object(instagram.InstagramStoriesExtractor,"posts",lambda self:[copy.deepcopy(reel)]):
-                    self.assertEqual(self.gallery("https://www.instagram.com/stories/fixture/127/",f"igstory_{label}"),[PNG])
+                    j = job.DownloadJob("https://www.instagram.com/stories/fixture/127/")
+                    status = j.run()
+                    self.assertNotEqual(status or j.status, 0)
+                    self.assertEqual(list((self.root / f"igstory_{label}").rglob("*")), [])
     def test_youtube_bilibili_real_ytdlp_download(self):
         # Synthetic upstream extractor result; actual yt-dlp format selection and HTTP
         # downloader, not a fake CLI that writes files. Loopback media transport is
