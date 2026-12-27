@@ -217,3 +217,22 @@ func TestRunnerEmitsSingleOrderedZeroResultAndCountsAfterDedup(t *testing.T) {
 		t.Fatalf("dedup report=%#v events=%#v", report, events)
 	}
 }
+
+func TestFailureCodeTypedStoryUnconfirmed(t *testing.T) {
+	unconfirmed := &CollectorError{Code: ErrCodeStoryUnconfirmed, StatusCode: 0, Detail: "Instagram Story status unconfirmed: snapinsta=unavailable"}
+	if got := failureCode(unconfirmed); got != ErrCodeStoryUnconfirmed {
+		t.Fatalf("failureCode(unconfirmed) = %q, want %q", got, ErrCodeStoryUnconfirmed)
+	}
+	if got := failureCode(&CollectorError{StatusCode: 0, Err: errors.New("dial timeout")}); got != "transport_failure" {
+		t.Fatalf("failureCode(transport) = %q, want transport_failure", got)
+	}
+	if got := failureCode(&CollectorError{StatusCode: 429, Err: errors.New("rate limit")}); got != "http_429" {
+		t.Fatalf("failureCode(429) = %q, want http_429", got)
+	}
+	if got := failureCode(&CollectorError{StatusCode: 401, Err: errors.New("auth")}); got != "http_401" {
+		t.Fatalf("failureCode(401) = %q, want http_401", got)
+	}
+	if got := shortCollectorError(unconfirmed); !strings.Contains(got, "快拍状态未确认") {
+		t.Fatalf("shortCollectorError(unconfirmed) = %q, want story unconfirmed summary", got)
+	}
+}

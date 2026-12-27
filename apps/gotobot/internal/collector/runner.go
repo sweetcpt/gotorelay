@@ -28,9 +28,13 @@ type duplicatePostHandler interface {
 	AlreadySeen(CollectedPost) bool
 }
 
-const link403Cooldown = 35 * time.Minute
+const (
+	link403Cooldown         = 35 * time.Minute
+	ErrCodeStoryUnconfirmed = "story_unconfirmed"
+)
 
 type CollectorError struct {
+	Code       string
 	StatusCode int
 	RetryAfter time.Duration
 	Err        error
@@ -210,6 +214,9 @@ func shortCollectorError(err error) string {
 	}
 	var collectorErr *CollectorError
 	if errors.As(err, &collectorErr) {
+		if collectorErr.Code == ErrCodeStoryUnconfirmed {
+			return "快拍状态未确认（可能暂无快拍或查询源暂不可用）"
+		}
 		switch collectorErr.StatusCode {
 		case 403:
 			return "HTTP 403：访问被拒绝（身份、权限或平台策略待核实）"
@@ -266,6 +273,9 @@ func failureCode(cause error) string {
 	}
 	var collectorErr *CollectorError
 	if errors.As(cause, &collectorErr) {
+		if code := strings.TrimSpace(collectorErr.Code); code != "" {
+			return code
+		}
 		switch {
 		case collectorErr.StatusCode == 401:
 			return "http_401"

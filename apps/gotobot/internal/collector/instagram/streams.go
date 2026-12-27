@@ -98,11 +98,11 @@ func (c *StreamCollector) Fetch(ctx context.Context, stored collectors.Collector
 		if err != nil {
 			var classified *collectors.CollectorError
 			if errors.As(err, &classified) {
-				if stream == "stories" && classified.StatusCode == 0 && strings.HasPrefix(classified.Detail, "Instagram Story status unconfirmed: ") {
-					return collectors.FetchResult{}, &collectors.CollectorError{Detail: classified.Detail, Err: errors.New("Instagram 快拍状态未确认，可能暂无快拍或查询服务不可用")}
+				if stream == StreamStories && classified.Code == collectors.ErrCodeStoryUnconfirmed {
+					return collectors.FetchResult{}, &collectors.CollectorError{Code: collectors.ErrCodeStoryUnconfirmed, Detail: classified.Detail, Err: errors.New("Instagram 快拍状态未确认，可能暂无快拍或查询服务不可用")}
 				}
 				return collectors.FetchResult{}, &collectors.CollectorError{
-					StatusCode: classified.StatusCode, RetryAfter: classified.RetryAfter,
+					Code: classified.Code, StatusCode: classified.StatusCode, RetryAfter: classified.RetryAfter,
 					Detail: classified.Detail,
 					Err:    errors.New("instagram_stream_discovery_failed"),
 				}

@@ -149,7 +149,7 @@ func (c *Collector) Fetch(ctx context.Context, stored collectors.CollectorState)
 				}
 			}
 			return collectors.FetchResult{}, &collectors.CollectorError{
-				StatusCode: sourceErr.StatusCode, RetryAfter: sourceErr.RetryAfter, Detail: sourceErr.Detail, Err: errors.New(code)}
+				Code: sourceErr.Code, StatusCode: sourceErr.StatusCode, RetryAfter: sourceErr.RetryAfter, Detail: sourceErr.Detail, Err: errors.New(code)}
 		}
 		if status := DiscoveryFailureStatus(err); status != 0 {
 			code := "source_discovery_http_failure"
