@@ -14,6 +14,7 @@ import (
 	"gotobot/internal/scheduler"
 	"hash"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -889,25 +890,45 @@ func escapeOpenListPath(p string) string {
 	return "/" + strings.Join(parts, "/")
 }
 
-// publicBaseURL returns the browser/VLC-accessible entry for a target. An
-// unset public_base_url falls back to the loopback API BaseURL so existing
-// targets keep producing usable links after the schema upgrade.
+func isPubliclyRoutableURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return false
+	}
+	if ip := net.ParseIP(host); ip != nil && (ip.IsLoopback() || ip.IsUnspecified()) {
+		return false
+	}
+	return true
+}
+
 func publicBaseURL(target OpenListTargetConfig) string {
-	if base := strings.TrimRight(strings.TrimSpace(target.PublicBaseURL), "/"); base != "" {
+	if base := strings.TrimRight(strings.TrimSpace(target.PublicBaseURL), "/"); base != "" && isPubliclyRoutableURL(base) {
 		return base
 	}
-	return strings.TrimRight(strings.TrimSpace(target.BaseURL), "/")
+	if base := strings.TrimRight(strings.TrimSpace(target.BaseURL), "/"); base != "" && isPubliclyRoutableURL(base) {
+		return base
+	}
+	return ""
 }
 
-// openListWebURL builds the browser entry for a remote path or directory.
 func openListWebURL(target OpenListTargetConfig, remotePath string) string {
-	return publicBaseURL(target) + escapeOpenListPath(remotePath)
+	base := publicBaseURL(target)
+	if base == "" {
+		return ""
+	}
+	return base + escapeOpenListPath(remotePath)
 }
 
-// openListDirectURL builds the signed /d/ deep link that 302-redirects to the
-// Worker so playback never traverses the VPS.
 func openListDirectURL(target OpenListTargetConfig, remotePath, sign string) string {
-	return publicBaseURL(target) + escapeOpenListPath("/d"+remotePath) + "?sign=" + url.QueryEscape(sign)
+	base := publicBaseURL(target)
+	if base == "" {
+		return ""
+	}
+	return base + escapeOpenListPath("/d"+remotePath) + "?sign=" + url.QueryEscape(sign)
 }
 
 // ResolvePlaybackLinks refreshes the directory cache for an object uploaded
