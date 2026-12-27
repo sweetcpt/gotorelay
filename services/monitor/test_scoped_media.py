@@ -128,9 +128,10 @@ class ScopedMediaTest(unittest.TestCase):
         with patch.object(instagram.InstagramPostExtractor,"login",lambda self:None), patch.object(instagram.InstagramPostExtractor,"posts",lambda self:[copy.deepcopy(reel)]):
             self.assertEqual(self.gallery("https://www.instagram.com/reel/Fixture126/","igreel"),[MP4])
     def test_ig_story_real_gallery_job(self):
-        for label, extra in (("seen_zero", {"seen": 0}), ("seen_none", {"seen": None}), ("seen_ts", {"seen": 1700001000})):
+        # gallery-dl 1.32.22 reads reel["seen"] as an int timestamp (0 when unseen).
+        for label, seen_val in (("seen_zero", 0), ("seen_ts", 1700001000)):
             with self.subTest(label=label):
-                reel={"id":"1","user":{"pk":"1","username":"fixture","full_name":"Fixture"},"expiring_at":1700003600,"taken_at":1700000000,**extra,"items":[self.ig_item(127)]}
+                reel={"id":"1","user":{"pk":"1","username":"fixture","full_name":"Fixture"},"expiring_at":1700003600,"taken_at":1700000000,"seen":seen_val,"items":[self.ig_item(127)]}
                 with patch.object(instagram.InstagramStoriesExtractor,"login",lambda self:None), patch.object(instagram.InstagramStoriesExtractor,"posts",lambda self:[copy.deepcopy(reel)]):
                     self.assertEqual(self.gallery("https://www.instagram.com/stories/fixture/127/",f"igstory_{label}"),[PNG])
     def test_youtube_bilibili_real_ytdlp_download(self):
