@@ -7,7 +7,7 @@
 - 本地 stdio / HTTP Bearer 直连配置：见 `config/LOCAL-STDIO.md`
 - 读契约与工作流：`workflows/contracts.json`、`workflows/diagnostic-contract.json`、`workflows/diagnostic-runbook.md`
 - 写动作矩阵与确认门禁：`workflows/operation-matrix.md`、`workflows/action-contract.json`
-- 远程 OAuth 入口：见 [OAuth gateway](oauth-gateway/README.md)（7 读 / 11 全量权限白名单，Access Token 1 小时 / Refresh Token 60 天自动续签，`@cloudflare/workers-oauth-provider@1.3.0` 上一枚刷新令牌 1 步宽限窗口）
+- 远程 OAuth 入口：见 [OAuth gateway](oauth-gateway/README.md)（7 读 / 11 全量权限白名单，Access Token 1 小时 / Refresh Token 60 天自动续签，`@cloudflare/workers-oauth-provider@1.5.0` 上一枚刷新令牌 1 步宽限窗口）
 - 验收与门禁：`tests/acceptance.py` 在完整保留 Phase 1 验收（`mcpapi`/`mcpaction`/`mcpquery/taskread` 与四项真实跨进程 E2E 门禁）基础上叠加 `./internal/server/vpsops` 验收。
 
 ## 升级与回滚说明（Phase 1 → Phase 2）

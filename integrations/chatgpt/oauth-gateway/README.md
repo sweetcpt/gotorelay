@@ -15,7 +15,7 @@ is only an identity check, requests no repository scopes, and its token is
 not retained. This is not a multi-tenant service. Public OAuth access tokens
 default to 3600 seconds (1 hour) and refresh tokens to 5184000 seconds (60 days)
 with automatic `refresh_token` rotation (`ACCESS_TOKEN_TTL` / `REFRESH_TOKEN_TTL`
-in `wrangler.example.jsonc`). Per `@cloudflare/workers-oauth-provider` 1.3.0, each
+in `wrangler.example.jsonc`). Per `@cloudflare/workers-oauth-provider` 1.5.0, each
 refresh rotates the refresh token while keeping only the immediately preceding
 refresh token valid for 1-step retry tolerance; once rotated again, earlier
 refresh tokens are evicted (`invalid_grant`). Expired or invalid access tokens

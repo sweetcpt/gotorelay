@@ -372,7 +372,7 @@ test("OAuth 1h access / 60d refresh auto-renewal, TTL bounds, and 401/403 reconn
     assert.equal(tokens.expires_in, 3600);
     assert.ok(tokens.refresh_token);
 
-    // Automatic refresh under 1h/60d profile (@cloudflare/workers-oauth-provider 1.3.0):
+    // Automatic refresh under 1h/60d profile (@cloudflare/workers-oauth-provider 1.5.0):
     // Each refresh rotates refresh_token and retains only the immediately preceding refresh token
     // for 1-step retry tolerance; once rotated a second time (T0 -> T1 -> T2), T0 is evicted.
     const renewed1 = await post("/token", { grant_type: "refresh_token", client_id: clientId, refresh_token: tokens.refresh_token, resource });
