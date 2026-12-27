@@ -274,7 +274,7 @@ func TestRunnerStoryUnconfirmedPreservesFailureCountAndCursor(t *testing.T) {
 		return nil
 	}
 	_ = runner.RunOnce(context.Background())
-	st := store.Get("instagram:test_user")
+	st, _ := store.Get("instagram:test_user")
 	if st.ConsecutiveFail != 300 {
 		t.Fatalf("ConsecutiveFail = %d, want 300", st.ConsecutiveFail)
 	}
