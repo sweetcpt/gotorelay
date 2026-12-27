@@ -45,7 +45,7 @@ func TestArchiveCardFromDeliveryUsesCompactEntityLinksAndDedupedTags(t *testing.
 	}
 	multiCard := ArchiveCardFromDelivery(tasks.Task{URL: "https://example.com/video"}, multi)
 	for _, want := range []string{
-		`目录入口：<a href="https://play.example.com/Archive">OpenList 网页</a>`,
+		`目录入口：<a href="https://play.example.com/Archive">OpenList 网页</a>（共 2 个文件）`,
 		"<blockquote expandable>",
 		`href="https://play.example.com/d/Archive/01.mp4?sign=s1">01.mp4</a>`,
 		`href="https://play.example.com/d/Archive/02.mp4?sign=s2">02.mp4</a>`,

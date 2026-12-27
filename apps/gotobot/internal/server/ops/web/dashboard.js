@@ -2967,7 +2967,7 @@
     }
 
     function cookieLoginStatusLabel(status) {
-      const labels={valid:'已确认有效',invalid:'未登录或已失效',missing_fields:'缺少登录字段',challenge_required:'需要完成验证',rate_limited:'平台限流',invalid_format:'格式无效',unknown:'结果不明确',unverified:'未验证',unsupported:'暂不支持'};
+      const labels={valid:'已确认有效',invalid:'未登录或已失效',missing_fields:'缺少登录字段',challenge_required:'需要完成验证',rate_limited:'平台限流',invalid_format:'格式无效',pool_paused:'共享池已暂停',pool_busy:'共享池繁忙',unknown:'结果不明确',unverified:'未验证',unsupported:'暂不支持'};
       return labels[status] || status || '未验证';
     }
 
@@ -3051,8 +3051,13 @@
             if (!compatible) label.append(node('span', '不兼容', 'item-sub'));
             const state = entry.usage_states && entry.usage_states[scope.id];
             if (state && state.status) {
-              const statusText = state.status === 'disabled' ? '已停用' : state.status === 'cooling' ? '冷却至 ' + formatDate(state.cooldown_until) : '可用';
-              label.append(node('span', statusText, 'item-sub'));
+              const parts = [state.status === 'disabled' ? '已停用' : state.status === 'cooling' ? '冷却至 ' + formatDate(state.cooldown_until) : '可用'];
+              if (state.failure_streak > 0) parts.push('连续失败 ' + state.failure_streak + ' 次');
+              if (state.alert_level > 0) parts.push('告警等级 ' + state.alert_level);
+              if (state.last_error) parts.push('原因：' + state.last_error);
+              const stateBadge = node('span', parts.join(' · '), 'item-sub');
+              if (state.updated_at) stateBadge.title = '更新于 ' + formatDate(state.updated_at);
+              label.append(stateBadge);
               if ((state.status === 'disabled' || state.status === 'cooling') && compatible) {
                 label.append(button('恢复 Cookie', async function () {
                   try {

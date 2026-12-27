@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -190,6 +191,42 @@ func TestClassifyBilibiliError(t *testing.T) {
 	}
 }
 
+func verifyBiliupCLIHelpContract(text string) error {
+	for _, flag := range []string{"--submit", "--line", "--copyright", "--source", "--tid", "--cover", "--title", "--desc", "--dynamic", "--tag", "--dtime", "--no-reprint"} {
+		if !strings.Contains(text, flag) {
+			return errors.New("missing flag " + flag)
+		}
+	}
+	if !slices.Contains(allowedBilibiliLines, "tx") || !slices.Contains(allowedBilibiliSubmits, "web") {
+		return errors.New("allowed biliup options mismatch")
+	}
+	return nil
+}
+
+func TestBiliupCLIOfflineHelpFixtureContract(t *testing.T) {
+	fixture := strings.Join([]string{
+		"Usage: biliup upload [OPTIONS] <VIDEO_PATH>...",
+		"  --submit <SUBMIT>",
+		"  --line <LINE>",
+		"  --copyright <COPYRIGHT>",
+		"  --source <SOURCE>",
+		"  --tid <TID>",
+		"  --cover <COVER>",
+		"  --title <TITLE>",
+		"  --desc <DESC>",
+		"  --dynamic <DYNAMIC>",
+		"  --tag <TAG>",
+		"  --dtime <DTIME>",
+		"  --no-reprint",
+	}, "\n")
+	if err := verifyBiliupCLIHelpContract(fixture); err != nil {
+		t.Fatalf("fixture contract failed: %v", err)
+	}
+	if err := verifyBiliupCLIHelpContract("Usage: biliup upload --title <TITLE>"); err == nil {
+		t.Fatal("expected incomplete help text to fail contract check")
+	}
+}
+
 func TestBiliupCLIOfflineHelpContract(t *testing.T) {
 	bin, err := exec.LookPath("biliup")
 	if err != nil {
@@ -202,13 +239,7 @@ func TestBiliupCLIOfflineHelpContract(t *testing.T) {
 		}
 		t.Fatalf("biliup upload --help failed: %v\n%s", err, out)
 	}
-	text := string(out)
-	for _, flag := range []string{"--submit", "--line", "--copyright", "--source", "--tid", "--cover", "--title", "--desc", "--dynamic", "--tag", "--dtime", "--no-reprint"} {
-		if !strings.Contains(text, flag) {
-			t.Fatalf("installed biliup CLI missing flag %q", flag)
-		}
-	}
-	if !slices.Contains(allowedBilibiliLines, "tx") || !slices.Contains(allowedBilibiliSubmits, "web") {
-		t.Fatal("allowed biliup options mismatch")
+	if err := verifyBiliupCLIHelpContract(string(out)); err != nil {
+		t.Fatalf("installed biliup CLI contract mismatch: %v", err)
 	}
 }

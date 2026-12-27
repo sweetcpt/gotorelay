@@ -563,3 +563,24 @@ func TestHLSDLFallbackDetailUsesPlainTextWithoutDuplicateTags(t *testing.T) {
 		t.Fatalf("fallback detail lost raw title or url: %q", got)
 	}
 }
+
+func TestHLSDLDirSizeDeduplicatesHardLinksAndSkipsSymlinks(t *testing.T) {
+	dir := t.TempDir()
+	orig := filepath.Join(dir, "video.mp4")
+	payload := bytes.Repeat([]byte("a"), 1024)
+	if err := os.WriteFile(orig, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Hard link must not be double-counted on filesystems that support hard links.
+	hardlink := filepath.Join(dir, "video-hardlink.mp4")
+	if err := os.Link(orig, hardlink); err != nil {
+		t.Logf("hardlink not supported on this filesystem: %v", err)
+	}
+	// Symlink must be ignored completely.
+	symlink := filepath.Join(dir, "video-symlink.mp4")
+	_ = os.Symlink(orig, symlink)
+	got := hlsdlDirSize(dir)
+	if got != int64(len(payload)) {
+		t.Fatalf("hlsdlDirSize() = %d, want %d (must not double-count links)", got, len(payload))
+	}
+}

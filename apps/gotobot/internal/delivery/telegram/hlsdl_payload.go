@@ -678,10 +678,17 @@ func (t *lineProgressTracker) LastSent() time.Time {
 
 func hlsdlDirSize(root string) int64 {
 	var total int64
+	var seen []os.FileInfo
 	_ = filepath.Walk(root, func(_ string, info os.FileInfo, err error) error {
-		if err != nil || info == nil || info.IsDir() {
+		if err != nil || info == nil || info.IsDir() || !info.Mode().IsRegular() {
 			return nil
 		}
+		for _, prev := range seen {
+			if os.SameFile(prev, info) {
+				return nil
+			}
+		}
+		seen = append(seen, info)
 		total += info.Size()
 		return nil
 	})
