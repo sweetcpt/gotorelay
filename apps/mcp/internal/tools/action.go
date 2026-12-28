@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -47,7 +48,10 @@ func NewConfiguredServer(ctx context.Context, c *gotobotclient.Client) (*mcp.Ser
 		return s, nil
 	}
 	r, e := c.Capabilities(ctx)
-	if e != nil || r.Data == nil || !r.Data.ReadOperations || len(r.Data.Actions) == 0 {
+	if e != nil {
+		return nil, fmt.Errorf("write capability discovery failed: %w", e)
+	}
+	if r.Data == nil || !r.Data.ReadOperations || len(r.Data.Actions) == 0 {
 		return nil, errors.New("write capability unavailable or unauthorized")
 	}
 	registerMutateTool(s, c)

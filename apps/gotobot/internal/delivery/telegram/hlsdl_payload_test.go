@@ -596,18 +596,96 @@ func (s stubOpenListLinks) ResolvePlaybackLinks(_ context.Context, _, _ string) 
 }
 
 func TestPostUploadOpenListPreservesWebURLOnDirectLinkError(t *testing.T) {
-	h := &Handler{
-		openListLinks: stubOpenListLinks{
+	tests := []struct {
+		name      string
+		webURL    string
+		err       error
+		wantWeb   string
+		wantDirect string
+	}{
+		{
+			name:    "missing_sign preserves public web URL",
+			webURL:  "https://pan.example.com/tg/clip.mp4",
+			err:     &delivery.PlaybackLinkError{Stage: "missing_sign", Dir: "/tg", File: "clip.mp4"},
+			wantWeb: "https://pan.example.com/tg/clip.mp4",
+		},
+		{
+			name:   "missing_sign rejects loopback web URL",
+			webURL: "http://127.0.0.1:5244/tg/clip.mp4",
+			err:    &delivery.PlaybackLinkError{Stage: "missing_sign", Dir: "/tg", File: "clip.mp4"},
+		},
+		{
+			name:   "missing_file hides web button",
 			webURL: "https://pan.example.com/tg/clip.mp4",
-			err:    errors.New("openlist playback missing_sign for clip.mp4"),
+			err:    &delivery.PlaybackLinkError{Stage: "missing_file", Dir: "/tg", File: "clip.mp4"},
+		},
+		{
+			name:   "refresh error hides web button",
+			webURL: "https://pan.example.com/tg/clip.mp4",
+			err:    &delivery.PlaybackLinkError{Stage: "refresh", Dir: "/tg", File: "clip.mp4", Err: errors.New("upstream unavailable")},
+		},
+		{
+			name:   "get error hides web button",
+			webURL: "https://pan.example.com/tg/clip.mp4",
+			err:    &delivery.PlaybackLinkError{Stage: "get", Dir: "/tg", File: "clip.mp4", Err: errors.New("timeout")},
+		},
+		{
+			name:   "unstructured error hides web button",
+			webURL: "https://pan.example.com/tg/clip.mp4",
+			err:    errors.New("raw error"),
 		},
 	}
-	webURL, directURL := h.postUploadOpenList(context.Background(), "task-1", "teldrive:/NSFW/autovideo", []string{"clip.mp4"})
-	if webURL != "https://pan.example.com/tg/clip.mp4" {
-		t.Fatalf("webURL = %q, want preserved web URL", webURL)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &Handler{
+				openListLinks: stubOpenListLinks{
+					webURL: tc.webURL,
+					err:    tc.err,
+				},
+			}
+			gotWeb, gotDirect := h.postUploadOpenList(context.Background(), "task-1", "teldrive:/NSFW/autovideo", []string{"clip.mp4"})
+			if gotWeb != tc.wantWeb || gotDirect != tc.wantDirect {
+				t.Fatalf("got (web=%q, direct=%q), want (web=%q, direct=%q)", gotWeb, gotDirect, tc.wantWeb, tc.wantDirect)
+			}
+		})
 	}
-	if directURL != "" {
-		t.Fatalf("directURL = %q, want empty", directURL)
+}
+
+func TestHLSDLDirProgressSummaryOmitsSyntheticSpeed(t *testing.T) {
+	got := formatHLSDLDirProgressSummary("临时占用", 2*1024*1024*1024)
+	if !strings.Contains(got, "临时占用") || !strings.Contains(got, "2.00 GiB") {
+		t.Fatalf("unexpected summary: %q", got)
+	}
+	if strings.Contains(got, "/s") {
+		t.Fatalf("summary must not invent network speed from dir deltas: %q", got)
+	}
+}
+
+func TestHLSDLDirSizeCoexistingIndependentFilesAndTempCleanup(t *testing.T) {
+	dir := t.TempDir()
+	video := filepath.Join(dir, "video.f137.mp4")
+	audio := filepath.Join(dir, "video.f140.m4a")
+	merged := filepath.Join(dir, "video.mp4")
+	write := func(p string, n int) {
+		if err := os.WriteFile(p, bytes.Repeat([]byte("x"), n), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(video, 1000)
+	write(audio, 200)
+	write(merged, 1200)
+	if got := hlsdlDirSize(dir); got != 2400 {
+		t.Fatalf("coexisting independent files dir size = %d, want 2400", got)
+	}
+	// After yt-dlp removes temporary source streams, dir size drops to final output.
+	if err := os.Remove(video); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(audio); err != nil {
+		t.Fatal(err)
+	}
+	if got := hlsdlDirSize(dir); got != 1200 {
+		t.Fatalf("after temp cleanup dir size = %d, want 1200", got)
 	}
 }
 

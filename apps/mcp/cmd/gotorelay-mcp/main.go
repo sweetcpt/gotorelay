@@ -6,12 +6,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -20,8 +22,68 @@ import (
 	"gotorelay/mcp/internal/config"
 	"gotorelay/mcp/internal/gotobotclient"
 	"gotorelay/mcp/internal/httpserve"
+	"gotorelay/mcp/internal/mcpapi"
 	"gotorelay/mcp/internal/tools"
 )
+
+func classifyDiscoveryError(err error) (category string, retryable bool) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return "canceled", false
+	}
+	var se *mcpapi.SafeError
+	if errors.As(err, &se) && se != nil {
+		code := strings.TrimSpace(se.Code)
+		if code == "" {
+			code = "upstream_error"
+		}
+		return code, se.Retriable
+	}
+	return "transient_unavailable", true
+}
+
+func discoverServerWithRetry(
+	ctx context.Context,
+	maxAttempts int,
+	delay time.Duration,
+	discover func(context.Context) (*mcp.Server, error),
+	logf func(format string, args ...any),
+) (*mcp.Server, error) {
+	if maxAttempts < 1 {
+		maxAttempts = 1
+	}
+	var lastErr error
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		server, err := discover(ctx)
+		if err == nil {
+			return server, nil
+		}
+		lastErr = err
+		category, retryable := classifyDiscoveryError(err)
+		if !retryable || attempt == maxAttempts {
+			if logf != nil {
+				logf("MCP action capability discovery stopped after %d/%d attempts (category=%s retryable=%t)\n", attempt, maxAttempts, category, retryable)
+			}
+			return nil, err
+		}
+		if logf != nil {
+			logf("MCP action capability discovery attempt %d/%d failed (category=%s); retrying in %s\n", attempt, maxAttempts, category, delay)
+		}
+		if delay <= 0 {
+			continue
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
+	return nil, lastErr
+}
 
 func main() {
 	transport := flag.String("transport", "stdio", "transport: stdio or http")
@@ -36,23 +98,13 @@ func main() {
 	client := gotobotclient.New(cfg)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	var server *mcp.Server
-	const maxDiscoverAttempts = 6
-	for attempt := 1; attempt <= maxDiscoverAttempts; attempt++ {
-		server, err = tools.NewConfiguredServer(ctx, client)
-		if err == nil {
-			break
-		}
-		if attempt == maxDiscoverAttempts {
-			fmt.Fprintf(os.Stderr, "MCP action capability discovery failed after %d attempts: %v\n", attempt, err)
-			os.Exit(2)
-		}
-		fmt.Fprintf(os.Stderr, "MCP action capability discovery attempt %d/%d failed: %v; retrying in 2s\n", attempt, maxDiscoverAttempts, err)
-		select {
-		case <-ctx.Done():
-			os.Exit(2)
-		case <-time.After(2 * time.Second):
-		}
+	server, err := discoverServerWithRetry(ctx, 6, 2*time.Second, func(dctx context.Context) (*mcp.Server, error) {
+		return tools.NewConfiguredServer(dctx, client)
+	}, func(format string, args ...any) {
+		fmt.Fprintf(os.Stderr, format, args...)
+	})
+	if err != nil {
+		os.Exit(2)
 	}
 	switch *transport {
 	case "stdio":
