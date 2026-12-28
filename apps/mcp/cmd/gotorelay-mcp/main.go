@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -35,10 +36,23 @@ func main() {
 	client := gotobotclient.New(cfg)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	server, err := tools.NewConfiguredServer(ctx, client)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "MCP action capability discovery failed")
-		os.Exit(2)
+	var server *mcp.Server
+	const maxDiscoverAttempts = 6
+	for attempt := 1; attempt <= maxDiscoverAttempts; attempt++ {
+		server, err = tools.NewConfiguredServer(ctx, client)
+		if err == nil {
+			break
+		}
+		if attempt == maxDiscoverAttempts {
+			fmt.Fprintf(os.Stderr, "MCP action capability discovery failed after %d attempts: %v\n", attempt, err)
+			os.Exit(2)
+		}
+		fmt.Fprintf(os.Stderr, "MCP action capability discovery attempt %d/%d failed: %v; retrying in 2s\n", attempt, maxDiscoverAttempts, err)
+		select {
+		case <-ctx.Done():
+			os.Exit(2)
+		case <-time.After(2 * time.Second):
+		}
 	}
 	switch *transport {
 	case "stdio":

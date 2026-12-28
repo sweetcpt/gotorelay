@@ -584,3 +584,40 @@ func TestHLSDLDirSizeDeduplicatesHardLinksAndSkipsSymlinks(t *testing.T) {
 		t.Fatalf("hlsdlDirSize() = %d, want %d (must not double-count links)", got, len(payload))
 	}
 }
+
+type stubOpenListLinks struct {
+	webURL    string
+	directURL string
+	err       error
+}
+
+func (s stubOpenListLinks) ResolvePlaybackLinks(_ context.Context, _, _ string) (string, string, error) {
+	return s.webURL, s.directURL, s.err
+}
+
+func TestPostUploadOpenListPreservesWebURLOnDirectLinkError(t *testing.T) {
+	h := &Handler{
+		openListLinks: stubOpenListLinks{
+			webURL: "https://pan.example.com/tg/clip.mp4",
+			err:    errors.New("openlist playback missing_sign for clip.mp4"),
+		},
+	}
+	webURL, directURL := h.postUploadOpenList(context.Background(), "task-1", "teldrive:/NSFW/autovideo", []string{"clip.mp4"})
+	if webURL != "https://pan.example.com/tg/clip.mp4" {
+		t.Fatalf("webURL = %q, want preserved web URL", webURL)
+	}
+	if directURL != "" {
+		t.Fatalf("directURL = %q, want empty", directURL)
+	}
+}
+
+func TestPostUploadOpenListRejectsLoopbackEnvFallback(t *testing.T) {
+	t.Setenv("HLSDL_OPENLIST_API", "")
+	t.Setenv("HLSDL_OPENLIST_TOKEN", "")
+	t.Setenv("HLSDL_OPENLIST_PUBLIC_URL", "http://127.0.0.1:5244")
+	h := &Handler{}
+	webURL, directURL := h.postUploadOpenList(context.Background(), "task-2", "teldrive:/NSFW/autovideo", []string{"clip.mp4"})
+	if webURL != "" || directURL != "" {
+		t.Fatalf("expected empty URLs for loopback fallback, got web=%q direct=%q", webURL, directURL)
+	}
+}
