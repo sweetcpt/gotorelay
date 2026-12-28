@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"gotobot/internal/delivery"
 	"gotobot/internal/media/processrun"
 )
 
