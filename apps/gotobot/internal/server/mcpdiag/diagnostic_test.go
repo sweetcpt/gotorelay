@@ -52,3 +52,20 @@ func TestDownloadInterruptedDiagnostic(t *testing.T) {
 		t.Fatalf("missing interruption evidence: %v %v", causes, checks)
 	}
 }
+
+func TestStoryUnconfirmedDiagnostic(t *testing.T) {
+	const code = "story_unconfirmed"
+	if got := ClassifyError("story_unconfirmed: providers=timeout"); got != code {
+		t.Fatalf("ClassifyError = %q, want %q", got, code)
+	}
+	if Retryable(code) {
+		t.Fatalf("story_unconfirmed must not be marked retryable")
+	}
+	if lvl := Level("failed", code); lvl != "warning" {
+		t.Fatalf("Level(failed, story_unconfirmed) = %q, want warning", lvl)
+	}
+	causes, checks := CauseAndChecks([]string{code})
+	if len(causes) != 1 || causes[0] != "instagram_story_status_unconfirmed" || len(checks) != 1 || checks[0] != "verify_instagram_story_provider_and_session" {
+		t.Fatalf("unexpected causes/checks: %v %v", causes, checks)
+	}
+}
