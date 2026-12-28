@@ -890,6 +890,12 @@ func escapeOpenListPath(p string) string {
 	return "/" + strings.Join(parts, "/")
 }
 
+// IsPubliclyRoutableURL reports whether raw is an HTTP(S) URL whose host is
+// neither empty, localhost, loopback, nor unspecified.
+func IsPubliclyRoutableURL(raw string) bool {
+	return isPubliclyRoutableURL(raw)
+}
+
 func isPubliclyRoutableURL(raw string) bool {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {

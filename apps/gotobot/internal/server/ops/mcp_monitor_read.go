@@ -790,6 +790,8 @@ func mcpClassifyCollectorError(raw string) string {
 		return ""
 	}
 	switch {
+	case s == "story_unconfirmed" || strings.Contains(s, "story_unconfirmed"):
+		return "story_unconfirmed"
 	case strings.Contains(s, "401"):
 		return "http_401"
 	case strings.Contains(s, "403"):

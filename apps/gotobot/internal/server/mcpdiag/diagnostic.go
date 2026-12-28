@@ -183,6 +183,7 @@ func ClassifyError(raw string) string {
 	}
 	known := []string{
 		"scoped_media_auth_required", "scoped_media_rate_limited", "scoped_media_risk_stop", "scoped_media_source_changed", "scoped_media_no_supported_media", "scoped_media_size_limit", "scoped_media_timeout", "scoped_media_session_blocked", "scoped_media_access_denied", "scoped_media_extraction_failed", "scoped_media_isolation_unavailable", "scoped_media_cookie_unavailable", "scoped_media_session_unavailable", "scoped_media_proxy_unavailable", "scoped_media_storage_unavailable", "scoped_media_invalid_output", "scoped_media_invalid_video", "scoped_media_invalid_image", "scoped_media_unsupported_format",
+		"story_unconfirmed",
 		"http_401", "http_403", "http_429", "http_5xx", "timeout", "rate_limited",
 		"credential_missing", "file_missing", "download_interrupted", "download_failed", "media_download_failed",
 		"upload_failed", "task_submission_failed", "delivery_failed", "replay_delivery_failed",
@@ -221,6 +222,9 @@ func ClassifyError(raw string) string {
 
 func Level(status, errorCode string) string {
 	v := strings.ToLower(strings.TrimSpace(status))
+	if errorCode == "story_unconfirmed" {
+		return "warning"
+	}
 	if errorCode != "" || v == "failed" || v == "error" || v == "blocked" || v == "timeout" || v == "uncertain" {
 		return "error"
 	}
@@ -257,6 +261,8 @@ func CauseAndChecks(codes []string) ([]string, []string) {
 			cause, check = "upstream_or_network_failure", "compare_recent_source_failures_before_retrying"
 		case "source_failure":
 			cause, check = "failure_not_classified", "inspect_structured_module_and_stage_evidence"
+		case "story_unconfirmed":
+			cause, check = "instagram_story_status_unconfirmed", "verify_instagram_story_provider_and_session"
 		case "file_missing", "scoped_media_storage_unavailable":
 			cause, check = "artifact_missing_or_cleanup_race", "verify_artifact_state_and_cleanup_evidence"
 		case "download_interrupted":
