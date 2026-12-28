@@ -316,3 +316,12 @@ func TestMonitorSignedCursorTamperExpiryAndKey(t *testing.T) {
 		t.Fatal("expiry", err)
 	}
 }
+
+func TestMCPClassifyCollectorErrorStoryUnconfirmed(t *testing.T) {
+	if got := mcpClassifyCollectorError("story_unconfirmed"); got != "story_unconfirmed" {
+		t.Fatalf("mcpClassifyCollectorError(story_unconfirmed) = %q, want story_unconfirmed", got)
+	}
+	if got := mcpClassifyCollectorError("STORY_UNCONFIRMED: providers=timeout"); got != "story_unconfirmed" {
+		t.Fatalf("mcpClassifyCollectorError(wrapped) = %q, want story_unconfirmed", got)
+	}
+}

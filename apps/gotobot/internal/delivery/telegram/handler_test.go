@@ -243,6 +243,17 @@ func TestEnqueueGetAllowsRedownloadAfterTaskDone(t *testing.T) {
 	}
 }
 
+func TestNextTaskIDNanoStrictlyIncreasing(t *testing.T) {
+	prev := nextTaskIDNano()
+	for i := 0; i < 64; i++ {
+		curr := nextTaskIDNano()
+		if curr <= prev {
+			t.Fatalf("expected strictly increasing task IDs: prev=%d curr=%d (iter=%d)", prev, curr, i)
+		}
+		prev = curr
+	}
+}
+
 func TestEnqueueGetReportsExistingTaskRealStatus(t *testing.T) {
 	cases := []struct {
 		name   string

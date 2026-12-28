@@ -21,6 +21,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"gotobot/internal/delivery"
 	"gotobot/internal/delivery/notifyfmt"
 	"gotobot/internal/media/processrun"
 	"gotobot/internal/scheduler/tasks"
@@ -695,7 +696,15 @@ func hlsdlDirSize(root string) int64 {
 	return total
 }
 
-func startHLSDLDirProgressTicker(ctx context.Context, dir string, interval time.Duration, skipIfRecent func() time.Time, onUpdate func(summary string)) func() {
+func formatHLSDLDirProgressSummary(label string, size int64) string {
+	label = strings.TrimSpace(label)
+	if label == "" {
+		label = "临时占用"
+	}
+	return label + " " + formatHLSDLSize(size)
+}
+
+func startHLSDLDirProgressTicker(ctx context.Context, dir string, interval time.Duration, label string, skipIfRecent func() time.Time, onUpdate func(summary string)) func() {
 	if interval <= 0 || onUpdate == nil {
 		return func() {}
 	}
@@ -705,8 +714,6 @@ func startHLSDLDirProgressTicker(ctx context.Context, dir string, interval time.
 		defer close(done)
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
-		var lastBytes int64
-		lastTime := time.Now()
 		for {
 			select {
 			case <-tickCtx.Done():
@@ -721,17 +728,10 @@ func startHLSDLDirProgressTicker(ctx context.Context, dir string, interval time.
 				if size <= 0 {
 					continue
 				}
-				dt := now.Sub(lastTime).Seconds()
-				summary := "已写入 " + formatHLSDLSize(size)
-				if lastBytes > 0 && size > lastBytes && dt > 0.5 {
-					rate := int64(float64(size-lastBytes) / dt)
-					if rate > 0 {
-						summary += " · " + formatHLSDLSize(rate) + "/s"
-					}
-				}
-				lastBytes = size
-				lastTime = now
-				onUpdate(summary)
+				// Directory size deltas include concurrent source/merge/remux temp
+				// files and do not reflect real network download speed, so omit
+				// any synthetic rate and rely on yt-dlp structured output for speed.
+				onUpdate(formatHLSDLDirProgressSummary(label, size))
 			}
 		}
 	}()
@@ -973,6 +973,14 @@ func buildOpenListDirectURL(publicBase, openListFilePath, sign string) string {
 	return publicBase + "/" + strings.Join(segments, "/") + "?sign=" + url.QueryEscape(sign)
 }
 
+func filterPublicURL(raw string) string {
+	u := strings.TrimSpace(raw)
+	if u == "" || !delivery.IsPubliclyRoutableURL(u) {
+		return ""
+	}
+	return u
+}
+
 func (h *Handler) postUploadOpenList(ctx context.Context, taskID, remoteDest string, files []string) (string, string) {
 	if len(files) == 0 {
 		return "", ""
@@ -980,9 +988,27 @@ func (h *Handler) postUploadOpenList(ctx context.Context, taskID, remoteDest str
 	filename := filepath.Base(files[0])
 	if h.openListLinks != nil {
 		webURL, directURL, err := h.openListLinks.ResolvePlaybackLinks(ctx, remoteDest, filename)
+		webURL = filterPublicURL(webURL)
+		directURL = filterPublicURL(directURL)
 		if err != nil {
-			log.Printf("[hlsdl %s] 复用 OpenList 目标解析直链失败", taskID)
-		} else if webURL != "" || directURL != "" {
+			var pbErr *delivery.PlaybackLinkError
+			if errors.As(err, &pbErr) && pbErr != nil {
+				stage := strings.TrimSpace(pbErr.Stage)
+				if stage == "" {
+					stage = "unknown"
+				}
+				log.Printf("[hlsdl %s] OpenList 播放链接解析受阻 stage=%s", taskID, stage)
+				// Only missing_sign confirms the file exists on OpenList; never emit
+				// a web button when missing_file, refresh, or get failed.
+				if stage == "missing_sign" {
+					return webURL, ""
+				}
+				return "", ""
+			}
+			log.Printf("[hlsdl %s] OpenList 播放链接解析失败 stage=other", taskID)
+			return "", ""
+		}
+		if webURL != "" || directURL != "" {
 			return webURL, directURL
 		}
 	}
@@ -1001,21 +1027,22 @@ func (h *Handler) postUploadOpenList(ctx context.Context, taskID, remoteDest str
 	sign := ""
 	if apiBase != "" {
 		if err := refreshOpenListCache(ctx, nil, apiBase, token, openListDir); err != nil {
-			log.Printf("[hlsdl %s] 刷新 OpenList 缓存失败 (%s): %v", taskID, openListDir, err)
-		} else {
-			log.Printf("[hlsdl %s] 已刷新 OpenList 目录缓存: %s", taskID, openListDir)
+			log.Printf("[hlsdl %s] 刷新 OpenList 缓存失败 stage=refresh", taskID)
+			return "", ""
 		}
-		if s, err := fetchOpenListFileSign(ctx, nil, apiBase, token, openListFilePath); err != nil {
-			log.Printf("[hlsdl %s] 获取 OpenList 直链签名失败", taskID)
-		} else {
-			sign = s
+		log.Printf("[hlsdl %s] 已刷新 OpenList 目录缓存", taskID)
+		s, err := fetchOpenListFileSign(ctx, nil, apiBase, token, openListFilePath)
+		if err != nil {
+			log.Printf("[hlsdl %s] 获取 OpenList 直链签名失败 stage=get_sign", taskID)
+			return "", ""
 		}
+		sign = s
 	}
-	if publicURL == "" {
+	if !delivery.IsPubliclyRoutableURL(publicURL) {
 		return "", ""
 	}
-	webURL := buildOpenListPlaybackURL(publicURL, openListDir, filename)
-	directURL := buildOpenListDirectURL(publicURL, openListFilePath, sign)
+	webURL := filterPublicURL(buildOpenListPlaybackURL(publicURL, openListDir, filename))
+	directURL := filterPublicURL(buildOpenListDirectURL(publicURL, openListFilePath, sign))
 	return webURL, directURL
 }
 
@@ -1373,7 +1400,7 @@ func (h *Handler) runHLSDLJob(jobCtx context.Context, cancel context.CancelFunc,
 		},
 	}
 	ytCtx, ytCancel := context.WithTimeout(jobCtx, hlsdlCommandTimeout)
-	stopDLTicker := startHLSDLDirProgressTicker(ytCtx, tmpDir, hlsdlProgressInterval, dlTracker.LastSent, func(summary string) {
+	stopDLTicker := startHLSDLDirProgressTicker(ytCtx, tmpDir, hlsdlProgressInterval, "临时占用", dlTracker.LastSent, func(summary string) {
 		mgr.updateJob(taskID, "下载中", summary)
 		h.notifyHLSDL(chat, taskID, "下载进度："+summary, "")
 	})
@@ -1416,7 +1443,7 @@ func (h *Handler) runHLSDLJob(jobCtx context.Context, cancel context.CancelFunc,
 		mgr.updateJob(taskID, "重封装中", "")
 		log.Printf("[hlsdl %s] 开始无损重封装 MP4: %s", taskID, filepath.Base(localPath))
 		h.notifyHLSDL(chat, taskID, "开始重封装（无损 faststart）", "")
-		stopRemuxTicker := startHLSDLDirProgressTicker(jobCtx, tmpDir, hlsdlProgressInterval, nil, func(summary string) {
+		stopRemuxTicker := startHLSDLDirProgressTicker(jobCtx, tmpDir, hlsdlProgressInterval, "重封装临时占用", nil, func(summary string) {
 			mgr.updateJob(taskID, "重封装中", summary)
 			h.notifyHLSDL(chat, taskID, "重封装进度："+summary, "")
 		})

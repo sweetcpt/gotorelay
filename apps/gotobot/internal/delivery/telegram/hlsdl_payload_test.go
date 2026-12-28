@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"gotobot/internal/delivery"
 	"gotobot/internal/media/processrun"
 )
 
@@ -582,5 +583,169 @@ func TestHLSDLDirSizeDeduplicatesHardLinksAndSkipsSymlinks(t *testing.T) {
 	got := hlsdlDirSize(dir)
 	if got != int64(len(payload)) {
 		t.Fatalf("hlsdlDirSize() = %d, want %d (must not double-count links)", got, len(payload))
+	}
+}
+
+type stubOpenListLinks struct {
+	webURL    string
+	directURL string
+	err       error
+}
+
+func (s stubOpenListLinks) ResolvePlaybackLinks(_ context.Context, _, _ string) (string, string, error) {
+	return s.webURL, s.directURL, s.err
+}
+
+func TestPostUploadOpenListPreservesWebURLOnDirectLinkError(t *testing.T) {
+	tests := []struct {
+		name      string
+		webURL    string
+		err       error
+		wantWeb   string
+		wantDirect string
+	}{
+		{
+			name:    "missing_sign preserves public web URL",
+			webURL:  "https://pan.example.com/tg/clip.mp4",
+			err:     &delivery.PlaybackLinkError{Stage: "missing_sign", Dir: "/tg", File: "clip.mp4"},
+			wantWeb: "https://pan.example.com/tg/clip.mp4",
+		},
+		{
+			name:   "missing_sign rejects loopback web URL",
+			webURL: "http://127.0.0.1:5244/tg/clip.mp4",
+			err:    &delivery.PlaybackLinkError{Stage: "missing_sign", Dir: "/tg", File: "clip.mp4"},
+		},
+		{
+			name:   "missing_file hides web button",
+			webURL: "https://pan.example.com/tg/clip.mp4",
+			err:    &delivery.PlaybackLinkError{Stage: "missing_file", Dir: "/tg", File: "clip.mp4"},
+		},
+		{
+			name:   "refresh error hides web button",
+			webURL: "https://pan.example.com/tg/clip.mp4",
+			err:    &delivery.PlaybackLinkError{Stage: "refresh", Dir: "/tg", File: "clip.mp4", Err: errors.New("upstream unavailable")},
+		},
+		{
+			name:   "get error hides web button",
+			webURL: "https://pan.example.com/tg/clip.mp4",
+			err:    &delivery.PlaybackLinkError{Stage: "get", Dir: "/tg", File: "clip.mp4", Err: errors.New("timeout")},
+		},
+		{
+			name:   "unstructured error hides web button",
+			webURL: "https://pan.example.com/tg/clip.mp4",
+			err:    errors.New("raw error"),
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &Handler{
+				openListLinks: stubOpenListLinks{
+					webURL: tc.webURL,
+					err:    tc.err,
+				},
+			}
+			gotWeb, gotDirect := h.postUploadOpenList(context.Background(), "task-1", "teldrive:/NSFW/autovideo", []string{"clip.mp4"})
+			if gotWeb != tc.wantWeb || gotDirect != tc.wantDirect {
+				t.Fatalf("got (web=%q, direct=%q), want (web=%q, direct=%q)", gotWeb, gotDirect, tc.wantWeb, tc.wantDirect)
+			}
+		})
+	}
+}
+
+func TestPostUploadOpenListEnvFallbackHidesWebURLOnError(t *testing.T) {
+	tests := []struct {
+		name       string
+		refreshOK  bool
+		getCode    int
+		getSign    string
+		wantWeb    bool
+		wantDirect bool
+	}{
+		{name: "refresh error hides web button", refreshOK: false, getCode: 200, getSign: "sig"},
+		{name: "get error hides web button", refreshOK: true, getCode: 500, getSign: ""},
+		{name: "empty sign preserves web url", refreshOK: true, getCode: 200, getSign: "", wantWeb: true, wantDirect: false},
+		{name: "valid sign returns both", refreshOK: true, getCode: 200, getSign: "sig123", wantWeb: true, wantDirect: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/api/fs/list":
+					code := 200
+					if !tc.refreshOK {
+						code = 500
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"code": code, "message": "msg"})
+				case "/api/fs/get":
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"code":    tc.getCode,
+						"message": "msg",
+						"data":    map[string]any{"sign": tc.getSign},
+					})
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+			t.Setenv("HLSDL_OPENLIST_API", srv.URL)
+			t.Setenv("HLSDL_OPENLIST_TOKEN", "tok")
+			t.Setenv("HLSDL_OPENLIST_PUBLIC_URL", "https://pan.example.com")
+			t.Setenv("HLSDL_OPENLIST_MOUNT", "/tg")
+			h := &Handler{}
+			gotWeb, gotDirect := h.postUploadOpenList(context.Background(), "task-env", "teldrive:/NSFW/autovideo", []string{"clip.mp4"})
+			if (gotWeb != "") != tc.wantWeb || (gotDirect != "") != tc.wantDirect {
+				t.Fatalf("got (web=%q, direct=%q), wantWeb=%v wantDirect=%v", gotWeb, gotDirect, tc.wantWeb, tc.wantDirect)
+			}
+		})
+	}
+}
+
+func TestHLSDLDirProgressSummaryOmitsSyntheticSpeed(t *testing.T) {
+	got := formatHLSDLDirProgressSummary("临时占用", 2*1024*1024*1024)
+	if !strings.Contains(got, "临时占用") || !strings.Contains(got, "2.00 GiB") {
+		t.Fatalf("unexpected summary: %q", got)
+	}
+	if strings.Contains(got, "/s") {
+		t.Fatalf("summary must not invent network speed from dir deltas: %q", got)
+	}
+}
+
+func TestHLSDLDirSizeCoexistingIndependentFilesAndTempCleanup(t *testing.T) {
+	dir := t.TempDir()
+	video := filepath.Join(dir, "video.f137.mp4")
+	audio := filepath.Join(dir, "video.f140.m4a")
+	merged := filepath.Join(dir, "video.mp4")
+	write := func(p string, n int) {
+		if err := os.WriteFile(p, bytes.Repeat([]byte("x"), n), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(video, 1000)
+	write(audio, 200)
+	write(merged, 1200)
+	if got := hlsdlDirSize(dir); got != 2400 {
+		t.Fatalf("coexisting independent files dir size = %d, want 2400", got)
+	}
+	// After yt-dlp removes temporary source streams, dir size drops to final output.
+	if err := os.Remove(video); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(audio); err != nil {
+		t.Fatal(err)
+	}
+	if got := hlsdlDirSize(dir); got != 1200 {
+		t.Fatalf("after temp cleanup dir size = %d, want 1200", got)
+	}
+}
+
+func TestPostUploadOpenListRejectsLoopbackEnvFallback(t *testing.T) {
+	t.Setenv("HLSDL_OPENLIST_API", "")
+	t.Setenv("HLSDL_OPENLIST_TOKEN", "")
+	t.Setenv("HLSDL_OPENLIST_PUBLIC_URL", "http://127.0.0.1:5244")
+	h := &Handler{}
+	webURL, directURL := h.postUploadOpenList(context.Background(), "task-2", "teldrive:/NSFW/autovideo", []string{"clip.mp4"})
+	if webURL != "" || directURL != "" {
+		t.Fatalf("expected empty URLs for loopback fallback, got web=%q direct=%q", webURL, directURL)
 	}
 }
