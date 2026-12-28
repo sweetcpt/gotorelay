@@ -1,0 +1,92 @@
+# GotoRelay Agent 工作规范
+
+所有代理遵循此文件，默认简体中文。每次接手和收尾都主动管理 Git，无需用户逐项提醒。
+
+## 0. 先恢复任务，再开始开发
+
+1. 从仓库根目录运行 `git status --short --branch`、`git log -5 --oneline`、`git worktree list`。本机已安装时运行 `git relay-health --online`，否则运行 `uv run --no-project python -B tools/git_health.py --online`。安装说明见 [开发文档](docs/development.md#git-管理)。不要把缓存的远端状态当成实时证据。
+2. 查看主工作区的 `artifacts/git-status.md` 和 `artifacts/handoffs/`。按分支、工作区、提交和 PR 核对重叠修改。优先续接本人任务，确认没有其他写入者后再接手。保护其他代理的未提交代码。旧分支没有工具时从主工作区读取本规范并使用已安装的 Git 命令。
+3. 用 `git rev-parse --path-format=absolute --git-common-dir` 定位共享 Git 目录。本机如有 `relay-private/operations.md`，在操作前读取当地补充约定。不要打印、复制到仓库或向外提交私人配置。技能按实际任务按需加载，优先主工作区的项目技能。
+4. 按第 4 节使用独立分支和工作区。每个可验证的小改动及时逐文件审查并提交。中断或收尾前更新交接，记录任务、负责人、当前阶段、验证、阻塞及下一步，命令见开发文档。禁止把未提交改动或 stash 当成唯一交接记录。
+5. 按本轮授权连续完成第 2 节的交付步骤。PR 写清变更、风险、验证和未验证项。合并前重新 fetch，使用 `git merge-base --is-ancestor public/master HEAD` 核实基线。合并后回读主线，只对空闲且无冲突的本地 master 快进同步。发布另需授权。
+6. 收尾重跑健康检查，核对未提交、未推送、PR 与检查结果及归档条件。按治理工具回收本任务的临时工作区，保留恢复所需分支。其他任务的旧分支和 stash 只做清单，禁止按时间自动删除。报告已达到的阶段和剩余风险。
+
+## 1\. 项目定位与核心组件
+
+多来源内容采集、直播录制与多目标投递平台：Go 核心 **GotoBot** 负责身份/路由、采集、下载、队列、账本、投递与嵌入式 WebUI；Python 组件负责部分社交监控与独立录制。
+
+链路：`发现/录制 → 稳定来源身份 → 交付规则 → TaskID/持久账本 → 队列/Worker → 下载与逐目标交付 → 平台回执 → 清理门禁`
+
+|路径|职责|
+|-|-|
+|`apps/gotobot/cmd/gotobot/`、`internal/config/`|Go 入口、YAML 加载、默认值与启动校验。|
+|`apps/gotobot/internal/collector/`|采集、Archive、游标、baseline、恢复与 owner 门禁。|
+|`apps/gotobot/internal/server/ops/`、`internal/server/ops/web/`|People/Binding、Source Registry、交付规则、WebUI 与任务 API。|
+|`apps/gotobot/internal/scheduler/tasks/`、`internal/scheduler/taskqueue/`、`internal/scheduler/worker/`|JSON 持久账本、outbox、调度、执行与逐目标回执（local 默认 / Asynq）。|
+|`apps/gotobot/internal/media/download/`、`internal/delivery/`、`internal/delivery/telegram/`|媒体下载校验、B 站/A 站投稿与 Telegram MTProto 发送。|
+|`apps/gotobot/internal/delivery/qqlink/`|QQ 网关、群路由、分片上传、独立群账本与频控。|
+|`apps/gotobot/internal/security/cookiepool/`、`internal/security/credentials/`、`internal/media/processrun/`|Cookie scope、凭据解析与子进程控制。|
+|`services/monitor/monitor.py`|X/Instagram/YouTube 监控；与 Go 共用同一本地 Instagram 会话池或分来源独占。|
+|`services/showroom/`、`services/streamlink/recorder.py`|独立录制、交付请求、回执核验与源文件清理协调。|
+|`apps/gotobot/y2a\_bridge/`、`acfun/`、`yt-dlp-missav-plugin/`|可选投稿桥与独立工具（有源码不代表生产启用）。|
+
+## 2\. 长期规则、安全边界与业务不变量
+
+* **来源与对象**：来源以 `site/account/content\_id` 标识；ME LINK/JOY LINK 为来源，QQ LINK 为 QQ 群链路；人物、来源账号、投稿账号、目标频道/群各自独立，复用 People/Binding。
+* **回执与清理**：受理、入队、下载、`done` 与健康检查都不等于逐目标成功回执；未知外发标为 `uncertain` 先对账，禁止重放旧任务制造假成功。未满足全部目标回执与文件所有权门禁不得删媒体；首轮 baseline 与新内容分开，旧 seen 不能标为 `legacy\_completed`；保存规则仅影响后续任务。
+* **单 owner 与风控**：同一账号禁止 Go 与 Monitor 并行发现；Go Instagram bootstrap 仅 Stories，共享会话池保留真实风控暂停，禁止换 Cookie/账号/IP 或重启绕过。Streamlink 通用 Cookie 默认空。保留现有账本/上传器/录制器，不重造重型框架。
+* **单机原则**：本项目是单台 VPS 个人 Bot。修旧问题优先做减法，故障优先启动自愈。禁止分布式 fencing token、generation/manifest 代次闸门、重启不自动释放的持久化锁及人工解锁 CLI。
+* **WebUI**：沿用现有设计系统与紧凑层级，保持默认暖橙主题和其他已支持皮肤的兼容性。涉及视觉或交互变更时，按影响范围复验两套主题的宽窄屏布局和相关交互；选来源账号不暗中改全局绑定；未确认状态不标为成功交付。
+* **知识库保密 vs 业务存储/备份**：Cookie、密钥、session、state、ledger、录制媒体、备份文件及私有账号/邮箱/挂载路径严禁进入 Git、Issue、日志、聊天或云端知识库（`.gitignore` 不保证覆盖所有私有配置，暂存逐文件审查）；测试临时产物放 `$env:TEMP` 并清理。已授权的业务归档或压缩备份仅在私有运行环境按存储策略执行，不得混入未脱敏配置、凭据或数据库。
+* **生产、发布与回滚门禁**：
+
+  * **常态只读**：未获本轮明确授权，禁止合并 `master`、推送源码、发布、重启/修改生产、删除业务数据或真实外发。
+  * **紧急止血优先**：当生产环境处于高危临界状态（如磁盘使用率 > 95%、服务濒临崩溃）且用户明确要求“立刻处理/删除/解除限制”时，**止血优先于改代码**——优先在核实回执与归属后直接清理可释放缓存释放空间，再评估代码热更新；并将传输、备份、重启、健康核验合并为一个原子动作执行，禁止每传几 MB 碎片化汇报。
+  * **变更与回滚**：生产变更前核实主机（Linux `x86\_64`）、活动录制/任务、限权备份与可用回滚；回滚须保留最新账本、回执与已轮换凭据，禁止以旧快照覆盖新业务。正式发布使用审核过的独立导出历史与 SemVer `vX.Y.Z` CI 制品，并分别核对凭据撤销与第三方许可权利。
+
+### 每轮修复交付清单
+
+每次新增修复或补丁后，都要从最新修复提交重新核对以下步骤。按本轮授权连续推进到最后一个已授权步骤，不等用户逐项催办。沿用第 2 节授权边界，本清单不授予合并、推送或生产变更权限。
+
+1. **验证与提交**：本地只做第 5 节快检，逐文件审查并仅提交本任务改动。交接时报告分支、SHA、快检结果和待云端验证项。
+2. **主线与 GitHub（PR 前置验收）**：获授权后推送任务分支并向 `public/master` 发起 PR。**合并前**须确保分支基于最新 `public/master`（如主线已前移则先同步主线），在 PR 上跑完所有必需 CI 与 Security checks；全部通过且获合入授权后再合并。回读远端 master 的实际 SHA，再同步空闲的本地主线。
+3. **CI / CD 分离与发版核验**：PR 已基于最新 `public/master` 跑绿全部必需检查的，合并后**无需重复手动触发全量慢测试**；`.github/workflows/release-candidate.yml` 直接采信同一 `master` SHA 上已完成的 `push` 或 `workflow_dispatch` CI（要求 `ci-gate` 为 `success`、未跳过必需 job 为 `success`、同 SHA `Security checks` 绿灯）并构建带精确 SHA 的 `linux-amd64` 制品与 `.sha256` 校验和。未触发、排队、失败或取消都不能放行，新增提交禁止沿用旧提交绿灯。
+4. **VPS 部署**：按第 2、3 节核实生产目标、活动录制与任务、备份及回滚点，核对制品来源和校验和后再切换。若主线已前移，先确认部署范围和目标 SHA，禁止混用不同提交的检查结果与制品。
+5. **线上验收**：核对运行版本或进程二进制哈希，复查服务健康并重走原故障路径。MCP 录播修复应对照同一时段的源文件、接口分页总数、渠道状态及逐目标回执，不能只凭服务在线或 HTTP 200 判定修复生效。
+6. **交接**：报告本轮完成的阶段及对应证据。未执行阶段可合并说明。正式发布逐项报告修复 SHA、本地和远端主线、两套检查、VPS 运行版本及业务验收结果。受阻或未授权时写明停在哪一步、原因和下一步；不得把本地通过写成已上线。
+
+## 3. 运维补充
+
+遵循共享 Git 目录下的本机补充约定。连接器失败时，按已有授权和本机配置使用备用连接。未核实生产目标及授权时仅做本地检查。
+
+* **磁盘告警与任务卡死三联查 SOP**：遇到“任务卡住 / 磁盘空间不足”时，**必须在一个回合内并行查清以下 3 项**，禁止挤牙膏式分步排查：
+
+  1. **准入阈值（`internal/scheduler/worker/diskguard.go`）**：当前剩余空间 vs 暂停下载阈值。
+  2. **清理门禁（`internal/scheduler/tasks/contract.go` / `cmd/gotobot/main.go`）**：已投递（`done`）任务的媒体文件为何未释放？检查 `cleanup\_after` 保留时长（默认 2 小时）和扫描周期。
+  3. **空间大户定位**：使用 `df -h` 和单层 `du -h --max-depth=2 /opt /var` 快速定位，**严禁对包含海量小文件的目录执行无深度限制的递归遍历**（防止打满 VPS I/O 导致雪崩）。
+* **VPS 部署前置门禁**：CI 与 Security checks 必须 job 级全绿（见第 6 节）后才切换生产二进制。部署窗口先核对账本无 `running`/`queued`/`blocked` 活动任务，历史 `pending`/`uncertain` 保持原样不重放、不删除。备份目录若为 `root:root 700`，用 `sudo cp -p` / `sudo chmod` 建限权回滚点；替换用同文件系统 `mv -f` 原子切换，重启用 `sudo systemctl`，**绝不覆盖账本、回执、凭据或配置**。
+* **本机 PowerShell 脚本防踩坑**：含 bash `$var` 的多行脚本一律用单引号 here-string `@'...'@`（双引号 `@"..."@` 会被 PowerShell 提前展开，破坏 bash 变量）；目标形如 `"$var:path"` 必须写作 `"${var}:path"`，否则 `$var:` 被解析为变量作用域导致语法错误。
+
+## 4\. Git、Worktree 与并行开发
+
+* 开工先查 `git status --short --branch`、`git log -5 --oneline`、`git worktree list`。
+* 唯一正式主线为 `public/master`。核实最新远端提交后，从该提交创建独立任务分支和独立 worktree。每个 Agent 只在自己的工作区写入，不在 `master` 上开发，不直推主线或旧 `origin`。
+* 发现其他任务的改动时，保留原工作区及分支，另建 worktree。禁止在他人的工作区切分支、暂存、stash 或提交。共享文件由主审协调一人修改。
+* **独立导出历史移植铁律**：`master` 为独立导出历史，与旧内部历史无共同祖先，严禁对旧分支直接 `git merge`。从旧分支或旧 worktree 移植修复时，必须用 `git diff --no-ext-diff` 逐文件对照 `master` 合并，\*\*禁止直接整文件覆盖（`Copy-Item`）\*\*以免覆盖 `master` 新增测试或最新逻辑。
+* 保护他人未提交/未跟踪成果；禁止 `git add -A`、未授权 `reset`/`clean`、强推或历史重写。`yt-dlp-missav-plugin/` 为独立嵌套仓库；`artifacts/`、`\_archive/`、`\_backup/` 不得覆盖正式代码。
+
+### Worktree 生命周期
+
+* **目录约定**：正式源码留在 `tgbotnew/`；手动 worktree 放 `tgbotnew/dev/worktrees/<task>`；构建与验收证据放 `tgbotnew/artifacts/`；历史归档放 `tgbotnew/\_archive/`（均已忽略，禁止在桌面新建 `tgbotnew-\*` 同级目录）。Codex/Claude Code 自管 worktree 留在客户端官方目录，不手工搬动。
+* **安全回收**：回收只通过 `uv run --no-project python -B tools/worktree_governance.py`：先 `status` / `plan`（默认 dry-run），确认后再 `apply --manifest <plan> --yes`；删除 worktree 前必须保留分支 ref，需要时用 `restore --manifest <plan>` 重建。工具禁止 `--force`：不删除未提交/未跟踪/敏感忽略文件，不解除他人锁，不移动主工作区。`apply` 在删除前重新读取真实 HEAD、分支、`git worktree lock` 与 `index.lock`（经 `git rev-parse --git-path` 定位），任何变化立即阻止；进程枚举失败则整批拒绝。判定 `block` 的条目保持原状；`hold` 的未集成分支默认保留，仅所有者确认后才可用 `--include-unmerged`。重复 `apply` 保留原始移除记录，不覆盖恢复历史。
+* **缓存与归还**：只清理可重建缓存（Go build cache、`\_\_pycache\_\_`、pip/uv cache、`node\_modules`），不按目录名推断所有权；恢复包、账本、回执、媒体、Cookie 与私有配置永不进入自动清理。会话结束前归还本任务创建的临时 worktree、进程和缓存；长期保留的工作区必须有对应分支或 HANDOFF 入口。
+
+## 5. 本地快检与 GitHub CI
+
+* 本地只跑秒级检查，如 `git diff --check`、格式检查和少量相关单测。全量测试、Race、浏览器、跨进程集成、Docker、发布构建及回滚演练全部使用 GitHub 托管 Runner，不启动本机或 WSL Runner。
+* 验收优先模拟真实业务，再看可靠性和速度。按 OpenSpec 和原故障路径核对实际断言。必需场景缺失、跳过、取消或未执行都不能算通过。
+* **PR 即测试门禁，主线只做发版构建**：合并前在最新 `public/master` 上跑绿 PR 的全部必需 CI 与 Security checks；合入后直接走 `release-candidate.yml`（采信同 SHA `push` / `workflow_dispatch` CI 绿灯与 `Security checks` 绿灯）构建并核对目标 `master` SHA 的 Linux amd64 制品及 `.sha256` 校验和，无需每次重复手动触发全量 CI。构建说明见 [开发文档](docs/development.md)。
+
+## 6. CI 排障
+
+* 按提交 SHA 和 job 核对结论。失败先查脱敏验收报告或失败步骤日志，区分排队、环境安装和测试耗时。仅确认临时基础设施故障后重跑失败任务。

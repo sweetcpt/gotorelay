@@ -117,3 +117,7 @@ apps/gotobot/NUL
 **/.codex-go-cache/
 **/.testdeps/
 **/.cache/
+
+# Local-only agent configuration and tooling state
+/.local/
+/.wrangler/
