@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gotobot/internal/config"
@@ -55,6 +56,25 @@ const (
 	archiveOpenListTargetID  = "openlist-gdrive"
 	archiveOpenListRemoteDir = "Archive"
 )
+
+var lastTaskIDNano atomic.Int64
+
+// nextTaskIDNano returns a strictly increasing Unix-nanosecond task ID so
+// consecutive tasks created within the same clock tick (common on Windows)
+// cannot collide in the ledger.
+func nextTaskIDNano() int64 {
+	now := time.Now().UnixNano()
+	for {
+		prev := lastTaskIDNano.Load()
+		next := now
+		if next <= prev {
+			next = prev + 1
+		}
+		if lastTaskIDNano.CompareAndSwap(prev, next) {
+			return next
+		}
+	}
+}
 
 type Handler struct {
 	cfg           config.Config
@@ -235,7 +255,7 @@ func (h *Handler) enqueueGetWithMode(ctx context.Context, chat tasks.Target, use
 		publicInstagram = true
 	}
 	task := tasks.Task{
-		ID:                      fmt.Sprintf("%d", time.Now().UnixNano()),
+		ID:                      strconv.FormatInt(nextTaskIDNano(), 10),
 		Kind:                    tasks.KindGet,
 		TelegramPublicInstagram: publicInstagram,
 		ChatID:                  chat.ID,
@@ -308,7 +328,7 @@ func (h *Handler) enqueueGetWithArchive(ctx context.Context, chat tasks.Target, 
 		normalizedURL = canonicalIG
 	}
 	task := tasks.Task{
-		ID:                      fmt.Sprintf("%d", time.Now().UnixNano()),
+		ID:                      strconv.FormatInt(nextTaskIDNano(), 10),
 		Kind:                    tasks.KindGet,
 		TelegramPublicInstagram: true,
 		ChatID:                  chat.ID,
@@ -357,7 +377,7 @@ func (h *Handler) enqueueTag(ctx context.Context, chat tasks.Target, userID int6
 		count = h.runtimeCfg.Get().MaxTagCount
 	}
 	task := tasks.Task{
-		ID:        fmt.Sprintf("%d", time.Now().UnixNano()),
+		ID:        strconv.FormatInt(nextTaskIDNano(), 10),
 		Kind:      tasks.KindTag,
 		ChatID:    chat.ID,
 		Target:    chat,
