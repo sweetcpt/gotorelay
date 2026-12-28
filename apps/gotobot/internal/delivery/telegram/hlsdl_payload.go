@@ -1028,14 +1028,15 @@ func (h *Handler) postUploadOpenList(ctx context.Context, taskID, remoteDest str
 	if apiBase != "" {
 		if err := refreshOpenListCache(ctx, nil, apiBase, token, openListDir); err != nil {
 			log.Printf("[hlsdl %s] 刷新 OpenList 缓存失败 stage=refresh", taskID)
-		} else {
-			log.Printf("[hlsdl %s] 已刷新 OpenList 目录缓存", taskID)
+			return "", ""
 		}
-		if s, err := fetchOpenListFileSign(ctx, nil, apiBase, token, openListFilePath); err != nil {
+		log.Printf("[hlsdl %s] 已刷新 OpenList 目录缓存", taskID)
+		s, err := fetchOpenListFileSign(ctx, nil, apiBase, token, openListFilePath)
+		if err != nil {
 			log.Printf("[hlsdl %s] 获取 OpenList 直链签名失败 stage=get_sign", taskID)
-		} else {
-			sign = s
+			return "", ""
 		}
+		sign = s
 	}
 	if !delivery.IsPubliclyRoutableURL(publicURL) {
 		return "", ""

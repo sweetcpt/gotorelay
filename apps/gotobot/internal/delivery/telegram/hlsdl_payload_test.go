@@ -652,6 +652,55 @@ func TestPostUploadOpenListPreservesWebURLOnDirectLinkError(t *testing.T) {
 	}
 }
 
+func TestPostUploadOpenListEnvFallbackHidesWebURLOnError(t *testing.T) {
+	tests := []struct {
+		name       string
+		refreshOK  bool
+		getCode    int
+		getSign    string
+		wantWeb    bool
+		wantDirect bool
+	}{
+		{name: "refresh error hides web button", refreshOK: false, getCode: 200, getSign: "sig"},
+		{name: "get error hides web button", refreshOK: true, getCode: 500, getSign: ""},
+		{name: "empty sign preserves web url", refreshOK: true, getCode: 200, getSign: "", wantWeb: true, wantDirect: false},
+		{name: "valid sign returns both", refreshOK: true, getCode: 200, getSign: "sig123", wantWeb: true, wantDirect: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/api/fs/list":
+					code := 200
+					if !tc.refreshOK {
+						code = 500
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"code": code, "message": "msg"})
+				case "/api/fs/get":
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"code":    tc.getCode,
+						"message": "msg",
+						"data":    map[string]any{"sign": tc.getSign},
+					})
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+			t.Setenv("HLSDL_OPENLIST_API", srv.URL)
+			t.Setenv("HLSDL_OPENLIST_TOKEN", "tok")
+			t.Setenv("HLSDL_OPENLIST_PUBLIC_URL", "https://pan.example.com")
+			t.Setenv("HLSDL_OPENLIST_MOUNT", "/tg")
+			h := &Handler{}
+			gotWeb, gotDirect := h.postUploadOpenList(context.Background(), "task-env", "teldrive:/NSFW/autovideo", []string{"clip.mp4"})
+			if (gotWeb != "") != tc.wantWeb || (gotDirect != "") != tc.wantDirect {
+				t.Fatalf("got (web=%q, direct=%q), wantWeb=%v wantDirect=%v", gotWeb, gotDirect, tc.wantWeb, tc.wantDirect)
+			}
+		})
+	}
+}
+
 func TestHLSDLDirProgressSummaryOmitsSyntheticSpeed(t *testing.T) {
 	got := formatHLSDLDirProgressSummary("临时占用", 2*1024*1024*1024)
 	if !strings.Contains(got, "临时占用") || !strings.Contains(got, "2.00 GiB") {
