@@ -409,3 +409,22 @@ another agent workflow or test framework:
 - Git [worktree](https://git-scm.com/docs/git-worktree) and
   [GitHub branch cleanup](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-the-automatic-deletion-of-branches):
   remove only clean worktrees, keep branch refs, and prune merged heads.
+
+## Git 管理
+
+一个任务使用一个有名字的分支和一个独立工作区。跨客户端共用 [AGENTS.md](../AGENTS.md)。
+先审查工具，再在可信工作区执行一次安装。依赖 Git、uv、Python 3.11+ 和 Gitleaks 8，在线查询另需已登录的 GitHub CLI。
+正式远端命名为 `public`，主线为 `public/master`。
+
+```sh
+uv run --no-project python -B tools/git_health.py --install
+git relay-health --online
+git relay-health --note "采集维护人 · 修复快拍状态 · 单测通过 · 等待 PR 检查 · 绿灯后复核基线"
+```
+
+- 安装只影响本仓库。共享 Git 目录中的工具副本供全部工作区使用，避免切换分支改变钩子代码。更新工具后从已审查的版本重新安装。遇到已有钩子先手动集成。
+- 提交前拦截主线、游离 HEAD、常见私人文件、空白错误和 Gitleaks 对暂存区的发现。推送前检查远端名、目标分支、主线保护及非快进更新。钩子仅为本地辅助，不能替代人工审查、远端权限和 CI。推送前还要核对 public 的实际地址。
+- 每次提交自动在主工作区的 `artifacts/handoffs/` 更新分支与提交号，保留人工摘要。摘要仅写脱敏信息，禁止写入凭据、私有路径或用户数据。未提交的修改仍只在对应工作区。
+- `git relay-health` 离线生成 `artifacts/git-status.md`。开工、收尾与日常巡检加 `--online` 查询真实远端和 PR。查询失败显示未核实，退出码非零。报告不修改索引、分支和业务数据，不证明部署或业务验收成功。
+- 工作区回收只用 `tools/worktree_governance.py`，先 status 和 plan，再核对清单。保留恢复所需分支及清单；过期或无同名远端不足以证明代码可删。
+- 需要撤销本工具时，先确认当前 `core.hooksPath` 指向共享 Git 目录的 `relay-hooks`，再执行 `git config --local --unset core.hooksPath` 和 `git config --local --unset alias.relay-health`，保留交接记录。
