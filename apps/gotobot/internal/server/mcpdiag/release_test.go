@@ -81,3 +81,67 @@ func TestRuntimeReleaseRejectsOversizedMetadata(t *testing.T) {
 		t.Fatal("unbounded metadata accepted")
 	}
 }
+
+func TestMonitorVersionVerifiesBothInstallLayouts(t *testing.T) {
+	for _, layout := range []string{"gotorelay", "tg-bot-go"} {
+		t.Run(layout, func(t *testing.T) {
+			opt := t.TempDir()
+			root := filepath.Join(opt, layout)
+			dir := filepath.Join(root, "monitor")
+			if layout == "tg-bot-go" {
+				dir = filepath.Join(opt, "idol-monitor")
+			}
+			for _, path := range []string{root, dir} {
+				if err := os.MkdirAll(path, 0755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write := func(path string, data []byte) {
+				t.Helper()
+				if err := os.WriteFile(path, data, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeJSON := func(name string, value any) string {
+				t.Helper()
+				raw, err := json.Marshal(value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				write(filepath.Join(root, name), raw)
+				sum := sha256.Sum256(raw)
+				return hex.EncodeToString(sum[:])
+			}
+			commit := strings.Repeat("a", 40)
+			parent := ComponentVersion{State: "verified", Commit: commit, Version: "v0.3.13", ReleaseID: "gotorelay-" + commit[:12]}
+			manifest := releaseManifest{SchemaVersion: 1, ReleaseVersion: parent.Version, ReleaseID: parent.ReleaseID, BuildCommit: commit}
+			cgo := false
+			manifest.Platform.OS, manifest.Platform.Arch, manifest.Platform.CGO = "linux", "amd64", &cgo
+			for _, name := range []string{"control.py", "instagram_pool.py", "scoped_media.py", "scoped_media_guest.py", "requirements.txt", "requirements-scoped-media.txt"} {
+				data := []byte(name)
+				sum := sha256.Sum256(data)
+				manifest.RuntimeFiles = append(manifest.RuntimeFiles, releaseRuntimeFile{Path: "monitor/" + name, SHA256: hex.EncodeToString(sum[:])})
+				if layout != "tg-bot-go" || strings.HasSuffix(name, ".py") {
+					write(filepath.Join(dir, name), data)
+				}
+			}
+			write(filepath.Join(root, "COMMIT"), []byte(commit))
+			writeJSON("PROVENANCE.json", releaseProvenance{
+				SchemaVersion: 1, ReleaseVersion: parent.Version, ReleaseID: parent.ReleaseID, BuildCommit: commit,
+				ManifestSHA256: writeJSON("MANIFEST.json", manifest),
+			})
+			executable := filepath.Join(root, "gotobot")
+			if layout == "tg-bot-go" {
+				executable = filepath.Join(root, "tgbot")
+			}
+			got := monitorVersion(executable, parent)
+			if got.State != "verified" || got.Version != parent.Version || got.ReleaseID != parent.ReleaseID || got.Commit != commit || !shaPattern.MatchString(got.ArtifactSHA256) {
+				t.Fatalf("installed monitor evidence = %+v", got)
+			}
+			write(filepath.Join(dir, "control.py"), []byte("different bytes"))
+			if got := monitorVersion(executable, parent); got.State != "mismatch" || got.Version != "unknown" {
+				t.Fatalf("changed monitor evidence = %+v", got)
+			}
+		})
+	}
+}

@@ -39,6 +39,10 @@ FILES = {
     "monitor/scoped_media.py": "opt/idol-monitor/scoped_media.py",
     "monitor/scoped_media_guest.py": "opt/idol-monitor/scoped_media_guest.py",
 }
+RELEASE_METADATA = {
+    name: f"opt/tg-bot-go/{name}"
+    for name in ("MANIFEST.json", "PROVENANCE.json", "COMMIT")
+}
 LEDGER = "opt/tg-bot-go/state/task-ledger.json"
 DEFAULT_DATA_DIR = "opt/tg-bot-go"
 # Verified against GitHub Release v0.2.7 (Actions run 46560643698, commit f9df7d7f) and the current VPS component hashes.
@@ -371,7 +375,7 @@ def files_for_release(release: Path) -> dict[str, str]:
     optional = release / "go/gotorelay-data"
     if optional.is_file():
         files["go/gotorelay-data"] = "opt/tg-bot-go/gotorelay-data"
-    return files
+    return files | RELEASE_METADATA
 
 
 def _require_root_or_disposable(root: Path) -> None:
@@ -712,7 +716,10 @@ def deploy(release: Path, root: Path, services, expected_sha: str = BASELINE_SHA
         path = destination(root, target)
         if path.exists() and not path.is_file():
             raise UpgradeError("existing target is not a regular file")
-        info = path.stat() if path.exists() else owner
+        if path.exists():
+            info = path.stat()
+        else:
+            info = path.parent.stat() if source in RELEASE_METADATA else owner
         prior[target] = {"exists": path.exists(), "mode": info.st_mode & 0o777, "uid": info.st_uid, "gid": info.st_gid}
         prior[target]["candidate_sha256"] = digest(release / source)
         if path.exists():
@@ -791,7 +798,10 @@ def deploy(release: Path, root: Path, services, expected_sha: str = BASELINE_SHA
             if sqlite_runtime and (any(services.active(unit) for unit in PRODUCERS + ("tgbot.service",))
                                    or digest(release / source) != info["candidate_sha256"]):
                 raise UpgradeError("writer active or release changed during maintenance")
-            mode = info["mode"] if info["exists"] else (0o755 if source.startswith("go/") else 0o644)
+            if source in RELEASE_METADATA:
+                mode = 0o644
+            else:
+                mode = info["mode"] if info["exists"] else (0o755 if source.startswith("go/") else 0o644)
             _copy_atomic(release / source, destination(root, target), mode, info["uid"], info["gid"])
             switched.append(target)
             if digest(destination(root, target)) != info["candidate_sha256"]:
@@ -914,9 +924,12 @@ def rollback(root: Path, services, backup: Path, data_dir: Path | None = None, *
         raise UpgradeError("backup manifest is unavailable")
     prior = json.loads(manifest.read_text(encoding="utf-8"))
     required = set(FILES.values())
-    allowed = required | {"opt/tg-bot-go/gotorelay-data"}
+    metadata = set(RELEASE_METADATA.values())
+    allowed = required | metadata | {"opt/tg-bot-go/gotorelay-data"}
     if not isinstance(prior, dict) or not required.issubset(set(prior)) or not set(prior).issubset(allowed):
         raise UpgradeError("backup manifest has unexpected targets")
+    if metadata.intersection(prior) and not metadata.issubset(prior):
+        raise UpgradeError("backup manifest has incomplete release metadata")
     if any(services.active(name) for name in PRODUCERS):
         raise UpgradeError("producer, upload, timer, MCP adapter or Streamlink service is still active")
     for target, info in prior.items():

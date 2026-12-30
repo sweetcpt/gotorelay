@@ -279,10 +279,7 @@ func (s *MCPReadService) collectorStateLogEntries(cutoff time.Time) ([]mcpdiag.L
 		if st.UpdatedAt.Before(cutoff) {
 			continue
 		}
-		code := mcpdiag.ClassifyError(st.LastError)
-		if code == "" && st.ConsecutiveFail > 0 {
-			code = "source_failure"
-		}
+		code := collectorDiagnosticCode(st.LastError, st.ConsecutiveFail)
 		status := "ok"
 		if code != "" || st.ConsecutiveFail > 0 {
 			status = "failed"
@@ -291,6 +288,14 @@ func (s *MCPReadService) collectorStateLogEntries(cutoff time.Time) ([]mcpdiag.L
 		out = append(out, mcpdiag.LogEntry{At: st.UpdatedAt.UTC(), EventID: s.alias("diag_evt_", "collector|"+st.SourceKey+"|"+st.UpdatedAt.UTC().Format(time.RFC3339Nano)), CorrelationID: s.alias("corr_", st.SourceKey), Source: "collector_state", Module: "collector", Stage: "poll", Level: mcpdiag.Level(status, code), Status: status, SourceAlias: alias, ErrorCode: code, ErrorCategory: mcpdiag.ErrorCategory(code), Summary: mcpdiag.SafeSummary(code), Retryable: mcpdiag.Retryable(code)})
 	}
 	return out, nil
+}
+
+func collectorDiagnosticCode(lastError string, consecutiveFailures int) string {
+	code := mcpdiag.ClassifyError(lastError)
+	if code == "" && consecutiveFailures > 0 {
+		return "source_failure"
+	}
+	return code
 }
 
 func (s *MCPReadService) collectorArchiveLogEntries(cutoff time.Time) ([]mcpdiag.LogEntry, error) {
@@ -586,7 +591,7 @@ func (s *MCPReadService) DiagnoseSource(ctx context.Context, sourceAlias string)
 				continue
 			}
 			matched = true
-			code := mcpdiag.ClassifyError(st.LastError)
+			code := collectorDiagnosticCode(st.LastError, st.ConsecutiveFail)
 			result.Facts = append(result.Facts,
 				mcpdiag.Fact{Key: "collector_failures", Value: strconv.Itoa(st.ConsecutiveFail)},
 				mcpdiag.Fact{Key: "source_type", Value: "collector"},
@@ -646,21 +651,21 @@ func (s *MCPReadService) ComponentVersions(ctx context.Context) ([]mcpdiag.Compo
 	}
 	base := mcpdiag.RuntimeComponentVersion("gotobot")
 	now := base.ObservedAt
-	items := []mcpdiag.ComponentVersion{base, mcpdiag.RuntimeComponentVersion("gotorelay-mcp"), mcpdiag.RuntimeComponentVersion("gotorelay-data")}
+	items := []mcpdiag.ComponentVersion{
+		base,
+		mcpdiag.RuntimeComponentVersion("gotorelay-mcp"),
+		mcpdiag.RuntimeComponentVersion("gotorelay-data"),
+		mcpdiag.RuntimeComponentVersion("monitor"),
+	}
 	for _, item := range []struct {
 		name       string
 		configured bool
 	}{
-		{"monitor", s.d.collectorState != nil || s.d.collectorRuntime != nil},
 		{"showroom", s.d.showroom != nil || s.d.showroomDelivery != nil},
 		{"streamlink", s.d.streamlink != nil},
 		{"qqlink", s.d.qqLink != nil},
 	} {
 		if !item.configured {
-			continue
-		}
-		if item.name == "monitor" {
-			items = append(items, mcpdiag.RuntimeComponentVersion("monitor"))
 			continue
 		}
 		if item.name == "showroom" || item.name == "qqlink" {
@@ -682,6 +687,10 @@ func (s *MCPReadService) ReleaseStatus(ctx context.Context) (mcpdiag.ReleaseStat
 	if err != nil {
 		return mcpdiag.ReleaseStatus{}, err
 	}
+	return reconcileComponentVersions(status, versions), nil
+}
+
+func reconcileComponentVersions(status mcpdiag.ReleaseStatus, versions []mcpdiag.ComponentVersion) mcpdiag.ReleaseStatus {
 	status.Components = versions
 	for _, component := range versions {
 		if component.State == "verified" || component.State == "embedded" {
@@ -694,7 +703,7 @@ func (s *MCPReadService) ReleaseStatus(ctx context.Context) (mcpdiag.ReleaseStat
 			status.State = "partial"
 		}
 	}
-	return status, nil
+	return status
 }
 
 // DiagnosticCorrelation returns a stable opaque correlation alias for a

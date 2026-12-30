@@ -56,7 +56,7 @@ class MaintenanceTest(unittest.TestCase):
         self.root = Path(self.tmp.name)
         (self.root / ".gotorelay-disposable").touch()
         self.release = self.root / "release"
-        for source, target in upgrade.FILES.items():
+        for source, target in upgrade.files_for_release(self.release).items():
             p = self.release / source
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_bytes(("new:" + source).encode())
@@ -544,7 +544,11 @@ class MaintenanceTest(unittest.TestCase):
         release_common.write_json(self.release / "PROVENANCE.json", provenance)
         release_common.write_checksums(self.release)
 
+        old_commit = self.root / upgrade.RELEASE_METADATA["COMMIT"]
+        old_commit.write_bytes(b"previous commit\n")
         backup = upgrade.deploy(self.release, self.root, self.services, self.expected)
+        for source, target in upgrade.RELEASE_METADATA.items():
+            self.assertEqual((self.root / target).read_bytes(), (self.release / source).read_bytes())
         self.assertEqual(
             (self.root / upgrade.FILES["go/gotobot"]).read_bytes(),
             (self.release / "go/gotobot").read_bytes(),
@@ -553,6 +557,9 @@ class MaintenanceTest(unittest.TestCase):
         self.services.states["showroom-upload.timer"] = False
         upgrade.rollback(self.root, self.services, backup)
         self.assertEqual((self.root / upgrade.FILES["go/gotobot"]).read_bytes(), self.old_binary)
+        self.assertEqual(old_commit.read_bytes(), b"previous commit\n")
+        for source in ("MANIFEST.json", "PROVENANCE.json"):
+            self.assertFalse((self.root / upgrade.RELEASE_METADATA[source]).exists())
         self.assertIn("uncertain", self.ledger.read_text())
 
     def test_rollback_creates_pre_rollback_backup_and_preserves_array_ledger_and_new_receipts(self):
@@ -880,7 +887,7 @@ class RealSystemdTest(unittest.TestCase):
         self.root = Path(self.tmp.name)
         (self.root / ".gotorelay-disposable").touch()
         self.release = self.root / "release"
-        for source, target in upgrade.FILES.items():
+        for source, target in upgrade.files_for_release(self.release).items():
             p = self.release / source
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_bytes(("new:" + source).encode())

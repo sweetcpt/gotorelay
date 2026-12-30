@@ -14,7 +14,6 @@ import (
 	"regexp"
 	"runtime"
 	"runtime/debug"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -92,9 +91,7 @@ var runtimeBinaries = map[string]runtimeBinarySpec{
 	"gotorelay-data": {filename: "gotorelay-data", manifestKey: "go/gotorelay-data", commandPath: "gotobot/cmd/gotorelay-data"},
 }
 
-// Metadata is read only from fixed filenames beside the running executable,
-// or from the parent of a staged release's go/ directory. No request or
-// manifest field can select a filesystem path.
+// Release metadata lives beside the executable, or above a staged go/ directory.
 func releaseRoot(executable string) string {
 	dir := filepath.Dir(executable)
 	if filepath.Base(dir) == "go" {
@@ -242,14 +239,14 @@ func runtimeBinaryEvidence(component, executable string, info *debug.BuildInfo) 
 }
 
 func runtimeMonitorVersion() ComponentVersion {
+	executable, _ := os.Executable()
+	return monitorVersion(executable, RuntimeComponentVersion("gotobot"))
+}
+
+func monitorVersion(executable string, parent ComponentVersion) ComponentVersion {
 	now := time.Now().UTC()
-	out := ComponentVersion{Component: "monitor", ParentComponent: "gotobot", State: "unavailable", Version: "unknown", Commit: "unknown", ReleaseID: "unknown", ArtifactSHA256: "unknown", Source: "not_in_release_manifest", ObservedAt: now}
-	parent := RuntimeComponentVersion("gotobot")
-	if parent.ReleaseID == "unknown" || parent.Version == "unknown" {
-		return out
-	}
-	executable, err := os.Executable()
-	if err != nil || !filepath.IsAbs(executable) {
+	out := ComponentVersion{Component: "monitor", State: "unavailable", Version: "unknown", Commit: "unknown", ReleaseID: "unknown", ArtifactSHA256: "unknown", Source: "not_in_release_manifest", ObservedAt: now}
+	if parent.State != "verified" || !filepath.IsAbs(executable) {
 		return out
 	}
 	root := releaseRoot(executable)
@@ -258,33 +255,53 @@ func runtimeMonitorVersion() ComponentVersion {
 		out.State, out.Source = "mismatch", "release_manifest_invalid"
 		return out
 	}
-	files := make([]releaseRuntimeFile, 0, 8)
-	for _, file := range verified.manifest.RuntimeFiles {
-		if strings.HasPrefix(filepath.ToSlash(file.Path), "monitor/") {
-			files = append(files, file)
-		}
-	}
-	if len(files) == 0 {
+	out.ArtifactSHA256, err = installedMonitorSHA(root, verified.manifest.RuntimeFiles)
+	if err != nil {
+		out.State, out.Source, out.ArtifactSHA256 = "mismatch", "runtime_file_hash_mismatch", "unknown"
 		return out
 	}
-	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
-	h := sha256.New()
-	for _, file := range files {
-		clean := filepath.Clean(filepath.FromSlash(file.Path))
-		if filepath.IsAbs(clean) || clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) || !strings.HasPrefix(filepath.ToSlash(clean), "monitor/") || !shaPattern.MatchString(file.SHA256) {
-			out.State, out.Source = "mismatch", "release_manifest_invalid"
-			return out
-		}
-		digest, err := regularFileSHA(filepath.Join(root, clean), maxRuntimeFileBytes)
-		if err != nil || digest != file.SHA256 {
-			out.State, out.Source = "mismatch", "runtime_file_hash_mismatch"
-			return out
-		}
-		_, _ = fmt.Fprintf(h, "%s\x00%s\n", filepath.ToSlash(clean), digest)
-	}
 	out.State, out.Version, out.Commit, out.ReleaseID = "verified", verified.manifest.ReleaseVersion, verified.manifest.BuildCommit, verified.manifest.ReleaseID
-	out.ArtifactSHA256, out.Source = hex.EncodeToString(h.Sum(nil)), "verified_release_manifest+runtime_files"
+	out.Source = "verified_release_manifest+runtime_files"
 	return out
+}
+
+func installedMonitorSHA(root string, files []releaseRuntimeFile) (string, error) {
+	dir := filepath.Join(root, "monitor")
+	names := []string{"control.py", "instagram_pool.py", "scoped_media.py", "scoped_media_guest.py"}
+	if filepath.Base(root) == "tg-bot-go" {
+		// The maintenance upgrade switches these four scripts in the sibling
+		// directory. Its existing requirements and virtualenv stay in place.
+		dir = filepath.Join(filepath.Dir(root), "idol-monitor")
+	} else {
+		names = append(names, "requirements-scoped-media.txt", "requirements.txt")
+	}
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() {
+		return "", errors.New("monitor directory missing or invalid")
+	}
+	digests := make(map[string]string, len(files))
+	for _, file := range files {
+		if strings.HasPrefix(file.Path, "monitor/") {
+			if _, exists := digests[file.Path]; exists {
+				return "", errors.New("duplicate monitor manifest entry")
+			}
+			digests[file.Path] = file.SHA256
+		}
+	}
+	h := sha256.New()
+	for _, name := range names {
+		path := "monitor/" + name
+		expected := digests[path]
+		if !shaPattern.MatchString(expected) {
+			return "", errors.New("monitor manifest entry missing or invalid")
+		}
+		digest, err := regularFileSHA(filepath.Join(dir, name), maxRuntimeFileBytes)
+		if err != nil || digest != expected {
+			return "", errors.New("installed monitor file differs from manifest")
+		}
+		_, _ = fmt.Fprintf(h, "%s\x00%s\n", path, digest)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func regularFileSHA(path string, maxBytes int64) (string, error) {
