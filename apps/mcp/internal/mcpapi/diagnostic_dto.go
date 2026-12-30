@@ -31,6 +31,7 @@ type DiagnosticLogEntry struct {
 	SourceAlias    string `json:"source_alias,omitempty"`
 	OperationID    string `json:"operation_id,omitempty"`
 	ErrorCode      string `json:"error_code,omitempty"`
+	ErrorCategory  string `json:"error_category,omitempty"`
 	Summary        string `json:"summary,omitempty"`
 	Retryable      bool   `json:"retryable"`
 	RuntimeCommit  string `json:"runtime_commit"`
@@ -67,19 +68,21 @@ type Diagnosis struct {
 }
 
 type ComponentVersion struct {
-	Component      string `json:"component"`
-	State          string `json:"state"`
-	Version        string `json:"version"`
-	Commit         string `json:"commit"`
-	Modified       *bool  `json:"modified,omitempty"`
-	ReleaseID      string `json:"release_id"`
-	ArtifactSHA256 string `json:"artifact_sha256"`
-	Source         string `json:"source"`
-	ObservedAt     string `json:"observed_at"`
+	Component       string `json:"component"`
+	ParentComponent string `json:"parent_component,omitempty"`
+	State           string `json:"state"`
+	Version         string `json:"version"`
+	Commit          string `json:"commit"`
+	Modified        *bool  `json:"modified,omitempty"`
+	ReleaseID       string `json:"release_id"`
+	ArtifactSHA256  string `json:"artifact_sha256"`
+	Source          string `json:"source"`
+	ObservedAt      string `json:"observed_at"`
 }
 
 type ReleaseStatus struct {
 	State          string             `json:"state"`
+	Version        string             `json:"version"`
 	RuntimeCommit  string             `json:"runtime_commit"`
 	ReleaseID      string             `json:"release_id"`
 	ArtifactSHA256 string             `json:"artifact_sha256"`

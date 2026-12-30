@@ -22,6 +22,7 @@ func TestLegacyQueueAndCleanupClassification(t *testing.T) {
 		{"cleanup blocked by fingerprint mismatch", "fingerprint_mismatch", false},
 		{"artifact was quarantined", "cleanup_quarantined", false},
 		{"stale queue generation ignored", "stale_generation", false},
+		{"HTTP 429 too many requests", "http_429", false},
 	}
 	for _, tc := range cases {
 		if got := ClassifyError(tc.raw); got != tc.want {
@@ -30,6 +31,23 @@ func TestLegacyQueueAndCleanupClassification(t *testing.T) {
 		if got := Retryable(tc.want); got != tc.retryable {
 			t.Errorf("Retryable(%q)=%t want %t", tc.want, got, tc.retryable)
 		}
+	}
+}
+
+func TestSafeErrorCategoriesSeparatePlatformAndBusinessFailures(t *testing.T) {
+	cases := map[string]string{
+		"source_failure":     "unclassified_source_failure",
+		"http_429":           "external_rate_limit_or_risk_stop",
+		"delivery_failed":    "business_delivery_failure",
+		"uncertain_delivery": "outcome_uncertain",
+	}
+	for code, want := range cases {
+		if got := ErrorCategory(code); got != want {
+			t.Errorf("ErrorCategory(%q)=%q want %q", code, got, want)
+		}
+	}
+	if strings.Contains(SafeSummary("source_failure"), "source_failure") {
+		t.Fatal("safe summary exposed internal code instead of diagnosis guidance")
 	}
 }
 

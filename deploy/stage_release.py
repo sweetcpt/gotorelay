@@ -16,6 +16,7 @@ from release_common import (
     commit_time,
     release_source_mapping,
     require_clean_repo,
+    SEMVER_TAG_RE,
     sha256_file,
     validate_go_binary,
     write_checksums,
@@ -70,7 +71,9 @@ def _archive_sources(repo: Path, revision: str) -> bytes:
         raise ReleaseError(f"cannot archive release allowlist: {detail.strip()}") from exc
 
 
-def stage(gotobot_binary: Path, mcp_binary: Path, output: Path, repo: Path = ROOT, data_binary: Path | None = None) -> str:
+def stage(gotobot_binary: Path, mcp_binary: Path, output: Path, repo: Path = ROOT, data_binary: Path | None = None, release_version: str = "") -> str:
+    if not SEMVER_TAG_RE.fullmatch(release_version):
+        raise ReleaseError("release version must be a SemVer tag such as v0.3.13")
     repo = repo.resolve(strict=True)
     revision = require_clean_repo(repo)
     binaries = {
@@ -125,6 +128,7 @@ def stage(gotobot_binary: Path, mcp_binary: Path, output: Path, repo: Path = ROO
         ]
         manifest = {
             "schema_version": 1,
+            "release_version": release_version,
             "release_id": release_id,
             "build_commit": revision,
             "commit_time": commit_time(repo, revision),
@@ -141,6 +145,7 @@ def stage(gotobot_binary: Path, mcp_binary: Path, output: Path, repo: Path = ROO
         write_json(release / "MANIFEST.json", manifest)
         provenance = {
             "schema_version": 1,
+            "release_version": release_version,
             "release_id": release_id,
             "build_commit": revision,
             "internal_source_commit": source_mapping["internal_source_commit"],
@@ -165,6 +170,7 @@ def main() -> int:
                         help="Linux/amd64 gotobot binary")
     parser.add_argument("--mcp-binary", type=Path, required=True, help="Linux/amd64 gotorelay-mcp binary")
     parser.add_argument("--data-binary", type=Path, help="optional Linux/amd64 gotorelay-data binary")
+    parser.add_argument("--release-version", required=True, help="SemVer release tag, for example v0.3.13")
     parser.add_argument("--output", type=Path, required=True, help="new local output directory")
     parser.add_argument("--repo", type=Path, default=ROOT, help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -175,6 +181,7 @@ def main() -> int:
             args.output.resolve(),
             args.repo,
             args.data_binary.resolve(strict=True) if args.data_binary else None,
+            args.release_version,
         ))
     except (ReleaseError, FileExistsError, OSError) as exc:
         parser.exit(1, f"stage_release: {exc}\n")

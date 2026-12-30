@@ -1117,6 +1117,7 @@ class AcceptanceRunner:
                 "--gotobot-binary", str(gotobot_bin),
                 "--mcp-binary", str(mcp_bin),
                 "--data-binary", str(data_bin),
+                "--release-version", "v0.0.0",
                 "--output", str(staged_dir),
                 "--repo", str(build_repo),
             ],

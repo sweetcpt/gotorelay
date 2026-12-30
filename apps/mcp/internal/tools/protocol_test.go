@@ -164,6 +164,48 @@ func TestUnsupportedViewReturnsInvalidArgumentWithoutCallingUpstream(t *testing.
 	}
 }
 
+func TestMCPArgumentErrorsExplainAcceptedFiltersWithoutCallingUpstream(t *testing.T) {
+	var upstreamHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+	session, _ := connectInMemory(t, srv.URL)
+
+	cases := []struct {
+		tool string
+		args map[string]any
+		want string
+	}{
+		{"relay_logs", map[string]any{"view": "events", "severity": "error"}, "allowed: failed, warning, success"},
+		{"relay_logs", map[string]any{"view": "logs", "module": "made_up"}, "module is unsupported; allowed:"},
+		{"relay_logs", map[string]any{"view": "logs", "platform": "made_up"}, "platform is unsupported; allowed:"},
+		{"relay_logs", map[string]any{"view": "made_up"}, "unsupported view; allowed: logs, sources, errors, events, audit, diagnose_operation"},
+		{"relay_logs", map[string]any{"view": "diagnose_operation"}, "operation_id is required"},
+		{"relay_tasks", map[string]any{"view": "receipts"}, "task_id is required"},
+		{"relay_monitor", map[string]any{"view": "diagnose"}, "source_alias is required"},
+		{"relay_config", map[string]any{"view": "route_preview"}, "source_alias is required"},
+	}
+	for _, tc := range cases {
+		res, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: tc.tool, Arguments: tc.args})
+		if err != nil {
+			t.Fatalf("%s call returned protocol error: %v", tc.tool, err)
+		}
+		blob, _ := json.Marshal(res.StructuredContent)
+		var out ViewOutput
+		if err := json.Unmarshal(blob, &out); err != nil {
+			t.Fatal(err)
+		}
+		if !res.IsError || out.Error == nil || out.Error.Code != "INVALID_ARGUMENT" || !strings.Contains(out.Error.Message, tc.want) {
+			t.Fatalf("%s args=%v got %s", tc.tool, tc.args, blob)
+		}
+	}
+	if got := upstreamHits.Load(); got != 0 {
+		t.Fatalf("invalid MCP arguments reached upstream %d times", got)
+	}
+}
+
 func TestErrorContractIsUnified(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

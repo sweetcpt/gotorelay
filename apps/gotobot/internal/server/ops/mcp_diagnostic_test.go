@@ -5,12 +5,15 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"gotobot/internal/server/mcpaction"
+	"gotobot/internal/collector"
 	"gotobot/internal/scheduler/tasks"
+	"gotobot/internal/server/mcpaction"
+	"gotobot/internal/server/mcpdiag"
 )
 
 func newDiagnosticFixture(t *testing.T) *MCPReadService {
@@ -111,10 +114,70 @@ func TestLedgerFailuresAndUnavailablePython(t *testing.T) {
 	sources, _ := s.DiagnosticSources(t.Context())
 	for _, src := range sources {
 		if src.Name == q.Source && !src.Available && src.Freshness == "not_configured" {
+			if !strings.Contains(src.Detail, "not configured") || !strings.Contains(src.Detail, "HMAC key") {
+				t.Fatalf("missing setup guidance: %+v", src)
+			}
 			return
 		}
 	}
 	t.Fatal("missing cause")
+}
+
+func TestDiagnoseSourceClassifiesFailureWithoutLastError(t *testing.T) {
+	svc := newDiagnosticFixture(t)
+	state, err := collectors.NewStateStore(filepath.Join(t.TempDir(), "collector.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.d.collectorState = state
+	key := "youtube:fixture"
+	if err := state.Save(collectors.CollectorState{SourceKey: key, ConsecutiveFail: 2, UpdatedAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	diagnosis, err := svc.DiagnoseSource(t.Context(), svc.alias("runtime_", key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts := make(map[string]string)
+	for _, fact := range diagnosis.Facts {
+		facts[fact.Key] = fact.Value
+	}
+	for key, want := range map[string]string{
+		"safe_error_code": "source_failure", "error_category": "unclassified_source_failure",
+		"stage": "poll", "source_type": "collector", "retryable": "false",
+	} {
+		if facts[key] != want {
+			t.Errorf("%s = %q, want %q", key, facts[key], want)
+		}
+	}
+	if !slices.Contains(diagnosis.PossibleCauses, "source_failure_unclassified") || len(diagnosis.SuggestedChecks) == 0 ||
+		len(diagnosis.Related) != 1 || diagnosis.Related[0].ErrorCode != "source_failure" {
+		t.Fatalf("incomplete source diagnosis: %+v", diagnosis)
+	}
+}
+
+func TestReconcileComponentVersions(t *testing.T) {
+	for _, tc := range []struct {
+		name, base, monitor, adapter, want string
+		missing                            []string
+	}{
+		{"all verified", "verified", "verified", "verified", "verified", nil},
+		{"monitor unavailable", "verified", "unavailable", "verified", "partial", []string{"components.monitor.release_identity"}},
+		{"adapter mismatch wins", "verified", "unavailable", "mismatch", "mismatch", []string{"components.monitor.release_identity", "components.gotorelay-mcp.release_identity"}},
+		{"base mismatch remains", "mismatch", "verified", "verified", "mismatch", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			versions := []mcpdiag.ComponentVersion{
+				{Component: "monitor", State: tc.monitor},
+				{Component: "gotorelay-mcp", State: tc.adapter},
+				{Component: "showroom", State: "embedded"},
+			}
+			status := reconcileComponentVersions(mcpdiag.ReleaseStatus{State: tc.base}, versions)
+			if status.State != tc.want || !slices.Equal(status.Missing, tc.missing) || !slices.Equal(status.Components, versions) {
+				t.Fatalf("release status = %+v, want state %s and missing %v", status, tc.want, tc.missing)
+			}
+		})
+	}
 }
 
 func TestControlledTaskResolution(t *testing.T) {

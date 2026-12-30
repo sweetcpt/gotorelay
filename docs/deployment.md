@@ -4,7 +4,7 @@ Apply production changes from a verified commit and a build with a recorded SHA2
 
 ## Unified data directory
 
-Fresh installs place programs in `/opt/gotorelay` and runtime data in `/var/lib/gotorelay` with `GOTORELAY_DATA_DIR`. Existing `/opt/tg-bot-go` deployments are auto-detected and keep their historical paths until an explicit migration; program upgrades only replace binaries and Python files, never the data root. See [the data directory contract](data-directory.md), [migration and recovery](data-migration.md), and the Docker volume example at [`deploy/docker/docker-compose.yml`](../deploy/docker/docker-compose.yml).
+Fresh installs place programs in `/opt/gotorelay` and runtime data in `/var/lib/gotorelay` with `GOTORELAY_DATA_DIR`. Existing `/opt/tg-bot-go` deployments are auto-detected and keep their historical paths until an explicit migration. Program upgrades replace binaries, selected Python files and release metadata while preserving the data root. See [the data directory contract](data-directory.md), [migration and recovery](data-migration.md), and the Docker volume example at [`deploy/docker/docker-compose.yml`](../deploy/docker/docker-compose.yml).
 
 ## Fresh-host installer preview
 
@@ -21,7 +21,7 @@ out="$(mktemp -d)"
 GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go -C apps/gotobot build -mod=readonly -trimpath -o "$out/gotobot" ./cmd/gotobot
 GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go -C apps/gotobot build -mod=readonly -trimpath -o "$out/gotorelay-data" ./cmd/gotorelay-data
 GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go -C apps/mcp build -mod=readonly -trimpath -o "$out/gotorelay-mcp" ./cmd/gotorelay-mcp
-python deploy/stage_release.py --gotobot-binary "$out/gotobot" --mcp-binary "$out/gotorelay-mcp" --data-binary "$out/gotorelay-data" --output "$out/release"
+python deploy/stage_release.py --gotobot-binary "$out/gotobot" --mcp-binary "$out/gotorelay-mcp" --data-binary "$out/gotorelay-data" --release-version vX.Y.Z --output "$out/release"
 python deploy/verify_release.py "$out/release" --expected-commit "$(git rev-parse HEAD)"
 ```
 
@@ -56,6 +56,8 @@ The offline test suite also injects a post-install failure and verifies that pri
 ## Upgrade from the original TG Bot service
 
 Use the existing `tgbot.service` for the first approved upgrade. Install `go/gotobot` at the executable pathname that the current unit expects. Keep the unit's service user, `/opt/tg-bot-go`, and its private configuration. New-install example paths under `/var/lib` are for fresh instances. Keep the current work directory, database and ledger, Redis instance and queue names, and Instagram manifest, state, and lock paths. This release accepts existing records and keeps the same API and producer identifiers, including the Monitor YAML section `tgbot`, the Streamlink key `tgbot_config_file`, the ledger field `managed_by_tgbot`, ownership value `tgbot`, and the Redis job type `tgbot:record:process`.
+
+The maintenance tool installs `MANIFEST.json`, `PROVENANCE.json` and `COMMIT` beside the Go executable and includes them in code rollback. MCP verifies the four upgraded Monitor scripts in `/opt/idol-monitor` against that release manifest. The legacy Python environment and its dependency files remain managed separately.
 
 After an approved migration to a unified volume, pass `--data-dir /var/lib/gotorelay` to `deploy/upgrade_maintenance.py`; its ledger precondition, configuration backup and maintenance backup directory then follow the new data root while program targets stay unchanged. Use `gotorelay-data backup` before the window and `gotorelay-data rollback` after reconciliation when data must be reverted; both merge the task ledger so an old snapshot cannot erase newer tasks or receipts.
 

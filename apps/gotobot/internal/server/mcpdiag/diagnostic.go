@@ -5,7 +5,6 @@ package mcpdiag
 
 import (
 	"runtime"
-	"runtime/debug"
 	"sort"
 	"strings"
 	"time"
@@ -35,6 +34,7 @@ type LogEntry struct {
 	SourceAlias    string    `json:"source_alias,omitempty"`
 	OperationID    string    `json:"operation_id,omitempty"`
 	ErrorCode      string    `json:"error_code,omitempty"`
+	ErrorCategory  string    `json:"error_category,omitempty"`
 	Summary        string    `json:"summary,omitempty"`
 	Retryable      bool      `json:"retryable"`
 	RuntimeCommit  string    `json:"runtime_commit"`
@@ -71,19 +71,21 @@ type Diagnosis struct {
 }
 
 type ComponentVersion struct {
-	Component      string    `json:"component"`
-	State          string    `json:"state"`
-	Version        string    `json:"version"`
-	Commit         string    `json:"commit"`
-	Modified       *bool     `json:"modified,omitempty"`
-	ReleaseID      string    `json:"release_id"`
-	ArtifactSHA256 string    `json:"artifact_sha256"`
-	Source         string    `json:"source"`
-	ObservedAt     time.Time `json:"observed_at"`
+	Component       string    `json:"component"`
+	ParentComponent string    `json:"parent_component,omitempty"`
+	State           string    `json:"state"`
+	Version         string    `json:"version"`
+	Commit          string    `json:"commit"`
+	Modified        *bool     `json:"modified,omitempty"`
+	ReleaseID       string    `json:"release_id"`
+	ArtifactSHA256  string    `json:"artifact_sha256"`
+	Source          string    `json:"source"`
+	ObservedAt      time.Time `json:"observed_at"`
 }
 
 type ReleaseStatus struct {
 	State          string             `json:"state"`
+	Version        string             `json:"version"`
 	RuntimeCommit  string             `json:"runtime_commit"`
 	ReleaseID      string             `json:"release_id"`
 	ArtifactSHA256 string             `json:"artifact_sha256"`
@@ -134,6 +136,8 @@ func SummaryForCode(code string) string {
 		return "A stale queue generation was ignored; verify the current durable generation."
 	case "interrupted", "uncertain_delivery", "execution_outcome_unknown":
 		return "Execution outcome uncertain; do not blindly retry."
+	case "source_failure":
+		return "Source operation failed; its cause is not safely classified. Use the source alias, module, stage and retryability fields to narrow it."
 	case "business_gate_rejected", "task_submission_failed":
 		return "Submission or business gate failed; raw details withheld."
 	default:
@@ -236,7 +240,7 @@ func Level(status, errorCode string) string {
 
 func Retryable(code string) bool {
 	switch code {
-	case "http_429", "http_5xx", "timeout", "rate_limited", "download_failed", "upload_failed", "scoped_media_rate_limited", "scoped_media_timeout":
+	case "http_5xx", "timeout", "download_failed", "upload_failed", "scoped_media_timeout":
 		return true
 	case "queue_dispatch_failed", "retry_schedule_failed":
 		// These are infrastructure rescheduling paths, not permission to
@@ -244,6 +248,25 @@ func Retryable(code string) bool {
 		return true
 	default:
 		return false
+	}
+}
+
+func ErrorCategory(code string) string {
+	switch code {
+	case "http_429", "rate_limited", "scoped_media_rate_limited", "scoped_media_session_blocked", "scoped_media_risk_stop":
+		return "external_rate_limit_or_risk_stop"
+	case "uncertain_delivery", "execution_outcome_unknown", "interrupted":
+		return "outcome_uncertain"
+	case "delivery_failed", "upload_failed", "replay_delivery_failed":
+		return "business_delivery_failure"
+	case "source_failure":
+		return "unclassified_source_failure"
+	case "story_unconfirmed":
+		return "source_status_unconfirmed"
+	case "":
+		return ""
+	default:
+		return "classified_operational_failure"
 	}
 }
 
@@ -260,7 +283,7 @@ func CauseAndChecks(codes []string) ([]string, []string) {
 		case "timeout", "http_5xx", "scoped_media_timeout":
 			cause, check = "upstream_or_network_failure", "compare_recent_source_failures_before_retrying"
 		case "source_failure":
-			cause, check = "failure_not_classified", "inspect_structured_module_and_stage_evidence"
+			cause, check = "source_failure_unclassified", "inspect_source_platform_module_stage_and_retryability"
 		case "story_unconfirmed":
 			cause, check = "instagram_story_status_unconfirmed", "verify_instagram_story_provider_and_session"
 		case "file_missing", "scoped_media_storage_unavailable":
@@ -314,14 +337,17 @@ func CauseAndChecks(codes []string) ([]string, []string) {
 func RuntimeComponentVersion(component string) ComponentVersion {
 	now := time.Now().UTC()
 	out := ComponentVersion{Component: component, State: "available", Version: "unknown", Commit: "unknown", ReleaseID: "unknown", ArtifactSHA256: "unknown", Source: "go_build_info", ObservedAt: now}
-	bi, ok := debug.ReadBuildInfo()
-	if !ok {
-		out.State = "unknown"
-		out.Source = "build_info_unavailable"
-		return out
+	if component == "monitor" {
+		return runtimeMonitorVersion()
 	}
-	if strings.TrimSpace(bi.Main.Version) != "" && bi.Main.Version != "(devel)" {
-		out.Version = bi.Main.Version
+	if component == "showroom" || component == "qqlink" {
+		return EmbeddedComponentVersion(component, RuntimeComponentVersion("gotobot"))
+	}
+	path, bi, ok := runtimeBuildInfo(component)
+	if !ok {
+		out.State = "unavailable"
+		out.Source = "binary_or_build_info_unavailable"
+		return out
 	}
 	for _, setting := range bi.Settings {
 		switch setting.Key {
@@ -334,12 +360,13 @@ func RuntimeComponentVersion(component string) ComponentVersion {
 			out.Modified = &v
 		}
 	}
-	if component == "gotobot" {
-		evidence := runtimeReleaseEvidence(out.Commit, out.Modified)
-		out.ReleaseID, out.ArtifactSHA256 = evidence.ReleaseID, evidence.SHA256
-		if evidence.State == "verified" {
-			out.Source = "go_build_info+verified_release_manifest"
-		}
+	evidence := runtimeBinaryEvidence(component, path, bi)
+	out.ReleaseID, out.ArtifactSHA256 = evidence.ReleaseID, evidence.SHA256
+	if evidence.State == "verified" {
+		out.State, out.Version = "verified", evidence.Version
+		out.Source = "go_build_info+verified_release_manifest"
+	} else if evidence.State == "invalid" {
+		out.State = "mismatch"
 	}
 	return out
 }
@@ -352,6 +379,9 @@ func RuntimeReleaseStatus(component string) ReleaseStatus {
 	}
 	if v.ReleaseID == "unknown" {
 		missing = append(missing, "release_id")
+	}
+	if v.Version == "unknown" {
+		missing = append(missing, "release_version")
 	}
 	if v.ArtifactSHA256 == "unknown" {
 		missing = append(missing, "artifact_sha256")
@@ -366,5 +396,5 @@ func RuntimeReleaseStatus(component string) ReleaseStatus {
 	if evidence.State != "verified" {
 		missing = append(missing, "verified_release_manifest")
 	}
-	return ReleaseStatus{State: state, RuntimeCommit: v.Commit, ReleaseID: v.ReleaseID, ArtifactSHA256: v.ArtifactSHA256, ManifestState: evidence.State, Components: []ComponentVersion{v, {Component: "go-runtime", State: "available", Version: runtime.Version(), Commit: "n/a", ReleaseID: "n/a", ArtifactSHA256: "n/a", Source: "runtime.Version", ObservedAt: v.ObservedAt}}, Missing: missing, ObservedAt: v.ObservedAt}
+	return ReleaseStatus{State: state, Version: v.Version, RuntimeCommit: v.Commit, ReleaseID: v.ReleaseID, ArtifactSHA256: v.ArtifactSHA256, ManifestState: evidence.State, Components: []ComponentVersion{v, {Component: "go-runtime", State: "available", Version: runtime.Version(), Commit: "n/a", ReleaseID: "n/a", ArtifactSHA256: "n/a", Source: "runtime.Version", ObservedAt: v.ObservedAt}}, Missing: missing, ObservedAt: v.ObservedAt}
 }
