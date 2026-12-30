@@ -120,7 +120,7 @@ jobs:
           GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go -C apps/gotobot build -mod=readonly -trimpath -o "$RUNNER_TEMP/gotobot" ./cmd/gotobot
           GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go -C apps/gotobot build -mod=readonly -trimpath -o "$RUNNER_TEMP/gotorelay-data" ./cmd/gotorelay-data
           GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go -C apps/mcp build -mod=readonly -trimpath -o "$RUNNER_TEMP/gotorelay-mcp" ./cmd/gotorelay-mcp
-          python deploy/stage_release.py --gotobot-binary "$RUNNER_TEMP/gotobot" --mcp-binary "$RUNNER_TEMP/gotorelay-mcp" --data-binary "$RUNNER_TEMP/gotorelay-data" --output "$RUNNER_TEMP/release"
+          python deploy/stage_release.py --gotobot-binary "$RUNNER_TEMP/gotobot" --mcp-binary "$RUNNER_TEMP/gotorelay-mcp" --data-binary "$RUNNER_TEMP/gotorelay-data" --release-version "$RELEASE_VERSION" --output "$RUNNER_TEMP/release"
           python deploy/verify_release.py "$RUNNER_TEMP/release" --expected-commit "$GITHUB_SHA" --require-data
           archive="gotorelay-$RELEASE_VERSION-linux-amd64.tar.gz"
           tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/$archive" release

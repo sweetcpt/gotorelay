@@ -22,7 +22,7 @@ The independent release repository maintains its own history. Update it from the
 ```sh
 GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go -C apps/gotobot build -mod=readonly -trimpath -o /tmp/gotobot ./cmd/gotobot
 GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go -C apps/mcp build -mod=readonly -trimpath -o /tmp/gotorelay-mcp ./cmd/gotorelay-mcp
-python deploy/stage_release.py --gotobot-binary /tmp/gotobot --mcp-binary /tmp/gotorelay-mcp --output /tmp/gotorelay-release
+python deploy/stage_release.py --gotobot-binary /tmp/gotobot --mcp-binary /tmp/gotorelay-mcp --release-version vX.Y.Z --output /tmp/gotorelay-release
 python deploy/verify_release.py /tmp/gotorelay-release --expected-commit "$(git rev-parse HEAD)"
 ```
 

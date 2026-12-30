@@ -132,16 +132,18 @@ class ReleaseOfflineTest(unittest.TestCase):
 
             bot, mcp = build_binaries(public, tmp)
             release = tmp / "release"
-            stage_release.stage(bot, mcp, release, public)
+            stage_release.stage(bot, mcp, release, public, release_version="v0.0.0")
             for old in ("monitor/monitor.py", "showroom/runner.py", "showroom/upload_and_clean.py", "streamlink/recorder.py", "showroom/showroom_recorder"):
                 self.assertFalse((release / old).exists(), old)
             provenance = json.loads((release / "PROVENANCE.json").read_text(encoding="utf-8"))
+            self.assertEqual(provenance["release_version"], "v0.0.0")
             self.assertFalse(provenance["publishable"], "local build must not self-authorize publication")
             self.assertTrue(provenance["independent_source"])
             for name in ("upgrade_maintenance.py", "release_idle.py", "verify_release.py", "release_common.py", "reviewed_production_baseline.json"):
                 self.assertTrue((release / "deploy" / name).is_file(), name)
             verified = verify_release.verify(release, mapping["public_export_commit"])
             self.assertEqual(verified["commit"], mapping["public_export_commit"])
+            self.assertEqual(verified["release_version"], "v0.0.0")
             with self.assertRaisesRegex(ReleaseError, "required release binary is missing: go/gotorelay-data"):
                 verify_release.verify(release, require_data=True)
 

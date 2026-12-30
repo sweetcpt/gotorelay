@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"gotobot/internal/server/mcpaction"
 	"gotobot/internal/scheduler/tasks"
+	"gotobot/internal/server/mcpaction"
 )
 
 func newDiagnosticFixture(t *testing.T) *MCPReadService {
@@ -111,6 +111,9 @@ func TestLedgerFailuresAndUnavailablePython(t *testing.T) {
 	sources, _ := s.DiagnosticSources(t.Context())
 	for _, src := range sources {
 		if src.Name == q.Source && !src.Available && src.Freshness == "not_configured" {
+			if !strings.Contains(src.Detail, "not configured") || !strings.Contains(src.Detail, "HMAC key") {
+				t.Fatalf("missing setup guidance: %+v", src)
+			}
 			return
 		}
 	}

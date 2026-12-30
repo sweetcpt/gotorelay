@@ -45,15 +45,18 @@ func TestRuntimeReleaseVerifiesFixedManifestAndExecutable(t *testing.T) {
 	if got := check("unavailable"); got.SHA256 != digest || got.ReleaseID != "unknown" {
 		t.Fatal(got)
 	}
-	manifest := marshal(map[string]any{"schema_version": 1, "release_id": release, "build_commit": commit, "platform": map[string]any{"os": "linux", "arch": "amd64", "cgo": false}, "binaries": map[string]any{"go/gotobot": map[string]any{"command_path": "gotobot/cmd/gotobot", "vcs_revision": commit, "vcs_modified": false, "sha256": digest, "goos": "linux", "goarch": "amd64"}}})
+	manifest := marshal(map[string]any{"schema_version": 1, "release_version": "v0.3.13", "release_id": release, "build_commit": commit, "platform": map[string]any{"os": "linux", "arch": "amd64", "cgo": false}, "binaries": map[string]any{"go/gotobot": map[string]any{"command_path": "gotobot/cmd/gotobot", "vcs_revision": commit, "vcs_modified": false, "sha256": digest, "goos": "linux", "goarch": "amd64"}}})
 	manifestSHA := sha256.Sum256(manifest)
-	provenance := marshal(map[string]any{"schema_version": 1, "release_id": release, "build_commit": commit, "manifest_sha256": hex.EncodeToString(manifestSHA[:]), "binary_sha256": map[string]string{"go/gotobot": digest}})
+	provenance := marshal(map[string]any{"schema_version": 1, "release_version": "v0.3.13", "release_id": release, "build_commit": commit, "manifest_sha256": hex.EncodeToString(manifestSHA[:]), "binary_sha256": map[string]string{"go/gotobot": digest}})
 	write(filepath.Join(root, "MANIFEST.json"), manifest)
 	write(filepath.Join(root, "PROVENANCE.json"), provenance)
 	write(filepath.Join(root, "COMMIT"), []byte(commit+"\n"))
-	if got := check("verified"); got.SHA256 != digest || got.ReleaseID != release {
+	if got := check("verified"); got.SHA256 != digest || got.ReleaseID != release || got.Version != "v0.3.13" {
 		t.Fatal(got)
 	}
+	write(filepath.Join(root, "MANIFEST.json"), []byte("{"))
+	check("invalid") // malformed manifest
+	write(filepath.Join(root, "MANIFEST.json"), manifest)
 	modified = true
 	check("invalid")
 	modified = false

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"gotobot/internal/server/mcpdiag"
 	"gotobot/internal/scheduler/tasks"
+	"gotobot/internal/server/mcpdiag"
 )
 
 type MCPDiagnosticQuery struct {
@@ -127,19 +127,23 @@ func (s *MCPReadService) DiagnosticSources(ctx context.Context) ([]mcpdiag.LogSo
 		return nil, err
 	}
 	_, pythonErr := s.PythonMonitorStatus(ctx)
+	pythonConfigured := pythonMonitorControlFor(s.d).configured()
 	pythonFreshness := "heartbeat_unavailable"
-	if !pythonMonitorControlFor(s.d).configured() {
+	pythonDetail := "Configured, but no valid signed heartbeat is available. Check the Python monitor heartbeat writer and signature configuration."
+	if !pythonConfigured {
 		pythonFreshness = "not_configured"
+		pythonDetail = "Signed Python monitor heartbeat is not configured. Configure the heartbeat endpoint and HMAC key to enable this source."
 	}
 	if pythonErr == nil {
 		pythonFreshness = "signed_heartbeat"
+		pythonDetail = "Recent HMAC-verified Python monitor heartbeat aggregate without account identifiers."
 	}
 	return []mcpdiag.LogSource{
 		{Name: "ops_events", Kind: "structured_event_store", Available: s.d.store != nil, Freshness: "runtime", Detail: "bounded structured operations events"},
 		{Name: "task_ledger", Kind: "durable_task_ledger", Available: s.d.ledger != nil, Freshness: "runtime", Detail: "task, queue, delivery and artifact evidence"},
 		{Name: "collector_state", Kind: "durable_collector_state", Available: s.d.collectorState != nil, Freshness: "runtime", Detail: "per-source collector success, failure and cooldown evidence"},
 		{Name: "collector_archive", Kind: "durable_collector_archive", Available: s.d.collectorArchive != nil, Freshness: "runtime", Detail: "content acceptance/task linkage and safe error codes"},
-		{Name: "python_monitor_status", Kind: "signed_python_heartbeat", Available: pythonErr == nil, Freshness: pythonFreshness, Detail: "HMAC-verified Python monitor heartbeat aggregate without account identifiers"},
+		{Name: "python_monitor_status", Kind: "signed_python_heartbeat", Available: pythonErr == nil, Freshness: pythonFreshness, Detail: pythonDetail},
 	}, nil
 }
 
@@ -197,7 +201,7 @@ func (s *MCPReadService) eventLogEntries(cutoff time.Time) []mcpdiag.LogEntry {
 			At: a.At.UTC(), EventID: s.alias("diag_evt_", rawIdentity), CorrelationID: s.alias("corr_", a.Subject),
 			Source: "ops_events", Module: module, Stage: mcpEnum(a.Stage, "download", "upload", "delivery", "cleanup", "task", "queue", "poll", "polling", "fetch", "recording", "notify", "notification", "start", "finish", "error", "replay", "heartbeat", "login", "verify", "collect", "dispatch"),
 			Level: mcpdiag.Level(status, code), Status: status, Platform: mcpPlatform(a.Platform), TaskID: taskID,
-			ErrorCode: code, Summary: mcpdiag.SafeSummary(a.Message), Retryable: mcpdiag.Retryable(code),
+			ErrorCode: code, ErrorCategory: mcpdiag.ErrorCategory(code), Summary: mcpdiag.SafeSummary(a.Message), Retryable: mcpdiag.Retryable(code),
 		})
 	}
 	return out
@@ -276,12 +280,15 @@ func (s *MCPReadService) collectorStateLogEntries(cutoff time.Time) ([]mcpdiag.L
 			continue
 		}
 		code := mcpdiag.ClassifyError(st.LastError)
+		if code == "" && st.ConsecutiveFail > 0 {
+			code = "source_failure"
+		}
 		status := "ok"
 		if code != "" || st.ConsecutiveFail > 0 {
 			status = "failed"
 		}
 		alias := s.alias("runtime_", st.SourceKey)
-		out = append(out, mcpdiag.LogEntry{At: st.UpdatedAt.UTC(), EventID: s.alias("diag_evt_", "collector|"+st.SourceKey+"|"+st.UpdatedAt.UTC().Format(time.RFC3339Nano)), CorrelationID: s.alias("corr_", st.SourceKey), Source: "collector_state", Module: "collector", Stage: "poll", Level: mcpdiag.Level(status, code), Status: status, SourceAlias: alias, ErrorCode: code, Summary: mcpdiag.SafeSummary(st.LastError), Retryable: mcpdiag.Retryable(code)})
+		out = append(out, mcpdiag.LogEntry{At: st.UpdatedAt.UTC(), EventID: s.alias("diag_evt_", "collector|"+st.SourceKey+"|"+st.UpdatedAt.UTC().Format(time.RFC3339Nano)), CorrelationID: s.alias("corr_", st.SourceKey), Source: "collector_state", Module: "collector", Stage: "poll", Level: mcpdiag.Level(status, code), Status: status, SourceAlias: alias, ErrorCode: code, ErrorCategory: mcpdiag.ErrorCategory(code), Summary: mcpdiag.SafeSummary(code), Retryable: mcpdiag.Retryable(code)})
 	}
 	return out, nil
 }
@@ -305,7 +312,7 @@ func (s *MCPReadService) collectorArchiveLogEntries(cutoff time.Time) ([]mcpdiag
 		if identity == "" {
 			identity = item.ExternalKey
 		}
-		out = append(out, mcpdiag.LogEntry{At: item.UpdatedAt.UTC(), EventID: s.alias("diag_evt_", "archive|"+identity+"|"+item.UpdatedAt.UTC().Format(time.RFC3339Nano)), CorrelationID: s.alias("corr_", identity), Source: "collector_archive", Module: "archive", Stage: "archive", Level: "error", Status: string(item.Status), Platform: platform, TaskID: item.TaskID, ErrorCode: code, Summary: mcpdiag.SafeSummary(item.ErrorCode), Retryable: mcpdiag.Retryable(code)})
+		out = append(out, mcpdiag.LogEntry{At: item.UpdatedAt.UTC(), EventID: s.alias("diag_evt_", "archive|"+identity+"|"+item.UpdatedAt.UTC().Format(time.RFC3339Nano)), CorrelationID: s.alias("corr_", identity), Source: "collector_archive", Module: "archive", Stage: "archive", Level: "error", Status: string(item.Status), Platform: platform, TaskID: item.TaskID, ErrorCode: code, ErrorCategory: mcpdiag.ErrorCategory(code), Summary: mcpdiag.SafeSummary(item.ErrorCode), Retryable: mcpdiag.Retryable(code)})
 	}
 	return out, nil
 }
@@ -582,9 +589,13 @@ func (s *MCPReadService) DiagnoseSource(ctx context.Context, sourceAlias string)
 			code := mcpdiag.ClassifyError(st.LastError)
 			result.Facts = append(result.Facts,
 				mcpdiag.Fact{Key: "collector_failures", Value: strconv.Itoa(st.ConsecutiveFail)},
+				mcpdiag.Fact{Key: "source_type", Value: "collector"},
+				mcpdiag.Fact{Key: "stage", Value: "poll"},
 				mcpdiag.Fact{Key: "last_success_at", Value: timeString(st.LastSuccessAt)},
 				mcpdiag.Fact{Key: "next_allowed_at", Value: timeString(st.NextAllowedAt)},
 				mcpdiag.Fact{Key: "safe_error_code", Value: code},
+				mcpdiag.Fact{Key: "error_category", Value: mcpdiag.ErrorCategory(code)},
+				mcpdiag.Fact{Key: "retryable", Value: strconv.FormatBool(mcpdiag.Retryable(code))},
 			)
 			if code != "" {
 				result.PossibleCauses, result.SuggestedChecks = mcpdiag.CauseAndChecks([]string{code})
@@ -635,7 +646,7 @@ func (s *MCPReadService) ComponentVersions(ctx context.Context) ([]mcpdiag.Compo
 	}
 	base := mcpdiag.RuntimeComponentVersion("gotobot")
 	now := base.ObservedAt
-	items := []mcpdiag.ComponentVersion{base}
+	items := []mcpdiag.ComponentVersion{base, mcpdiag.RuntimeComponentVersion("gotorelay-mcp"), mcpdiag.RuntimeComponentVersion("gotorelay-data")}
 	for _, item := range []struct {
 		name       string
 		configured bool
@@ -645,11 +656,19 @@ func (s *MCPReadService) ComponentVersions(ctx context.Context) ([]mcpdiag.Compo
 		{"streamlink", s.d.streamlink != nil},
 		{"qqlink", s.d.qqLink != nil},
 	} {
-		state := "unavailable"
-		if item.configured {
-			state = "configured_version_unknown"
+		if !item.configured {
+			continue
 		}
-		items = append(items, mcpdiag.ComponentVersion{Component: item.name, State: state, Version: "unknown", Commit: "unknown", ReleaseID: "unknown", ArtifactSHA256: "unknown", Source: "version_metadata_unavailable", ObservedAt: now})
+		if item.name == "monitor" {
+			items = append(items, mcpdiag.RuntimeComponentVersion("monitor"))
+			continue
+		}
+		if item.name == "showroom" || item.name == "qqlink" {
+			items = append(items, mcpdiag.EmbeddedComponentVersion(item.name, base))
+			continue
+		}
+		state := "configured_version_unknown"
+		items = append(items, mcpdiag.ComponentVersion{Component: item.name, State: state, Version: "unknown", Commit: "unknown", ReleaseID: "unknown", ArtifactSHA256: "unknown", Source: "no_independent_release_metadata", ObservedAt: now})
 	}
 	return items, nil
 }
@@ -664,6 +683,17 @@ func (s *MCPReadService) ReleaseStatus(ctx context.Context) (mcpdiag.ReleaseStat
 		return mcpdiag.ReleaseStatus{}, err
 	}
 	status.Components = versions
+	for _, component := range versions {
+		if component.State == "verified" || component.State == "embedded" {
+			continue
+		}
+		status.Missing = append(status.Missing, "components."+component.Component+".release_identity")
+		if component.State == "mismatch" {
+			status.State = "mismatch"
+		} else if status.State == "verified" {
+			status.State = "partial"
+		}
+	}
 	return status, nil
 }
 

@@ -56,6 +56,84 @@ func unsupportedViewResult(view string, allowed []string) (*mcp.CallToolResult, 
 	})
 }
 
+func invalidArgumentResult(view, message string) (*mcp.CallToolResult, ViewOutput, error) {
+	return viewErrResult(view, &mcpapi.SafeError{Code: "INVALID_ARGUMENT", Message: message, Retriable: false})
+}
+
+func invalidEnum(field, value string, allowed []string) string {
+	if value == "" {
+		return ""
+	}
+	for _, candidate := range allowed {
+		if value == candidate {
+			return ""
+		}
+	}
+	return field + " is unsupported; allowed: " + strings.Join(allowed, ", ")
+}
+
+func validateRelayLogsInput(view string, in RelayLogsInput) string {
+	if view == "events" {
+		if message := invalidEnum("severity", in.Severity, []string{"failed", "warning", "success"}); message != "" {
+			return message
+		}
+		if message := invalidEnum("module", in.Module, []string{"gotobot", "tgbot", "worker", "queue", "collector", "collectors", "showroom", "streamlink", "monitor", "qqlink", "telegram", "y2a", "delivery", "download", "system", "x", "instagram", "youtube", "melink", "joylink", "tiktok", "tiktoklive", "ops", "bilibili", "acfun", "openlist", "p3", "api", "unknown"}); message != "" {
+			return message
+		}
+		if message := invalidEnum("time_range", in.TimeRange, []string{"24h", "7d"}); message != "" {
+			return message
+		}
+		if in.Source != "" || in.Level != "" || in.Platform != "" || in.TaskID != "" || in.SourceAlias != "" || in.CorrelationID != "" || in.EventID != "" || in.ErrorCode != "" || in.OperationID != "" {
+			return "events supports only severity, module, time_range, limit and cursor filters"
+		}
+		return ""
+	}
+	if view == "diagnose_operation" {
+		if strings.TrimSpace(in.OperationID) == "" {
+			return "operation_id is required for diagnose_operation"
+		}
+		if in.Source != "" || in.Module != "" || in.Level != "" || in.Severity != "" || in.TimeRange != "" || in.Platform != "" || in.TaskID != "" || in.SourceAlias != "" || in.CorrelationID != "" || in.EventID != "" || in.ErrorCode != "" {
+			return "diagnose_operation supports only operation_id"
+		}
+		return ""
+	}
+	if view == "sources" || view == "audit" {
+		if in.Source != "" || in.Module != "" || in.Level != "" || in.Severity != "" || in.TimeRange != "" || in.Platform != "" || in.TaskID != "" || in.SourceAlias != "" || in.CorrelationID != "" || in.EventID != "" || in.ErrorCode != "" || in.OperationID != "" {
+			return view + " does not accept diagnostic filters"
+		}
+		return ""
+	}
+	if view != "logs" && view != "errors" {
+		return "unsupported view; allowed: " + strings.Join(logViews, ", ")
+	}
+	if message := invalidEnum("source", in.Source, []string{"ops_events", "task_ledger", "collector_state", "collector_archive", "python_monitor_status", "operation_ledger"}); message != "" {
+		return message
+	}
+	if message := invalidEnum("module", in.Module, []string{"gotobot", "worker", "queue", "collector", "monitor", "showroom", "streamlink", "qqlink", "telegram", "y2a", "delivery", "download", "system", "x", "instagram", "youtube", "melink", "joylink", "tiktok", "tiktoklive", "ops", "bilibili", "acfun", "openlist", "p3", "api", "task", "recording", "cleanup", "archive", "operation", "unknown"}); message != "" {
+		return message
+	}
+	if message := invalidEnum("level", in.Level, []string{"info", "warning", "error"}); message != "" {
+		return message
+	}
+	if message := invalidEnum("time_range", in.TimeRange, []string{"15m", "1h", "6h", "24h", "7d"}); message != "" {
+		return message
+	}
+	if message := invalidEnum("platform", in.Platform, []string{"x", "instagram", "youtube", "showroom", "streamlink", "melink", "joylink", "tiktok", "tiktoklive", "telegram", "bilibili", "acfun", "openlist", "qq", "unknown"}); message != "" {
+		return message
+	}
+	if in.Severity != "" {
+		return "severity is only supported by the events view; allowed: failed, warning, success"
+	}
+	return ""
+}
+
+func requiredInput(view, field, value string) string {
+	if strings.TrimSpace(value) != "" {
+		return ""
+	}
+	return field + " is required for " + view
+}
+
 func defaultView(v, fallback string) string {
 	v = strings.TrimSpace(v)
 	if v == "" {
@@ -134,7 +212,7 @@ type RelayLogsInput struct {
 	Source        string `json:"source,omitempty" jsonschema:"fixed diagnostic source name"`
 	Module        string `json:"module,omitempty" jsonschema:"fixed module classification"`
 	Level         string `json:"level,omitempty" jsonschema:"info | warning | error"`
-	Severity      string `json:"severity,omitempty" jsonschema:"severity filter for events view"`
+	Severity      string `json:"severity,omitempty" jsonschema:"failed | warning | success (events view only)"`
 	TimeRange     string `json:"time_range,omitempty" jsonschema:"15m | 1h | 6h | 24h | 7d"`
 	Platform      string `json:"platform,omitempty"`
 	TaskID        string `json:"task_id,omitempty"`
@@ -142,7 +220,7 @@ type RelayLogsInput struct {
 	CorrelationID string `json:"correlation_id,omitempty"`
 	EventID       string `json:"event_id,omitempty"`
 	ErrorCode     string `json:"error_code,omitempty"`
-	OperationID   string `json:"operation_id,omitempty"`
+	OperationID   string `json:"operation_id,omitempty" jsonschema:"required for diagnose_operation"`
 }
 
 var (
@@ -203,6 +281,11 @@ func Register(server *mcp.Server, client *gotobotclient.Client) {
 		Annotations: readOnlyAnnotations("GotoRelay tasks"),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in RelayTasksInput) (*mcp.CallToolResult, ViewOutput, error) {
 		view := defaultView(in.View, "list")
+		if view == "detail" || view == "receipts" || view == "media" || view == "diagnose" {
+			if message := requiredInput(view, "task_id", in.TaskID); message != "" {
+				return invalidArgumentResult(view, message)
+			}
+		}
 		switch view {
 		case "list":
 			data, serr := client.ListTasks(ctx, gotobotclient.ListTasksQuery{
@@ -252,6 +335,16 @@ func Register(server *mcp.Server, client *gotobotclient.Client) {
 		Annotations: readOnlyAnnotations("GotoRelay monitor"),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in RelayMonitorInput) (*mcp.CallToolResult, ViewOutput, error) {
 		view := defaultView(in.View, "status")
+		if view == "person" {
+			if message := requiredInput(view, "person_alias", in.PersonAlias); message != "" {
+				return invalidArgumentResult(view, message)
+			}
+		}
+		if view == "diagnose" {
+			if message := requiredInput(view, "source_alias", in.SourceAlias); message != "" {
+				return invalidArgumentResult(view, message)
+			}
+		}
 		switch view {
 		case "status":
 			return queryDomainView[mcpapi.MCPPage[mcpapi.CollectorStateView]](ctx, client, view, "/api/mcp/v1/monitor/status", in.Limit, in.Cursor, nil)
@@ -322,6 +415,11 @@ func Register(server *mcp.Server, client *gotobotclient.Client) {
 		Annotations: readOnlyAnnotations("GotoRelay config"),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in RelayConfigInput) (*mcp.CallToolResult, ViewOutput, error) {
 		view := defaultView(in.View, "priority")
+		if view == "route_preview" {
+			if message := requiredInput(view, "source_alias", in.SourceAlias); message != "" {
+				return invalidArgumentResult(view, message)
+			}
+		}
 		switch view {
 		case "priority":
 			return queryDomainView[mcpapi.MCPPriorityView](ctx, client, view, "/api/mcp/v1/config/priority", 0, "", nil)
@@ -356,6 +454,9 @@ func Register(server *mcp.Server, client *gotobotclient.Client) {
 		Annotations: readOnlyAnnotations("GotoRelay logs & diagnostics"),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in RelayLogsInput) (*mcp.CallToolResult, ViewOutput, error) {
 		view := defaultView(in.View, "logs")
+		if message := validateRelayLogsInput(view, in); message != "" {
+			return invalidArgumentResult(view, message)
+		}
 		dq := gotobotclient.DiagnosticQuery{
 			Limit: in.Limit, Cursor: in.Cursor, Source: in.Source, Module: in.Module, Level: in.Level,
 			TimeRange: in.TimeRange, Platform: in.Platform, TaskID: in.TaskID, SourceAlias: in.SourceAlias,

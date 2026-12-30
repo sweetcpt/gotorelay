@@ -21,7 +21,7 @@ out="$(mktemp -d)"
 GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go -C apps/gotobot build -mod=readonly -trimpath -o "$out/gotobot" ./cmd/gotobot
 GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go -C apps/gotobot build -mod=readonly -trimpath -o "$out/gotorelay-data" ./cmd/gotorelay-data
 GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go -C apps/mcp build -mod=readonly -trimpath -o "$out/gotorelay-mcp" ./cmd/gotorelay-mcp
-python deploy/stage_release.py --gotobot-binary "$out/gotobot" --mcp-binary "$out/gotorelay-mcp" --data-binary "$out/gotorelay-data" --output "$out/release"
+python deploy/stage_release.py --gotobot-binary "$out/gotobot" --mcp-binary "$out/gotorelay-mcp" --data-binary "$out/gotorelay-data" --release-version vX.Y.Z --output "$out/release"
 python deploy/verify_release.py "$out/release" --expected-commit "$(git rev-parse HEAD)"
 ```
 

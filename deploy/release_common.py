@@ -19,6 +19,7 @@ class ReleaseError(RuntimeError):
 
 HEX_COMMIT_RE = re.compile(r"^[0-9a-f]{40,64}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+SEMVER_TAG_RE = re.compile(r"^v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$")
 
 
 def run_git(repo: Path, *args: str, text: bool = True) -> str | bytes:
