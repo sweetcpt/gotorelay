@@ -363,7 +363,7 @@ func RuntimeComponentVersion(component string) ComponentVersion {
 	evidence := runtimeBinaryEvidence(component, path, bi)
 	out.ReleaseID, out.ArtifactSHA256 = evidence.ReleaseID, evidence.SHA256
 	if evidence.State == "verified" {
-		out.State, out.Version, out.Commit = "verified", evidence.Version, out.Commit
+		out.State, out.Version = "verified", evidence.Version
 		out.Source = "go_build_info+verified_release_manifest"
 	} else if evidence.State == "invalid" {
 		out.State = "mismatch"

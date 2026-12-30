@@ -511,16 +511,30 @@ class MaintenanceTest(unittest.TestCase):
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text("fixture\n", encoding="utf-8")
         (self.release / "COMMIT").write_text(commit + "\n", encoding="ascii")
+        release_id = f"gotorelay-{commit[:12]}"
+        binary_paths = {"go/gotobot", "go/gotorelay-mcp", "go/gotorelay-data"}
+        metadata_paths = {"COMMIT", "MANIFEST.json", "PROVENANCE.json", "SHA256SUMS"}
+        excluded_paths = binary_paths | metadata_paths
+        runtime_files = [
+            {"path": path.relative_to(self.release).as_posix(), "sha256": release_common.sha256_file(path)}
+            for path in sorted(self.release.rglob("*"))
+            if path.is_file()
+            and path.relative_to(self.release).as_posix() not in excluded_paths
+        ]
         manifest = {
             "schema_version": 1,
+            "release_version": "v0.0.0",
             "build_commit": commit,
-            "release_id": "gotorelay-aaaaaaaaaaaa",
+            "release_id": release_id,
             "platform": {"os": "linux", "arch": "amd64", "cgo": False},
+            "runtime_files": runtime_files,
         }
         release_common.write_json(self.release / "MANIFEST.json", manifest)
         provenance = {
             "schema_version": 1,
+            "release_version": "v0.0.0",
             "build_commit": commit,
+            "release_id": release_id,
             "manifest_sha256": release_common.sha256_file(self.release / "MANIFEST.json"),
             "binary_sha256": {
                 "go/gotobot": release_common.sha256_file(self.release / "go/gotobot"),
