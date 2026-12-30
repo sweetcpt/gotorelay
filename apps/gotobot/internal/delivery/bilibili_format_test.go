@@ -243,3 +243,20 @@ func TestBiliupCLIOfflineHelpContract(t *testing.T) {
 		t.Fatalf("installed biliup CLI contract mismatch: %v", err)
 	}
 }
+
+func TestShowroomWatermarkDisabled(t *testing.T) {
+	for _, site := range []string{"showroom", "youtube", ""} {
+		args, title, err := BuildBiliupUploadArgs("test", 1, Request{SourceSite: site, Title: "SHOWROOM 2026-12-17", BilibiliSubmit: "web"}, []string{"test.mp4"}, time.Time{})
+		if err != nil || title != "SHOWROOM 2026-12-17" {
+			t.Fatal(err, title)
+		}
+		i := slices.Index(args, "--extra-fields")
+		if site == "showroom" {
+			if i < 0 || i+1 >= len(args) || args[i+1] != `{"watermark":{"state":0}}` {
+				t.Fatal(args)
+			}
+		} else if i >= 0 {
+			t.Fatal(args)
+		}
+	}
+}

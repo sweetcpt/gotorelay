@@ -74,4 +74,17 @@ func TestShowroomDaySequenceNumbersStreamsPerMemberPerDay(t *testing.T) {
 	if got := renderDeliveryTemplate("【{person}】SHOWROOM {date}-{day_seq}", second, delivery, "{day_seq}", strconv.Itoa(w.showroomDaySequence(context.Background(), second))); got != "【永田詩央里】SHOWROOM 2026-12-23-2" {
 		t.Fatalf("second title = %q", got)
 	}
+	for _, tc := range []struct {
+		task tasks.Task
+		want string
+	}{
+		{otherDay, "【永田詩央里】SHOWROOM 20261222 220000-1"},
+		{first, "【永田詩央里】SHOWROOM 20261223 100000-1"},
+		{second, "【永田詩央里】SHOWROOM 20261223 200000-2"},
+	} {
+		seq := strconv.Itoa(w.showroomDaySequence(context.Background(), tc.task))
+		if got := renderDeliveryTemplate(showroomTitleTemplate, tc.task, delivery, "{day_seq}", seq); got != tc.want {
+			t.Fatalf("got %q, want %q", got, tc.want)
+		}
+	}
 }

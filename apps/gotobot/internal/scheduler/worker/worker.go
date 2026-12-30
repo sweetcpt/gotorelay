@@ -765,6 +765,8 @@ func collectionProgressRank(d tasks.Delivery) int {
 	}
 }
 
+const showroomTitleTemplate = "【{person}】SHOWROOM {title}-{day_seq}"
+
 func showroomRecordingStamp(task tasks.Task) time.Time {
 	jst := time.FixedZone("JST", 9*60*60)
 	stamp := task.CreatedAt.In(jst)
@@ -1078,7 +1080,7 @@ func (w *Worker) deliverResult(ctx context.Context, task *tasks.Task, result dow
 				if title == "" {
 					fallback := "【{person}】{site} {date}"
 					if task.RoutingSource().Site == "showroom" && task.ProducerID == "native-recording" {
-						fallback = "【{person}】SHOWROOM {date}-{day_seq}"
+						fallback = showroomTitleTemplate
 					}
 					title = renderDeliveryTemplate(fallback, *task, *delivery, "{day_seq}", daySeq)
 				}
@@ -1098,7 +1100,8 @@ func (w *Worker) deliverResult(ctx context.Context, task *tasks.Task, result dow
 					requestSeasonID = ""
 				}
 				request := deliveryruntime.Request{
-					Platform: platform, AccountID: delivery.AccountID, Files: files,
+					SourceSite: task.RoutingSource().Site,
+					Platform:   platform, AccountID: delivery.AccountID, Files: files,
 					Title: title, Description: description,
 					Tags: append([]string(nil), delivery.Tags...), SourceURL: sourceURL,
 					RemoteDir: delivery.RemoteDir, Partition: delivery.Partition,

@@ -186,6 +186,9 @@ func BuildBiliupUploadArgs(accountConfig string, defaultTID int, req Request, fi
 		"--tag", strings.Join(tags, ","),
 		"--tid", strconv.Itoa(partition),
 	}
+	if strings.EqualFold(strings.TrimSpace(req.SourceSite), "showroom") {
+		args = append(args, "--extra-fields", `{"watermark":{"state":0}}`)
+	}
 	if submit != "" {
 		args = append(args, "--submit", submit)
 	}
