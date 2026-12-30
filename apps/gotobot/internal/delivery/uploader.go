@@ -34,6 +34,7 @@ func resolveCredential(ctx context.Context, resolver CredentialResolver, root, a
 }
 
 type Request struct {
+	SourceSite     string
 	Platform       tasks.Platform
 	AccountID      string
 	Files          []string
