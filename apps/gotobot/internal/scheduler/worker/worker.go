@@ -765,6 +765,8 @@ func collectionProgressRank(d tasks.Delivery) int {
 	}
 }
 
+const showroomTitleTemplate = "【{person}】SHOWROOM {title}-{day_seq}"
+
 func showroomRecordingStamp(task tasks.Task) time.Time {
 	jst := time.FixedZone("JST", 9*60*60)
 	stamp := task.CreatedAt.In(jst)
@@ -1078,7 +1080,7 @@ func (w *Worker) deliverResult(ctx context.Context, task *tasks.Task, result dow
 				if title == "" {
 					fallback := "【{person}】{site} {date}"
 					if task.RoutingSource().Site == "showroom" && task.ProducerID == "native-recording" {
-						fallback = "【{person}】SHOWROOM {title}"
+						fallback = showroomTitleTemplate
 					}
 					title = renderDeliveryTemplate(fallback, *task, *delivery, "{day_seq}", daySeq)
 				}
