@@ -848,6 +848,14 @@ func (w *Worker) showroomDaySequence(ctx context.Context, task tasks.Task) int {
 	return 1
 }
 
+func renderDeliveryDescription(task tasks.Task, delivery tasks.Delivery, daySeq string) string {
+	template := delivery.Description
+	if task.RoutingSource().Site == "showroom" && task.ProducerID == "native-recording" {
+		template = strings.ReplaceAll(template, "{title}", showroomRecordingStamp(task).Format("20060102 150405"))
+	}
+	return renderDeliveryTemplate(template, task, delivery, "{day_seq}", daySeq)
+}
+
 func renderDeliveryTemplate(template string, task tasks.Task, delivery tasks.Delivery, extra ...string) string {
 	source := task.RoutingSource()
 	sourceURL := deliverySourceURL(task, delivery)
@@ -1082,7 +1090,7 @@ func (w *Worker) deliverResult(ctx context.Context, task *tasks.Task, result dow
 					}
 					title = renderDeliveryTemplate(fallback, *task, *delivery, "{day_seq}", daySeq)
 				}
-				description := renderDeliveryTemplate(delivery.Description, *task, *delivery, "{day_seq}", daySeq)
+				description := renderDeliveryDescription(*task, *delivery, daySeq)
 				sourceURL := deliverySourceURL(*task, *delivery)
 				var collectionAdder BilibiliCollectionAdder
 				if platform == tasks.PlatformBilibili && strings.TrimSpace(delivery.SeasonID) != "" {
