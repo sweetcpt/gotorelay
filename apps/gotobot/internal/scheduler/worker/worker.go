@@ -864,13 +864,11 @@ func renderDeliveryTemplate(template string, task tasks.Task, delivery tasks.Del
 		person = source.Account
 	}
 	stamp := time.Now()
-	legacyTitle := ""
 	if source.Site == "showroom" && task.ProducerID == "native-recording" {
 		// New captures carry their JST timestamp in the durable file name.
 		// Older staged captures can only use the original task creation time.
 		stamp = showroomRecordingStamp(task)
-		legacyTitle = stamp.Format("20060102 150405")
-		template = strings.ReplaceAll(template, "{title}", legacyTitle)
+		template = strings.ReplaceAll(template, "{title}", stamp.Format("0102"))
 	}
 	pairs := []string{
 		"{person}", person,
