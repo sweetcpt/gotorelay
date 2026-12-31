@@ -408,14 +408,20 @@ def _load_ledger_and_accounts(root: Path, data_dir: Path | None = None, *, cutov
         legacy_sha = digest(legacy) if legacy.exists() else ""
         for kind, filename in (("task-ledger", "task-ledger.json"), ("archive", "collector-archive.json"),
                                ("replay-cache", "collector-replay-cache.json"), ("replay-ledger", "collector-replay.json"),
-                               ("ops-accounts", "ops-accounts.json"), ("instagram-pool-state", "instagram-pool-state.json"),
+                               ("ops-accounts", "ops-accounts.json"),
                                ("collector-state", "collector-state.json")):
             source = destination(root, data_rel + "/state/" + filename)
             if source.exists() and (source.is_symlink() or not source.is_file() or
                                     digest(source) != snapshot["legacy_sources"].get(kind)):
                 raise UpgradeError("legacy JSON differs from migration evidence")
+        # The external Instagram pool can update this file after the SQLite
+        # import. Preserve its current bytes and detect writes during maintenance.
+        pool_state = destination(root, data_rel + "/state/instagram-pool-state.json")
+        if pool_state.is_symlink() or (pool_state.exists() and not pool_state.is_file()):
+            raise UpgradeError("legacy Instagram pool state is not a regular file")
+        pool_sha = digest(pool_state) if pool_state.exists() else ""
         snapshot["legacy_ledger_sha256"] = legacy_sha
-        combined = hashlib.sha256((snapshot["database_sha256"] + ":" + legacy_sha).encode()).hexdigest()
+        combined = hashlib.sha256((snapshot["database_sha256"] + ":" + legacy_sha + ":" + pool_sha).encode()).hexdigest()
         return snapshot, combined, {}, snapshot["schema_sha256"]
     ledger_path = destination(root, data_rel + "/state/task-ledger.json")
     ledger_bytes = ledger_path.read_bytes()
@@ -469,6 +475,12 @@ def _backup_state_tree(root: Path, data_rel: str, backup: Path, *, cutover=False
             sha = _copy_preserved(legacy, state_dst / "task-ledger.json")
             info = legacy.stat()
             recorded["task-ledger.json"] = {"sha256": sha, "mode": info.st_mode & 0o777, "uid": info.st_uid, "gid": info.st_gid}
+        pool_state = destination(root, data_rel + "/state/instagram-pool-state.json")
+        if pool_state.exists() or pool_state.is_symlink():
+            pool_sha = _copy_preserved(pool_state, state_dst / pool_state.name)
+            info = pool_state.stat()
+            recorded[pool_state.name] = {"sha256": pool_sha, "mode": info.st_mode & 0o777,
+                                         "uid": info.st_uid, "gid": info.st_gid}
         snapshot = sqlite_runtime_snapshot(target)
         (backup / "runtime-snapshot.json").write_text(
             json.dumps(snapshot, indent=2, sort_keys=True), encoding="utf-8")

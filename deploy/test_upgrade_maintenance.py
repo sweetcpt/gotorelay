@@ -112,7 +112,10 @@ class MaintenanceTest(unittest.TestCase):
 
     def test_sqlite_runtime_upgrade_and_rollback_preserve_uncertain_receipt(self):
         db = self.make_runtime_db()
+        pool_state = db.with_name("instagram-pool-state.json")
+        pool_state.write_text('{"accounts":{},"next_request":1}', encoding="utf-8")
         backup = self.run_sqlite_upgrade()
+        self.assertEqual((backup / "state" / pool_state.name).read_bytes(), pool_state.read_bytes())
         self.assertTrue(self.services.active("tgbot.service"))
         self.assertTrue((backup / "state/gotorelay.db").is_file())
         self.assertEqual((backup / "state/task-ledger.json").read_bytes(), self.ledger.read_bytes())
