@@ -21,6 +21,10 @@ func TestNativeShowroomTitleUsesRecordingTimeNotUploadTime(t *testing.T) {
 	if got := renderDeliveryTemplate("【{person}】SHOWROOM {title}", task, delivery); got != "【Example】SHOWROOM 1214" {
 		t.Fatal(got)
 	}
+	delivery.Description = "{title}-{day_seq}"
+	if got := renderDeliveryDescription(task, delivery, "2"); got != "20261214 030405-2" {
+		t.Fatal(got)
+	}
 	if got := renderDeliveryTemplate("{date} {datetime}", task, delivery); got != "2026-12-14 2026-12-14 03:04:05" {
 		t.Fatal(got)
 	}

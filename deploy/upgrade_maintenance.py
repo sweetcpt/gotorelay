@@ -398,6 +398,48 @@ def _load_accounts_for_rollback(root: Path, data_dir: Path | None = None) -> tup
     return json.loads(data), hashlib.sha256(data).hexdigest()
 
 
+def _pool_files(root, data_rel, sources):
+    """Return the detached legacy file and any Go-configured pool state."""
+    try:
+        import yaml
+    except ImportError:
+        raise UpgradeError("install python3-yaml for the maintenance interpreter before draining services") from None
+    base = destination(root, data_rel)
+    configs = [p for p in (base / "config/config.yaml", base / "config.yaml") if p.is_file()]
+    if len(configs) != 1:
+        raise UpgradeError("expected one unambiguous Go config")
+    try:
+        config = yaml.safe_load(destination(root, configs[0].relative_to(root).as_posix()).read_text(encoding="utf-8"))
+    except yaml.YAMLError:
+        raise UpgradeError("invalid Go configuration") from None
+    if not isinstance(config, dict):
+        raise UpgradeError("invalid Go configuration")
+    default = destination(root, data_rel + "/state/instagram-pool-state.json")
+    files = {default.name: default} if default.exists() else {}
+    manifest = config.get("instagram_pool_manifest")
+    if manifest:
+        def checked_path(value):
+            if not isinstance(value, str) or not Path(value).is_absolute() or ".." in Path(value).parts:
+                raise UpgradeError("invalid Instagram pool path")
+            path = destination(root, Path(value).relative_to(Path(value).anchor).as_posix())
+            if not path.is_file() or path.stat().st_size > 1 << 20:
+                raise UpgradeError("missing or unsafe Instagram pool file")
+            return path
+
+        manifest_path = checked_path(manifest)
+        if digest(manifest_path) != sources.get("instagram-pool-manifest"):
+            raise UpgradeError("Instagram manifest differs from startup migration evidence")
+        record = json.loads(manifest_path.read_text(encoding="utf-8"))
+        state = checked_path(record.get("state_file") if isinstance(record, dict) else None)
+        if state == manifest_path or digest(state) != sources.get("instagram-pool-state"):
+            raise UpgradeError("configured Instagram state differs from startup migration evidence")
+        if state != default:
+            files["configured-instagram-pool-state.json"] = state
+    if any(not path.is_file() for path in files.values()):
+        raise UpgradeError("invalid Instagram state file")
+    return files
+
+
 def _load_ledger_and_accounts(root: Path, data_dir: Path | None = None, *, cutover=False, sqlite_runtime=False) -> tuple[object, str, dict, str]:
     data_rel = data_relative(root, data_dir)
     if sqlite_runtime:
@@ -414,12 +456,9 @@ def _load_ledger_and_accounts(root: Path, data_dir: Path | None = None, *, cutov
             if source.exists() and (source.is_symlink() or not source.is_file() or
                                     digest(source) != snapshot["legacy_sources"].get(kind)):
                 raise UpgradeError("legacy JSON differs from migration evidence")
-        # The external Instagram pool can update this file after the SQLite
-        # import. Preserve its current bytes and detect writes during maintenance.
-        pool_state = destination(root, data_rel + "/state/instagram-pool-state.json")
-        if pool_state.is_symlink() or (pool_state.exists() and not pool_state.is_file()):
-            raise UpgradeError("legacy Instagram pool state is not a regular file")
-        pool_sha = digest(pool_state) if pool_state.exists() else ""
+        pool_files = _pool_files(root, data_rel, snapshot["legacy_sources"])
+        snapshot["pool_hashes"] = {name: digest(path) for name, path in pool_files.items()}
+        pool_sha = json.dumps(snapshot["pool_hashes"], sort_keys=True)
         snapshot["legacy_ledger_sha256"] = legacy_sha
         combined = hashlib.sha256((snapshot["database_sha256"] + ":" + legacy_sha + ":" + pool_sha).encode()).hexdigest()
         return snapshot, combined, {}, snapshot["schema_sha256"]
@@ -475,13 +514,14 @@ def _backup_state_tree(root: Path, data_rel: str, backup: Path, *, cutover=False
             sha = _copy_preserved(legacy, state_dst / "task-ledger.json")
             info = legacy.stat()
             recorded["task-ledger.json"] = {"sha256": sha, "mode": info.st_mode & 0o777, "uid": info.st_uid, "gid": info.st_gid}
-        pool_state = destination(root, data_rel + "/state/instagram-pool-state.json")
-        if pool_state.exists() or pool_state.is_symlink():
-            pool_sha = _copy_preserved(pool_state, state_dst / pool_state.name)
-            info = pool_state.stat()
-            recorded[pool_state.name] = {"sha256": pool_sha, "mode": info.st_mode & 0o777,
-                                         "uid": info.st_uid, "gid": info.st_gid}
         snapshot = sqlite_runtime_snapshot(target)
+        snapshot["pool_hashes"] = {}
+        for name, path in _pool_files(root, data_rel, snapshot["legacy_sources"]).items():
+            sha = _copy_preserved(path, state_dst / name)
+            snapshot["pool_hashes"][name] = sha
+            info = path.stat()
+            recorded[name] = {"sha256": sha, "mode": info.st_mode & 0o777,
+                              "uid": info.st_uid, "gid": info.st_gid}
         (backup / "runtime-snapshot.json").write_text(
             json.dumps(snapshot, indent=2, sort_keys=True), encoding="utf-8")
     (backup / "state-manifest.json").write_text(json.dumps(recorded, indent=2, sort_keys=True), encoding="utf-8")
@@ -622,7 +662,7 @@ def _check_restart(root, services, data_dir, expected, binary_sha):
     if services.running_hash() != binary_sha or any(services.active(unit) for unit in PRODUCERS):
         raise UpgradeError("unexpected running executable or active producer")
     observed = _load_ledger_and_accounts(root, data_dir, sqlite_runtime=True)[0]
-    if any(observed[k] != expected[k] for k in ("business_sha256", "legacy_ledger_sha256")):
+    if any(observed[k] != expected[k] for k in ("business_sha256", "legacy_ledger_sha256", "pool_hashes")):
         raise UpgradeError("SQLite business data changed after restart; preserve latest database")
 
 
@@ -632,6 +672,33 @@ def _resume_services(services) -> None:
         for unit in RESUME_ENABLED_UNITS:
             if enabled_fn(unit):
                 services.start(unit)
+
+
+def verify_previous_release(root, release, commit):
+    """Compare installed code and metadata to an independently verified archive."""
+    if not commit:
+        raise UpgradeError("previous release requires its approved commit")
+    verify(release, commit, require_data=True)
+    for source, target in files_for_release(release).items():
+        installed = destination(root, target)
+        if not installed.is_file() or digest(installed) != digest(release / source):
+            raise UpgradeError("installed file differs from previous release: " + source)
+    return digest(release / "go/gotobot")
+
+
+def _recover_before_switch(root, services, original_sha):
+    if digest(destination(root, FILES["go/gotobot"])) != original_sha:
+        raise UpgradeError("original executable changed; recovery blocked")
+    if any(services.active(unit) for unit in PRODUCERS):
+        raise UpgradeError("writer active; review required before service recovery")
+    try:
+        if not services.active("tgbot.service"):
+            services.start("tgbot.service")
+        if services.running_hash() != original_sha or not services.healthy():
+            raise UpgradeError("original service health check failed")
+        _restore_window(services)
+    except (OSError, subprocess.SubprocessError, UpgradeError) as exc:
+        raise UpgradeError("original service recovery failed; check maintenance window") from exc
 
 
 def preflight(release: Path, root: Path, services, expected_sha: str, data_dir: Path | None = None, *, cutover=False, sqlite_runtime=False) -> dict:
@@ -653,7 +720,10 @@ def preflight(release: Path, root: Path, services, expected_sha: str, data_dir: 
         raise UpgradeError("existing Go service is not active")
     if cutover and sqlite_runtime:
         raise UpgradeError("SQLite cutover and SQLite runtime modes are mutually exclusive")
-    if cutover or sqlite_runtime:
+    previous = getattr(services, "previous_release", None)
+    if sqlite_runtime and previous:
+        expected_sha = verify_previous_release(root, previous, services.previous_commit)
+    elif cutover or sqlite_runtime:
         verify_cutover_baseline(root, services)
         expected_sha = REVIEWED_BASELINE["components"][FILES["go/gotobot"]]
     if digest(destination(root, FILES["go/gotobot"])) != expected_sha or services.running_hash() != expected_sha:
@@ -670,7 +740,7 @@ def preflight(release: Path, root: Path, services, expected_sha: str, data_dir: 
         legacy = destination(root, data_rel + "/state/task-ledger.json")
         if legacy.exists() and (legacy.is_symlink() or not legacy.is_file()):
             raise UpgradeError("legacy ledger evidence is not a regular file")
-        sqlite_runtime_snapshot(destination(root, data_rel + "/state/gotorelay.db"))
+        _load_ledger_and_accounts(root, data_dir, sqlite_runtime=True)
     elif sqlite_present(root, data_rel):
         raise UpgradeError("SQLite state already exists; legacy maintenance cannot safely proceed")
     if data_dir is None:
@@ -684,7 +754,8 @@ def preflight(release: Path, root: Path, services, expected_sha: str, data_dir: 
     for relative in configs:
         if not destination(root, relative).is_file():
             raise UpgradeError("an existing configuration file is missing")
-    ledger_snapshot(root, data_dir, cutover=cutover, sqlite_runtime=sqlite_runtime)
+    if not sqlite_runtime:
+        ledger_snapshot(root, data_dir, cutover=cutover)
     if cutover and not (release / "go/gotorelay-data").is_file():
         raise UpgradeError("SQLite cutover requires the verified migration binary")
     if cutover:
@@ -771,8 +842,14 @@ def deploy(release: Path, root: Path, services, expected_sha: str = BASELINE_SHA
     try:
         _, after_stop, _, after_accounts = _load_ledger_and_accounts(root, data_dir, cutover=cutover, sqlite_runtime=sqlite_runtime)
     except (OSError, ValueError, UpgradeError) as exc:
+        if sqlite_runtime:
+            _recover_before_switch(root, services, prior[FILES["go/gotobot"]]["sha256"])
+            raise UpgradeError("post-stop check failed; original service restored") from exc
         raise UpgradeError("ledger or account state is not safely settled after stopping; no files were switched") from exc
     if after_stop != before_stop or after_accounts != before_accounts:
+        if sqlite_runtime:
+            _recover_before_switch(root, services, prior[FILES["go/gotobot"]]["sha256"])
+            raise UpgradeError("state changed while stopping; original service restored")
         raise UpgradeError("ledger or account state changed while stopping; service remains stopped and no files were switched")
     if not sqlite_runtime:
         shutil.copy2(destination(root, data_rel + "/state/task-ledger.json"), backup / "ledger-snapshot.json")
@@ -966,6 +1043,7 @@ def rollback(root: Path, services, backup: Path, data_dir: Path | None = None, *
             raise UpgradeError("SQLite schema changed since deployment; code rollback blocked")
     else:
         require_rollback_compatible(records, accounts)
+    original_sha = services.running_hash() if sqlite_runtime and services.active("tgbot.service") else None
     pre_backup = _create_pre_rollback_backup(root, data_dir, prior, backup)
     if sqlite_runtime:
         post_backup_records, after_backup, _, _ = _load_ledger_and_accounts(root, data_dir, sqlite_runtime=True)
@@ -984,6 +1062,8 @@ def rollback(root: Path, services, backup: Path, data_dir: Path | None = None, *
         if not sqlite_runtime:
             require_rollback_compatible(stop_records, stop_accounts)
     except (OSError, ValueError, UpgradeError, LedgerUnsafe) as exc:
+        if original_sha:
+            _recover_before_switch(root, services, original_sha)
         raise UpgradeError(
             f"runtime state is not safely settled; rollback blocked; pre-rollback backup at {pre_backup}"
         ) from exc
@@ -1014,6 +1094,8 @@ def main() -> int:
     parser.add_argument("release", type=Path, nargs="?", help="verified, extracted GitHub Release directory")
     parser.add_argument("--capture-window", type=Path, help="record active units before manual drain")
     parser.add_argument("--window", type=Path, help="restore only units captured for this boot and binary")
+    parser.add_argument("--previous-release", type=Path, help="verified archive of the currently installed release")
+    parser.add_argument("--previous-commit", help="approved commit of the previous release")
     parser.add_argument("--expected-commit", help="approved full GitHub release SHA")
     parser.add_argument("--apply", action="store_true", help="perform the maintenance upgrade")
     parser.add_argument("--sqlite-cutover", action="store_true", help="explicit offline JSON to SQLite migration")
@@ -1025,6 +1107,10 @@ def main() -> int:
         root = Path("/")
         services = Systemd()
         services.expected_commit = args.expected_commit
+        if bool(args.previous_release) != bool(args.previous_commit) or (args.previous_release and not args.sqlite_runtime):
+            raise UpgradeError("previous release and commit must be supplied together for SQLite runtime")
+        services.previous_release = args.previous_release
+        services.previous_commit = args.previous_commit
         if args.capture_window:
             if args.window or args.apply or args.rollback or args.release or args.sqlite_cutover:
                 raise UpgradeError("window capture must run separately")

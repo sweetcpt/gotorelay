@@ -122,10 +122,80 @@ class MaintenanceTest(unittest.TestCase):
         with closing(sqlite3.connect(db)) as conn:
             self.assertEqual(conn.execute("SELECT receipt FROM task_deliveries WHERE id='r1'").fetchone()[0], "raw receipt evidence")
         self.services.states["idol-monitor.service"] = False
+        pool_state.write_bytes(b'{"next_request":2}')
         upgrade.rollback(self.root, self.services, backup, sqlite_runtime=True)
+        self.assertEqual(pool_state.read_bytes(), b'{"next_request":2}')
         self.assertEqual((self.root / upgrade.FILES["go/gotobot"]).read_bytes(), self.old_binary)
         with closing(sqlite3.connect(db)) as conn:
             self.assertEqual(conn.execute("SELECT status,receipt FROM task_deliveries WHERE id='r1'").fetchone(), ("uncertain", "raw receipt evidence"))
+
+    def test_sqlite_runtime_configured_pool_checks_startup_evidence(self):
+        db = self.make_runtime_db()
+        state = self.root / "external.json"
+        state.write_bytes(b'{"accounts":{}}')
+        manifest = self.root / "manifest.json"
+        manifest.write_text(json.dumps({"state_file": str(Path(self.root.anchor) / state.name)}))
+        (db.parent.parent / "config.yaml").write_text(
+            json.dumps({"instagram_pool_manifest": str(Path(self.root.anchor) / manifest.name)}))
+        with closing(sqlite3.connect(db)) as conn:
+            for kind, path in (("instagram-pool-manifest", manifest), ("instagram-pool-state", state)):
+                for table in ("legacy_sources", "legacy_projections"):
+                    conn.execute(f"INSERT INTO {table} VALUES (?,?,0)", (kind, upgrade.digest(path)))
+            conn.commit()
+        original = state.read_bytes()
+        state.write_bytes(b'{"paused":true}')
+        with mock.patch.object(self.services, "stop") as stop:
+            with self.assertRaisesRegex(upgrade.UpgradeError, "startup migration evidence"):
+                self.run_sqlite_upgrade()
+            stop.assert_not_called()
+        state.write_bytes(original)
+        backup = self.run_sqlite_upgrade()
+        self.assertEqual((backup / "state/configured-instagram-pool-state.json").read_bytes(), original)
+
+    def test_sqlite_runtime_pool_change_during_stop_recovers_original(self):
+        pool = self.make_runtime_db().with_name("instagram-pool-state.json")
+        pool.write_bytes(b"{}")
+        stop = self.services.stop
+        def change(name):
+            stop(name)
+            pool.write_bytes(b'{"paused":true}')
+        self.services.stop = change
+        with self.assertRaisesRegex(upgrade.UpgradeError, "original service restored"):
+            self.run_sqlite_upgrade()
+        self.assertEqual(self.services.running_hash(), self.expected)
+        self.assertTrue(self.services.active("tgbot.service"))
+        self.assertEqual(pool.read_bytes(), b'{"paused":true}')
+
+    def test_sqlite_runtime_unreadable_state_after_stop_restores_window(self):
+        self.make_runtime_db()
+        self.services.window_units = ("gotorelay-mcp.service",)
+        original = upgrade._load_ledger_and_accounts
+        def read(*args, **kwargs):
+            if not self.services.active("tgbot.service"):
+                raise PermissionError("state temporarily unavailable")
+            return original(*args, **kwargs)
+        with mock.patch.object(upgrade, "_load_ledger_and_accounts", side_effect=read):
+            with self.assertRaisesRegex(upgrade.UpgradeError, "post-stop check failed; original service restored"):
+                self.run_sqlite_upgrade()
+        self.assertTrue(self.services.active("tgbot.service"))
+        self.assertTrue(self.services.active("gotorelay-mcp.service"))
+        self.assertEqual(self.services.running_hash(), self.expected)
+
+    def test_sqlite_runtime_previous_release_checks_installed_files(self):
+        previous = self.root / "previous"
+        for source, target in upgrade.files_for_release(self.release).items():
+            installed = self.root / target
+            if not installed.exists():
+                installed.write_bytes(b"previous")
+            path = previous / source
+            path.parent.mkdir(exist_ok=True, parents=True)
+            path.write_bytes(installed.read_bytes())
+        with mock.patch.object(upgrade, "verify") as verify:
+            self.assertEqual(upgrade.verify_previous_release(self.root, previous, "a"*40), self.expected)
+            verify.assert_called_once_with(previous, "a"*40, require_data=True)
+            (self.root / upgrade.FILES["go/gotobot"]).write_bytes(b"changed")
+            with self.assertRaisesRegex(upgrade.UpgradeError, "differs"):
+                upgrade.verify_previous_release(self.root, previous, "a"*40)
 
     def test_sqlite_runtime_blocks_pending_delivery_or_active_recording(self):
         db = self.make_runtime_db()
@@ -345,7 +415,9 @@ class MaintenanceTest(unittest.TestCase):
         with self.assertRaisesRegex(upgrade.UpgradeError, "changed while stopping"):
             self.run_sqlite_upgrade()
         self.assertEqual((self.root / upgrade.FILES["go/gotobot"]).read_bytes(), self.old_binary)
-        self.assertFalse(self.services.active("tgbot.service"))
+        self.assertTrue(self.services.active("tgbot.service"))
+        with closing(sqlite3.connect(db)) as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM tasks WHERE id='new'").fetchone()[0], 1)
 
     def test_sqlite_cutover_keeps_legacy_and_blocks_downgrade(self):
         data = self.ledger.parent.parent
